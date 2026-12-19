@@ -156,6 +156,8 @@ struct SoftKey {
     cred_id: Vec<u8>,
     handle: Vec<u8>,
     counter: u32,
+    /// Whether assertions claim user verification (a PIN or fingerprint).
+    uv: bool,
 }
 
 impl SoftKey {
@@ -170,6 +172,7 @@ impl SoftKey {
             cred_id: random_bytes::<16>().to_vec(),
             handle: Vec::new(),
             counter: 0,
+            uv: true,
         }
     }
 
@@ -219,7 +222,7 @@ impl SoftKey {
         let cd = Self::client_data("webauthn.get", ch);
         self.counter += 1;
         let mut auth = sha256(b"localhost").to_vec();
-        auth.push(0x05); // user present, user verified
+        auth.push(if self.uv { 0x05 } else { 0x01 }); // user present, and user verified if set
         auth.extend(self.counter.to_be_bytes());
         let mut msg = auth.clone();
         msg.extend(sha256(&cd));
@@ -259,6 +262,21 @@ async fn pages_carry_strict_headers() {
     // No inline script or style anywhere in the page.
     assert!(!resp.body.contains("<script>") && !resp.body.contains("style="));
     assert!(!resp.body.contains("<style"));
+    // Every stylesheet, script and font the pages use is served from this origin.
+    for path in [
+        "/static/css/keyholder.css",
+        "/static/js/theme.js",
+        "/static/js/webauthn.js",
+        "/static/js/pages.js",
+    ] {
+        assert_eq!(b.get(path).await.status, StatusCode::OK, "{path}");
+        assert!(resp.body.contains(path), "{path} is not linked");
+    }
+    // The fonts the stylesheet names are compiled in (assets.rs), so a missing one fails the build.
+    assert_eq!(
+        b.get("/static/../Cargo.toml").await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -573,19 +591,59 @@ async fn setup_login_and_bound_step_up() {
         .await;
     assert_eq!(resp.status, StatusCode::CONFLICT);
 
-    type Proof = (String, String, Vec<u8>, Vec<u8>, String);
+    type Proof = (String, String, Vec<u8>, Vec<u8>, String, bool);
     let proofs: Vec<Proof> = sqlx::query_as(
-        "SELECT credential_json, terms_text, terms_hash, nonce, assertion_json FROM step_up_proofs ORDER BY created_at",
+        "SELECT credential_json, terms_text, terms_hash, nonce, assertion_json, uv_required FROM step_up_proofs ORDER BY created_at",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
     assert_eq!(proofs.len(), 2);
-    for (cred, terms, th, nonce, assertion) in &proofs {
+    for (cred, terms, th, nonce, assertion, uv_required) in &proofs {
+        assert!(
+            *uv_required,
+            "the default policy requires user verification"
+        );
         let cred = serde_json::from_str(cred).unwrap();
         let nonce: [u8; 32] = nonce.as_slice().try_into().unwrap();
-        kh_server::auth::stepup::verify_proof(&app.passkeys, terms, th, &nonce, assertion, &cred)
-            .unwrap();
+        kh_server::auth::stepup::verify_proof(
+            &app.passkeys,
+            terms,
+            th,
+            &nonce,
+            assertion,
+            &cred,
+            true,
+        )
+        .unwrap();
+        // The same terms signed without user verification do not pass as a verified proof.
+        let th32: [u8; 32] = th.as_slice().try_into().unwrap();
+        let ch = b64url(&kh_server::auth::stepup::challenge(&th32, &nonce));
+        phone.uv = false;
+        let no_uv = phone.assert(&json!({}), Some(&ch)).to_string();
+        phone.uv = true;
+        assert_eq!(
+            kh_server::auth::stepup::verify_proof(
+                &app.passkeys,
+                terms,
+                th,
+                &nonce,
+                &no_uv,
+                &cred,
+                true
+            ),
+            Err(kh_server::auth::stepup::ProofError::UserVerification)
+        );
+        kh_server::auth::stepup::verify_proof(
+            &app.passkeys,
+            terms,
+            th,
+            &nonce,
+            &no_uv,
+            &cred,
+            false,
+        )
+        .unwrap();
         let other = terms
             .replace("Renamed", "Something else")
             .replace("Laptop", "Something else");
@@ -596,7 +654,8 @@ async fn setup_login_and_bound_step_up() {
                 &kh_server::auth::stepup::terms_hash(&other),
                 &nonce,
                 assertion,
-                &cred
+                &cred,
+                true
             ),
             Err(kh_server::auth::stepup::ProofError::Challenge)
         );
@@ -660,7 +719,12 @@ async fn wizard_steps_four_to_six() {
     // Step 4: steps 5 and 6 stay closed until a test alert arrives.
     assert_eq!(b.get("/setup/recovery").await.location(), "/setup/alerts");
     let page = b.get("/setup/alerts").await;
-    assert!(page.body.contains("disabled"));
+    assert!(
+        page.body.contains("disabled"),
+        "{} {}",
+        page.status,
+        page.body
+    );
     let bad = b
         .post_form(
             "/setup/alerts/add",

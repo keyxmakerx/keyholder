@@ -1,18 +1,25 @@
 {% extends "base.html" %}
+{% block bar_note %}First-run setup{% endblock %}
+{% block page_mod %} kh-page--narrow{% endblock %}
 {% block content %}
-<section class="panel narrow">
+<div class="kh-stack">
+  <p class="kh-eyebrow">Before step 1</p>
   <h1>Set up Keyholder</h1>
-  <p>Get a one-time setup code by running this inside the Keyholder container:</p>
-  <pre class="cmd">docker exec -it keyholder keyholder setup-code</pre>
-  <p class="muted">The code works once and expires after 15 minutes. It is never written to the log.</p>
-  {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
-  <form method="post" action="/setup/code" class="stack">
-    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+  <p>Get a one-time setup code by running this on the Keyholder host:</p>
+</div>
+<pre><code>docker exec -it keyholder keyholder setup-code</code></pre>
+<p class="kh-small kh-muted">The code works once and expires after 15 minutes. It is never written to the log.</p>
+{% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
+<form method="post" action="/setup/code" class="kh-stack">
+  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+  <div class="kh-field">
     <label for="code">Setup code</label>
-    <input id="code" name="code" class="mono" autocomplete="one-time-code" autocapitalize="characters"
+    <input type="text" id="code" name="code" class="kh-mono" autocomplete="one-time-code" autocapitalize="characters"
            spellcheck="false" required maxlength="40" placeholder="XXXX-XXXX-XXXX-XXXX">
-    <button type="submit" class="primary">Continue</button>
-  </form>
-</section>
-{% include "steps.html" %}
+  </div>
+  <div class="kh-form-foot">
+    <span></span>
+    <button type="submit" class="kh-btn kh-btn--solid">Continue</button>
+  </div>
+</form>
 {% endblock %}

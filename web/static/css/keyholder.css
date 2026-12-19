@@ -764,3 +764,21 @@ input[type="password"] {
 .kh-diff { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--kh-s1); font-size: var(--kh-t-sm); }
 .kh-diff li { display: flex; gap: var(--kh-s2); }
 .kh-diff li::before { content: "\2192"; color: var(--kh-muted); font-family: var(--kh-mono); }
+
+/* ---------- Server pages (kh-server templates) ---------- */
+
+/* Components set display, which would otherwise beat the hidden attribute that page scripts toggle. */
+[hidden] { display: none !important; }
+/* A code or token shown once: big enough to copy by hand. */
+.kh-secret {
+  font: 500 var(--kh-t-lg)/1.5 var(--kh-mono);
+  letter-spacing: 0.04em;
+  color: var(--kh-ink);
+  overflow-wrap: anywhere;
+}
+/* The recovery sheet prints on its own: no bar, no steps, no buttons. */
+@media print {
+  .kh-bar, .kh-skip, .kh-steps, .kh-noprint { display: none !important; }
+  .kh-wiz { display: block; }
+  .kh-panel { border: 0; padding: 0; }
+}

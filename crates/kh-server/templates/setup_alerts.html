@@ -1,58 +1,78 @@
 {% extends "base.html" %}
+{% block bar_note %}First-run setup{% endblock %}
 {% block content %}
-{% include "steps.html" %}
-<section class="panel">
-  <h1>Step 4: set up alerts</h1>
-  <p>Keyholder tells you when something needs you or goes wrong. Add at least one channel and send a test.</p>
-  {% if let Some(m) = message %}<p class="ok" role="status">{{ m }}</p>{% endif %}
-  {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
-  {% if !channels.is_empty() %}
-  <table class="list">
-    <thead><tr><th>Name</th><th>Kind</th><th>Where</th><th>Test</th><th></th></tr></thead>
-    <tbody>
-    {% for ch in channels %}
-      <tr>
-        <td>{{ ch.name }}</td>
-        <td>{{ ch.kind }}</td>
-        <td class="mono">{{ ch.url }}</td>
-        <td><span class="badge badge-{{ ch.status }}">{% if ch.status == "ok" %}Arrived{% elif ch.status == "failed" %}Failed{% else %}Not sent{% endif %}</span></td>
-        <td class="actions">
-          <form method="post" action="/setup/alerts/test" class="inline">
-            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
-            <button type="submit">Send a test</button>
-          </form>
-          <form method="post" action="/setup/alerts/remove" class="inline">
-            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
-            <button type="submit" class="link">Remove</button>
-          </form>
-        </td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% endif %}
-  <form method="post" action="/setup/alerts/add" class="stack">
-    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-    <fieldset>
-      <legend>Kind</legend>
-      <label class="choice"><input type="radio" name="kind" value="webhook" checked> Webhook (Discord, Slack or any JSON receiver)</label>
-      <label class="choice"><input type="radio" name="kind" value="ntfy"> ntfy topic</label>
-    </fieldset>
-    <label for="ch-name">Name</label>
-    <input id="ch-name" name="name" required maxlength="64" placeholder="My phone">
-    <label for="ch-url">URL</label>
-    <input id="ch-url" name="url" required maxlength="2000" class="mono" spellcheck="false" inputmode="url"
-           placeholder="https://ntfy.example.internal/keyholder">
-    <p class="muted">Use https. Plain http is accepted only to a private IP address. The URL is never shown again in full.</p>
-    <button type="submit">Add channel</button>
-  </form>
-  <div class="next">
-    {% if can_continue %}
-    <a class="button primary" href="/setup/recovery">Continue</a>
-    {% else %}
-    <button type="button" class="primary" disabled>Continue</button>
-    <span class="muted">Send a test that arrives to continue.</span>
+<div class="kh-wiz">
+  {% include "steps.html" %}
+  <div class="kh-stack-l">
+    <div class="kh-stack">
+      <p class="kh-eyebrow">Step 4 of 6</p>
+      <h1>Set up an alert channel</h1>
+      <p>Keyholder tells you when something needs you or goes wrong. Add at least one channel and send a test.</p>
+    </div>
+    {% if let Some(m) = message %}<p class="kh-status" role="status">{{ m }}</p>{% endif %}
+    {% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
+    {% if !channels.is_empty() %}
+    <div class="kh-table-wrap">
+      <table class="kh-table">
+        <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Where</th><th scope="col">Test</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
+        <tbody>
+        {% for ch in channels %}
+          <tr{% if ch.status == "failed" %} class="kh-needs"{% endif %}>
+            <th scope="row">{{ ch.name }}</th>
+            <td>{{ ch.kind }}</td>
+            <td class="kh-mono">{{ ch.url }}</td>
+            <td>{% if ch.status == "ok" %}<span class="kh-status">Arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">Failed</span>{% else %}<span class="kh-muted">Not sent</span>{% endif %}</td>
+            <td>
+              <div class="kh-row">
+                <form method="post" action="/setup/alerts/test">
+                  <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+                  <button type="submit" class="kh-btn kh-btn--small">Send a test</button>
+                </form>
+                <form method="post" action="/setup/alerts/remove">
+                  <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+                  <button type="submit" class="kh-btn kh-btn--small kh-btn--quiet">Remove</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% endif %}
+    <form method="post" action="/setup/alerts/add" class="kh-panel kh-stack">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <h2 class="kh-h3">Add a channel</h2>
+      <fieldset>
+        <legend>Kind</legend>
+        <div class="kh-choices">
+          <label class="kh-choice"><span class="kh-choice__top"><input type="radio" name="kind" value="webhook" checked> Webhook</span><small>Discord, Slack or any JSON receiver</small></label>
+          <label class="kh-choice"><span class="kh-choice__top"><input type="radio" name="kind" value="ntfy"> ntfy topic</span><small>A topic on your own ntfy server</small></label>
+        </div>
+      </fieldset>
+      <div class="kh-field">
+        <label for="ch-name">Name</label>
+        <input type="text" id="ch-name" name="name" required maxlength="64" placeholder="My phone">
+      </div>
+      <div class="kh-field">
+        <label for="ch-url">URL</label>
+        <input type="url" id="ch-url" name="url" required maxlength="2000" class="kh-mono" spellcheck="false"
+               placeholder="https://ntfy.example.internal/keyholder">
+        <p class="kh-hint">Use https. Plain http is accepted only to a private IP address. The URL is never shown again in full.</p>
+      </div>
+      <div class="kh-row"><button type="submit" class="kh-btn">Add channel</button></div>
+    </form>
+    <div class="kh-form-foot">
+      <span></span>
+      <span class="kh-row">
+        {% if can_continue %}
+        <a class="kh-btn kh-btn--solid" href="/setup/recovery">Continue</a>
+        {% else %}
+        <span class="kh-small kh-muted">Continue unlocks when a test arrives.</span>
+        <button type="button" class="kh-btn kh-btn--solid" disabled>Continue</button>
+        {% endif %}
+      </span>
+    </div>
   </div>
-</section>
+</div>
 {% endblock %}

@@ -58,7 +58,7 @@ pub fn router(app: AppState) -> Router {
     let pages = Router::new()
         .route("/", get(crate::home::home))
         .route("/healthz", get(healthz))
-        .route("/assets/{*path}", get(assets::serve))
+        .route("/static/{*path}", get(assets::serve))
         .merge(crate::auth::routes::routes())
         .merge(crate::setup::routes::routes())
         .merge(crate::recovery::routes())

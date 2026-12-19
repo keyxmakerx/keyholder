@@ -20,11 +20,13 @@ document.addEventListener("DOMContentLoaded", () => {
     if (box && list) {
       list.replaceChildren();
       for (const [k, v] of start.terms) {
+        const row = document.createElement("div");
         const dt = document.createElement("dt");
         dt.textContent = k.replace(/_/g, " ");
         const dd = document.createElement("dd");
         dd.textContent = v;
-        list.append(dt, dd);
+        row.append(dt, dd);
+        list.append(row);
       }
       box.hidden = false;
     }

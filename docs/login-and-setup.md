@@ -12,8 +12,11 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-sr
 manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'
 ```
 
-There is no inline script or style anywhere, and fonts (Bricolage Grotesque and DM Mono, both under the SIL Open
-Font License, in `web/fonts/`) are compiled into the binary. Nothing is loaded from another origin.
+There is no inline script or style anywhere. The pages use the product stylesheet `web/static/css/keyholder.css`
+and its components, the scripts in `web/static/js/`, and the bundled fonts in `web/static/fonts/` (Bricolage
+Grotesque and DM Mono, both under the SIL Open Font License). All of them are compiled into the binary and served
+at `/static/`. Nothing is loaded from another origin, and `tests/web/check-static.sh` checks the templates as
+well as `web/`.
 
 Each request goes through these checks, in order:
 
@@ -76,8 +79,10 @@ subject and the browser's `input` (for example a new passkey's nickname, kept on
 action's terms start with `action`, `person` and `person_name`. The lending core adds `request.approve` the
 same way.
 
-`keyholder verify` re-checks every proof from the database alone: the terms hash, the challenge derivation,
-and the signature against the stored public key.
+Each proof also records `uv_required`: whether the ceremony demanded user verification (a PIN or fingerprint),
+which is the instance setting at the start of the ceremony. `keyholder verify` re-checks every proof from the
+database alone: the terms hash, the challenge derivation, the UV flag in the signed authenticator data when UV
+was required, and the signature against the stored public key.
 
 ## The setup wizard
 
