@@ -41,8 +41,8 @@ approval card states it before anything else.
 | **Minted** | an issuer creates a short-lived, narrow credential for this loan | a credential that dies at take-back or expiry |
 | **Exposed** | `kh run` or `kh get` with a static value | the value, until it is rotated |
 
-The proposed build order ships Minted loans in the first usable release and makes Brokered the goal for 1.0.
-That choice is still open.
+The first usable release ships Exposed loans with per-key scope, then Minted loans through OpenBao's own
+engines. Brokered is the goal for 1.0 (decided 2026-12-19).
 
 ## Controls, and what they do not stop
 
