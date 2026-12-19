@@ -36,6 +36,11 @@ pub fn note(text: &str) {
     let _ = writeln!(err, "{text}");
 }
 
+/// Writes one line to the given writer, for `kh`'s notes.
+pub fn note_to(w: &mut dyn Write, text: &str) {
+    let _ = writeln!(w, "{text}").and_then(|()| w.flush());
+}
+
 /// Writes a JSON value as one line to standard output. Never call this with
 /// anything that holds a value.
 pub fn json(value: &serde_json::Value) {

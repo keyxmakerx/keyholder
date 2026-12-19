@@ -147,6 +147,14 @@ pub struct GetArgs {
 /// # Errors
 /// Any check, refusal or failure. The file is removed on failure.
 pub fn get(api: &crate::api::Api, args: &GetArgs) -> Result<(), Error> {
+    get_to(api, args, &mut std::io::stderr())
+}
+
+/// [`get`], writing `kh`'s note to `notes`.
+///
+/// # Errors
+/// Any check, refusal or failure. The file is removed on failure.
+pub fn get_to(api: &crate::api::Api, args: &GetArgs, notes: &mut dyn Write) -> Result<(), Error> {
     use kh_core::text::TextField;
     crate::run::check_text(TextField::Reason, &args.why)?;
     crate::run::check_text(TextField::KeyRef, &args.key)?;
@@ -194,12 +202,15 @@ pub fn get(api: &crate::api::Api, args: &GetArgs) -> Result<(), Error> {
         }
     });
     file.write_and_keep(&bytes)?;
-    crate::output::note(&format!(
-        "kh: wrote {} (mode 0600); use {} of loan {}, {} left",
-        args.to_file.display(),
-        result.use_.n,
-        crate::output::clean(&result.loan.id, 40),
-        result.loan.uses_left
-    ));
+    crate::output::note_to(
+        notes,
+        &format!(
+            "kh: wrote {} (mode 0600); use {} of loan {}, {} left",
+            args.to_file.display(),
+            result.use_.n,
+            crate::output::clean(&result.loan.id, 40),
+            result.loan.uses_left
+        ),
+    );
     Ok(())
 }

@@ -105,10 +105,11 @@ pub fn parse_env(blob: &str) -> Result<Vec<(String, Secret)>, Error> {
         };
         let name = name.trim();
         if !allowed_name(name) {
+            // The name is not echoed: a line that is really a value with an `=`
+            // in it, such as padded base64, would otherwise be printed.
             return Err(Error::Usage(format!(
-                "line {} of the env key sets a variable kh will not set ({})",
-                n + 1,
-                crate::output::clean(name, 40)
+                "line {} of the env key does not start with a variable name kh will set",
+                n + 1
             )));
         }
         let value = value.trim();

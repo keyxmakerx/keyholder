@@ -38,17 +38,20 @@ impl std::fmt::Debug for Patterns {
 }
 
 impl Patterns {
-    /// Builds the patterns from the values given. Returns `None` when there is
-    /// nothing long enough to mask, and says how many values were too short.
+    /// Builds the patterns from labelled values, such as `("KH_SECRET", value)`.
+    /// Returns `None` when there is nothing long enough to mask, and the labels
+    /// of the values that are too short to mask.
     #[must_use]
-    pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> (Option<Self>, usize) {
+    pub fn new<'a>(
+        values: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> (Option<Self>, Vec<String>) {
         let mut list: Vec<Vec<u8>> = Vec::new();
-        let mut too_short = 0;
-        for v in values {
+        let mut too_short = Vec::new();
+        for (label, v) in values {
             let whole = v.trim_end_matches(['\r', '\n']);
             if whole.len() < MIN_LEN {
-                if !whole.is_empty() {
-                    too_short += 1;
+                if !whole.is_empty() && !too_short.iter().any(|l| l == label) {
+                    too_short.push(label.to_owned());
                 }
                 continue;
             }
@@ -167,7 +170,7 @@ mod tests {
     use super::*;
 
     fn masker(values: &[&str]) -> Masker {
-        Masker::new(Patterns::new(values.iter().copied()).0.unwrap())
+        Masker::new(Patterns::new(values.iter().map(|v| ("V", *v))).0.unwrap())
     }
 
     fn run(values: &[&str], chunks: &[&[u8]]) -> String {
@@ -238,10 +241,10 @@ mod tests {
 
     #[test]
     fn leaves_short_values_alone_and_counts_them() {
-        let (p, short) = Patterns::new(["abc", "longer-value"]);
+        let (p, short) = Patterns::new([("A", "abc"), ("B", "longer-value")]);
         assert!(p.is_some());
-        assert_eq!(short, 1);
-        assert!(Patterns::new(["ab"]).0.is_none());
+        assert_eq!(short, ["A"]);
+        assert!(Patterns::new([("A", "ab")]).0.is_none());
     }
 
     #[test]

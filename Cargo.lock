@@ -964,6 +964,7 @@ dependencies = [
 name = "kh-noleak"
 version = "0.0.0"
 dependencies = [
+ "kh-cli",
  "kh-core",
  "kh-store",
  "serde_json",

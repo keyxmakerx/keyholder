@@ -123,11 +123,50 @@ pub fn find_program(name: &str) -> Result<PathBuf, Error> {
     })
 }
 
-/// Runs the command and returns its exit code.
+/// Where `kh run` writes: the command's masked stdout and stderr, and `kh`'s
+/// own notes, which go with stderr.
+pub struct Sinks {
+    /// The command's standard output, masked.
+    pub out: Box<dyn Write + Send>,
+    /// The command's standard error, masked, and `kh`'s notes.
+    pub err: Box<dyn Write + Send>,
+}
+
+impl std::fmt::Debug for Sinks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sinks")
+    }
+}
+
+impl Sinks {
+    /// This process's own stdout and stderr.
+    #[must_use]
+    pub fn std() -> Self {
+        Self {
+            out: Box::new(std::io::stdout()),
+            err: Box::new(std::io::stderr()),
+        }
+    }
+}
+
+/// Runs the command with this process's stdout and stderr and returns its
+/// exit code.
 ///
 /// # Errors
 /// Any check, refusal or failure before the command starts.
 pub fn run(api: &Api, args: &RunArgs) -> Result<i32, Error> {
+    run_to(api, args, Sinks::std())
+}
+
+/// Runs the command, writing to `sinks`, and returns its exit code.
+///
+/// # Errors
+/// Any check, refusal or failure before the command starts.
+pub fn run_to(api: &Api, args: &RunArgs, sinks: Sinks) -> Result<i32, Error> {
+    let Sinks {
+        out: out_sink,
+        err: mut err_sink,
+    } = sinks;
     check_text(TextField::Reason, &args.why)?;
     check_text(TextField::KeyRef, &args.key)?;
     if !envfile::allowed_name(&args.env) {
@@ -150,22 +189,38 @@ pub fn run(api: &Api, args: &RunArgs) -> Result<i32, Error> {
         argv: Some(describe_argv(&args.argv)),
     })?;
     let vars = envfile::variables(result.kind, &result.fields, &args.env)?;
-    let mut values: Vec<&str> = result.fields.values().map(|s| s.expose()).collect();
-    values.extend(vars.iter().map(|(_, v)| v.expose()));
-    let (patterns, too_short) = Patterns::new(values);
-    if too_short > 0 {
-        output::note(&format!(
-            "kh: {too_short} value(s) are shorter than {} characters and will not be masked",
-            crate::mask::MIN_LEN
-        ));
+    let mut labelled: Vec<(&str, &str)> = vars
+        .iter()
+        .map(|(name, v)| (name.as_str(), v.expose()))
+        .collect();
+    if result.kind == kh_core::KeyKind::Env {
+        labelled.extend(
+            result
+                .fields
+                .values()
+                .map(|v| ("the env key as a whole", v.expose())),
+        );
     }
-    output::note(&format!(
-        "kh: use {} of loan {}; {} left, until {}",
-        result.use_.n,
-        output::clean(&result.loan.id, 40),
-        result.loan.uses_left,
-        output::clean(&result.loan.expires_at, 40)
-    ));
+    let (patterns, too_short) = Patterns::new(labelled);
+    for label in &too_short {
+        output::note_to(
+            &mut err_sink,
+            &format!(
+                "kh: {label} is shorter than {} characters, so it is not masked in the output",
+                crate::mask::MIN_LEN
+            ),
+        );
+    }
+    output::note_to(
+        &mut err_sink,
+        &format!(
+            "kh: use {} of loan {}; {} left, until {}",
+            result.use_.n,
+            output::clean(&result.loan.id, 40),
+            result.loan.uses_left,
+            output::clean(&result.loan.expires_at, 40)
+        ),
+    );
 
     let mut cmd = Command::new(&program);
     cmd.args(&args.argv[1..]);
@@ -176,10 +231,7 @@ pub fn run(api: &Api, args: &RunArgs) -> Result<i32, Error> {
         cmd.env(name, value.expose());
     }
     cmd.stdin(Stdio::inherit());
-    let masked = patterns.is_some();
-    if masked {
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::io(format!("cannot start {}", program.display()), e))?;
@@ -191,16 +243,12 @@ pub fn run(api: &Api, args: &RunArgs) -> Result<i32, Error> {
     let _signals = forward_signals(child.id());
 
     let mut pumps = Vec::new();
-    if let Some(patterns) = patterns {
-        if let Some(out) = child.stdout.take() {
-            let p = patterns.clone();
-            pumps.push(thread::spawn(move || pump(out, std::io::stdout(), p)));
-        }
-        if let Some(err) = child.stderr.take() {
-            pumps.push(thread::spawn(move || {
-                pump(err, std::io::stderr(), patterns)
-            }));
-        }
+    if let Some(out) = child.stdout.take() {
+        let p = patterns.clone();
+        pumps.push(thread::spawn(move || pump(out, out_sink, p)));
+    }
+    if let Some(err) = child.stderr.take() {
+        pumps.push(thread::spawn(move || pump(err, err_sink, patterns)));
     }
     let status = child
         .wait()
@@ -211,9 +259,8 @@ pub fn run(api: &Api, args: &RunArgs) -> Result<i32, Error> {
     Ok(exit_code(status))
 }
 
-fn pump(mut from: impl Read, to: impl Write, patterns: Patterns) {
-    let mut to = to;
-    let mut masker = Masker::new(patterns);
+fn pump(mut from: impl Read, mut to: impl Write, patterns: Option<Patterns>) {
+    let mut masker = patterns.map(Masker::new);
     let mut buf = vec![0u8; 8192];
     let mut out = Vec::with_capacity(8192);
     loop {
@@ -221,7 +268,10 @@ fn pump(mut from: impl Read, to: impl Write, patterns: Patterns) {
             Ok(0) => break,
             Ok(n) => {
                 out.clear();
-                masker.push(&buf[..n], &mut out);
+                match &mut masker {
+                    Some(m) => m.push(&buf[..n], &mut out),
+                    None => out.extend_from_slice(&buf[..n]),
+                }
                 if to.write_all(&out).and_then(|()| to.flush()).is_err() {
                     // Our side is closed; keep draining so the command is not blocked.
                     continue;
@@ -232,7 +282,9 @@ fn pump(mut from: impl Read, to: impl Write, patterns: Patterns) {
         }
     }
     out.clear();
-    masker.finish(&mut out);
+    if let Some(m) = &mut masker {
+        m.finish(&mut out);
+    }
     let _ = to.write_all(&out).and_then(|()| to.flush());
 }
 
