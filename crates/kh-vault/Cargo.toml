@@ -11,3 +11,24 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+aes-gcm = "0.11.1"
+getrandom = "0.4.4"
+hkdf = "0.13.0"
+kh-core = { version = "0.0.0", path = "../kh-core" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["time", "sync", "rt", "macros"] }
+url = "2.5.9"
+zeroize = { version = "1.9.2", features = ["serde"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
