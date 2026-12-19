@@ -1,0 +1,12 @@
+# cargo audit runs with --deny warnings. Ignored here only: "unmaintained" notices with no known
+# vulnerability, on transitive dependencies that have no maintained replacement we can switch to yet.
+# Review each entry when its parent crate releases; remove it as soon as the dependency goes away.
+[advisories]
+ignore = [
+    # basic-toml is unmaintained. Pulled in by askama_derive 0.16.1 (the latest askama) at build time only,
+    # to read askama.toml; it never sees runtime input.
+    "RUSTSEC-2026-0374",
+    # chrono is unmaintained. Pulled in by serde_with's chrono feature via webauthn-rs-core 0.6.3;
+    # Keyholder itself uses `time`.
+    "RUSTSEC-2026-0543",
+]
