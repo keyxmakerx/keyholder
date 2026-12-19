@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use kh_core::ceiling::{Ceiling, Scope};
 use kh_core::id::{FolderId, IdentityId, KeyId, PersonId};
 use kh_core::model::{ExposureTier, KeyKind, LoanEnd, Terms};
@@ -143,19 +145,15 @@ async fn lend(e: &Env, name: &str, uses: u32) -> (kh_core::id::LoanId, Accessor)
         )
         .await
         .unwrap();
+    let input = ApprovalInput {
+        terms: Terms::new(600, uses).unwrap(),
+        new_key: None,
+    };
+    let p = common::proof(&e.lender, r.id, e.person, &input).await;
     let mut tx = e.store.begin_write().await.unwrap();
     let a = e
         .lender
-        .approve_in(
-            &mut tx,
-            r.id,
-            e.person,
-            &ApprovalInput {
-                terms: Terms::new(600, uses).unwrap(),
-                new_key: None,
-            },
-            None,
-        )
+        .approve_in(&mut tx, r.id, e.person, &input, &p)
         .await
         .unwrap();
     tx.commit().await.unwrap();

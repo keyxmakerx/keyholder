@@ -15,6 +15,8 @@ use kh_core::id::{FolderId, KeyId, LoanId, PersonId, RequestId};
 use kh_core::model::{ExposureTier, LoanEnd, LoanState, RequestState, Terms};
 use kh_store::WriteTx;
 use kh_store::rows::{self, NewKey, NewLoan};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
 use sqlx::sqlite::SqliteConnection;
 use zeroize::Zeroizing;
 
@@ -202,6 +204,12 @@ impl<B: Backend> Lender<B> {
         ];
         if let Some(nk) = &input.new_key {
             out.push(("new_key_name", nk.name.clone()));
+            out.push((
+                "new_key_folder",
+                nk.folder
+                    .map_or_else(|| "none".to_owned(), |f| f.to_string()),
+            ));
+            out.push(("new_key_admin", nk.admin.to_string()));
             out.push(("value_source", nk.value_source.as_field()));
         }
         Ok(out)
@@ -213,19 +221,23 @@ impl<B: Backend> Lender<B> {
     ///
     /// # Errors
     ///
-    /// [`LendError::Approval`] if the terms are above the request or the ceiling;
-    /// [`LendError::Halted`]; and as [`Lender::approval_fields`].
+    /// [`LendError::TermsChanged`] unless `proof` is a stored step-up for this request by `by`
+    /// whose terms are exactly the fields rebuilt now; [`LendError::Approval`] if the terms are
+    /// above the request or the ceiling; [`LendError::Halted`]; and as
+    /// [`Lender::approval_fields`].
     pub async fn approve_in(
         &self,
         tx: &mut WriteTx,
         id: RequestId,
         by: PersonId,
         input: &ApprovalInput,
-        step_up_proof: Option<&str>,
+        proof: &ProofId,
     ) -> Result<Approved, LendError> {
         let terms = bounded_terms(input.terms.duration_secs, input.terms.uses)?;
+        let fields = self.approval_fields(tx.conn(), id, input).await?;
+        check_proof(tx.conn(), proof, id, by, &fields).await?;
         let now = self.now();
-        if let Some(h) = halted_in(tx.conn(), self.backend().state()).await? {
+        if let Some(h) = halted_in(tx.conn(), self.backend().state(), self.now()).await? {
             return Err(LendError::Halted(h));
         }
         let f = self.approval_facts(tx.conn(), id, input).await?;
@@ -301,9 +313,7 @@ impl<B: Backend> Lender<B> {
             .with("duration_secs", terms.duration_secs)
             .with("uses", terms.uses)
             .with("lowered", terms != f.request.requested);
-        if let Some(p) = step_up_proof {
-            ev = ev.with("step_up", p);
-        }
+        ev = ev.with("step_up", proof.as_str());
         tx.append_event(ev).await?;
 
         let loan = LoanId::from_ulid(ulid(now));
@@ -361,16 +371,44 @@ impl<B: Backend> Lender<B> {
             return Err(LendError::LoanNotUsable);
         }
         self.inner.decided.notify_waiters();
-        if let Some(v) = new_value {
-            if v.is_empty() {
-                self.lose(loan, None, "the new key's value was empty")
+        // A value is written only for a key saved by this approval, never over an existing key.
+        let asks_new: bool = sqlx::query_scalar("SELECT asks = 'new' FROM requests WHERE id = ?")
+            .bind(view.request.to_string())
+            .fetch_one(self.store().pool())
+            .await?;
+        match (asks_new, new_value) {
+            (false, None) => {}
+            (false, Some(_)) => {
+                self.lose(loan, None, "a value was given for an existing key")
                     .await?;
-                return Err(LendError::BadInput("the new key's value is empty"));
+                return Err(LendError::BadInput(
+                    "a value can only be given for a new key",
+                ));
             }
-            if let Err(e) = self.backend().write_value(view.key.id, v.as_str()).await {
-                self.lose(loan, None, "the new key's value could not be written")
-                    .await?;
-                return Err(LendError::Vault(e));
+            (true, None) => {
+                self.lose(loan, None, "the new key had no value").await?;
+                self.valueless(view.key.id).await?;
+                return Err(LendError::BadInput("the new key needs a value"));
+            }
+            (true, Some(v)) => {
+                let written = if v.is_empty() {
+                    Err(None)
+                } else {
+                    self.backend()
+                        .write_value(view.key.id, v.as_str())
+                        .await
+                        .map_err(Some)
+                };
+                drop(v);
+                if let Err(e) = written {
+                    self.lose(loan, None, "the new key's value could not be written")
+                        .await?;
+                    self.valueless(view.key.id).await?;
+                    return Err(match e {
+                        Some(e) => LendError::Vault(e),
+                        None => LendError::BadInput("the new key's value is empty"),
+                    });
+                }
             }
         }
         // The token never outlives the loan's row: its TTL is what is left, but at least the
@@ -511,6 +549,23 @@ impl<B: Backend> Lender<B> {
         Ok(())
     }
 
+    /// Soft-deletes a new key whose value never reached the vault, so it is never lent empty.
+    async fn valueless(&self, key: KeyId) -> Result<(), LendError> {
+        let mut tx = self.store().begin_write().await?;
+        sqlx::query("UPDATE keys SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL")
+            .bind(self.now())
+            .bind(key.to_string())
+            .execute(tx.conn())
+            .await?;
+        tx.append_event(event("key.valueless", Actor::System).subject(key).with(
+            "why",
+            "its value was not written to the vault; it was removed",
+        ))
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Ends every loan still `issuing` as lost, queuing a revocation for any whose accessor was
     /// stored. Run once at start-up, before anything else is lent: an issuing loan then can only
     /// be left over from a crash or a failed mint, and is never retried into a second token.
@@ -562,4 +617,96 @@ impl<B: Backend> Lender<B> {
         }
         let _ = self.drain_revocations().await;
     }
+}
+
+/// The step-up action that approves a request.
+pub const APPROVE_ACTION: &str = "request.approve";
+
+/// The fields the step-up adds before the action's own, which the check skips.
+const BASE_FIELDS: &[&str] = &["action", "person", "person_name"];
+
+/// The id of a stored step-up proof (`step_up_proofs.id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofId(String);
+
+impl ProofId {
+    /// A proof id, as the step-up returned it.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::BadInput`] for an empty or overlong id.
+    pub fn new(id: impl Into<String>) -> Result<Self, LendError> {
+        let id = id.into();
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(LendError::BadInput(
+                "a step-up proof id is 1 to 64 visible characters",
+            ));
+        }
+        Ok(Self(id))
+    }
+
+    /// The id.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Checks, inside the approval's transaction, that `proof` is a step-up by `by` for approving
+/// `request`, that its stored terms hash matches its stored terms, and that those terms are the
+/// fields as they are now.
+async fn check_proof(
+    conn: &mut SqliteConnection,
+    proof: &ProofId,
+    request: RequestId,
+    by: PersonId,
+    fields: &[(&'static str, String)],
+) -> Result<(), LendError> {
+    let row = sqlx::query(
+        "SELECT action, subject, person_id, terms_text, terms_hash FROM step_up_proofs WHERE id = ?",
+    )
+    .bind(proof.as_str())
+    .fetch_optional(conn)
+    .await?
+    .ok_or(LendError::TermsChanged)?;
+    let action: String = row.try_get("action")?;
+    let subject: Option<String> = row.try_get("subject")?;
+    let person: String = row.try_get("person_id")?;
+    let text: String = row.try_get("terms_text")?;
+    let hash: Vec<u8> = row.try_get("terms_hash")?;
+    if action != APPROVE_ACTION
+        || subject.as_deref() != Some(request.to_string().as_str())
+        || person != by.to_string()
+    {
+        return Err(LendError::TermsChanged);
+    }
+    let mut h = Sha256::new();
+    h.update(b"keyholder.terms.v1\0");
+    h.update(text.as_bytes());
+    if h.finalize().as_slice() != hash.as_slice() {
+        return Err(LendError::TermsChanged);
+    }
+    let pairs: Vec<(String, String)> =
+        serde_json::from_str(&text).map_err(|_| LendError::TermsChanged)?;
+    let signed_action = pairs
+        .iter()
+        .find(|(k, _)| k == "action")
+        .map(|(_, v)| v.as_str());
+    let signed_person = pairs
+        .iter()
+        .find(|(k, _)| k == "person")
+        .map(|(_, v)| v.clone());
+    if signed_action != Some(APPROVE_ACTION) || signed_person != Some(by.to_string()) {
+        return Err(LendError::TermsChanged);
+    }
+    let own: Vec<(&str, &str)> = pairs
+        .iter()
+        .filter(|(k, _)| !BASE_FIELDS.contains(&k.as_str()))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let now: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    if own != now {
+        return Err(LendError::TermsChanged);
+    }
+    Ok(())
 }

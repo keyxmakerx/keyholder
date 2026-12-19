@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
+mod common;
+
 use kh_core::ceiling::{Ceiling, Refusal, Scope};
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, UseId};
@@ -336,10 +338,11 @@ async fn approve(w: &World, req: kh_core::id::RequestId, terms: Terms) -> LoanId
         terms,
         new_key: None,
     };
+    let p = common::proof(&w.lender, req, w.person, &input).await;
     let mut tx = w.store.begin_write().await.unwrap();
     let a = w
         .lender
-        .approve_in(&mut tx, req, w.person, &input, Some("proof-1"))
+        .approve_in(&mut tx, req, w.person, &input, &p)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -641,10 +644,11 @@ async fn approval_lowers_but_never_raises() {
         terms: Terms::new(3600, 6).unwrap(),
         new_key: None,
     };
+    let p = common::proof(&w.lender, r.id, w.person, &high).await;
     let mut tx = w.store.begin_write().await.unwrap();
     assert!(matches!(
         w.lender
-            .approve_in(&mut tx, r.id, w.person, &high, None)
+            .approve_in(&mut tx, r.id, w.person, &high, &p)
             .await,
         Err(LendError::Approval(_))
     ));
@@ -758,10 +762,13 @@ async fn new_key_is_saved_and_lent_in_one_step() {
     drop(conn);
     assert!(f.contains(&("key", "new".to_owned())));
     assert!(f.contains(&("value_source", "entered".to_owned())));
+    assert!(f.iter().any(|(k, _)| *k == "new_key_folder"));
+    assert!(f.contains(&("new_key_admin", "false".to_owned())));
+    let p = common::proof(&w.lender, r.id, w.person, &input).await;
     let mut tx = w.store.begin_write().await.unwrap();
     let a = w
         .lender
-        .approve_in(&mut tx, r.id, w.person, &input, None)
+        .approve_in(&mut tx, r.id, w.person, &input, &p)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -790,10 +797,11 @@ async fn a_mismatched_token_is_lost_and_revoked() {
         terms: Terms::new(600, 1).unwrap(),
         new_key: None,
     };
+    let p = common::proof(&w.lender, r.id, w.person, &input).await;
     let mut tx = w.store.begin_write().await.unwrap();
     let a = w
         .lender
-        .approve_in(&mut tx, r.id, w.person, &input, None)
+        .approve_in(&mut tx, r.id, w.person, &input, &p)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -825,10 +833,11 @@ async fn a_failed_mint_loses_the_loan() {
         terms: Terms::new(600, 1).unwrap(),
         new_key: None,
     };
+    let p = common::proof(&w.lender, r.id, w.person, &input).await;
     let mut tx = w.store.begin_write().await.unwrap();
     let a = w
         .lender
-        .approve_in(&mut tx, r.id, w.person, &input, None)
+        .approve_in(&mut tx, r.id, w.person, &input, &p)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -856,10 +865,11 @@ async fn loans_left_issuing_are_lost_at_start() {
         terms: Terms::new(600, 1).unwrap(),
         new_key: None,
     };
+    let p = common::proof(&w.lender, r.id, w.person, &input).await;
     let mut tx = w.store.begin_write().await.unwrap();
     let a = w
         .lender
-        .approve_in(&mut tx, r.id, w.person, &input, None)
+        .approve_in(&mut tx, r.id, w.person, &input, &p)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1194,4 +1204,224 @@ async fn authenticate_by_token_hash() {
     assert_eq!(w.lender.authenticate(token).await.unwrap(), Some(w.bot));
     assert_eq!(w.lender.authenticate("kh_other").await.unwrap(), None);
     assert_eq!(w.lender.authenticate("nope").await.unwrap(), None);
+}
+
+fn new_key_ask() -> NewKeyRequest {
+    NewKeyRequest {
+        service: "Grafana on the lab network".into(),
+        kind: KeyKind::ApiKey,
+        access: Some("read-only".into()),
+        duration_secs: 600,
+        uses: 1,
+        reason: "export the dashboards for the backup".into(),
+    }
+}
+
+#[tokio::test]
+async fn approval_needs_a_proof_of_these_terms() {
+    let w = world().await;
+    let r = w
+        .lender
+        .request_key(w.bot, ask("forge-token", 3600, 5))
+        .await
+        .unwrap();
+    let input = ApprovalInput {
+        terms: Terms::new(600, 2).unwrap(),
+        new_key: None,
+    };
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    let fields = w
+        .lender
+        .approval_fields(&mut conn, r.id, &input)
+        .await
+        .unwrap();
+    drop(conn);
+    // Signed for other terms than the ones approved.
+    let mut changed = fields.clone();
+    for (k, v) in &mut changed {
+        if *k == "uses" {
+            *v = "5".into();
+        }
+    }
+    let other_terms = common::store_proof(&w.store, r.id, w.person, &changed).await;
+    // Signed for another request, and by another person.
+    let r2 = w
+        .lender
+        .request_key(w.bot, ask("db-login", 600, 1))
+        .await
+        .unwrap();
+    let other_request = common::store_proof(&w.store, r2.id, w.person, &fields).await;
+    let someone = PersonId::from_parts(1, [9; 10]).unwrap();
+    let other_person = common::store_proof(&w.store, r.id, someone, &fields).await;
+    let missing = kh_lend::ProofId::new("proof-none").unwrap();
+    for p in [&other_terms, &other_request, &other_person, &missing] {
+        let mut tx = w.store.begin_write().await.unwrap();
+        assert!(matches!(
+            w.lender
+                .approve_in(&mut tx, r.id, w.person, &input, p)
+                .await,
+            Err(LendError::TermsChanged)
+        ));
+        drop(tx);
+    }
+    // A stored row whose hash does not match its text.
+    let good = common::store_proof(&w.store, r.id, w.person, &fields).await;
+    sqlx::query("UPDATE step_up_proofs SET terms_hash = zeroblob(32) WHERE id = ?")
+        .bind(good.as_str())
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    let mut tx = w.store.begin_write().await.unwrap();
+    assert!(matches!(
+        w.lender
+            .approve_in(&mut tx, r.id, w.person, &input, &good)
+            .await,
+        Err(LendError::TermsChanged)
+    ));
+    drop(tx);
+    assert_eq!(
+        w.lender.get_request(w.bot, r.id).await.unwrap().state,
+        RequestState::Pending
+    );
+    approve(&w, r.id, Terms::new(600, 2).unwrap()).await;
+}
+
+#[tokio::test]
+async fn a_value_for_an_existing_key_is_refused() {
+    let w = world().await;
+    let r = w
+        .lender
+        .request_key(w.bot, ask("forge-token", 600, 1))
+        .await
+        .unwrap();
+    let input = ApprovalInput {
+        terms: Terms::new(600, 1).unwrap(),
+        new_key: None,
+    };
+    let p = common::proof(&w.lender, r.id, w.person, &input).await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    let a = w
+        .lender
+        .approve_in(&mut tx, r.id, w.person, &input, &p)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let before = w.fake.s.lock().unwrap().values.clone();
+    assert!(matches!(
+        w.lender
+            .issue(a.loan, Some(Zeroizing::new("overwrite-attempt".into())))
+            .await,
+        Err(LendError::BadInput(_))
+    ));
+    assert_eq!(w.fake.s.lock().unwrap().values, before);
+    assert_eq!(
+        w.lender.status(w.bot).await.unwrap().loans[0].end_reason,
+        Some(LoanEnd::Lost)
+    );
+}
+
+#[tokio::test]
+async fn a_new_key_whose_value_is_not_written_is_removed() {
+    let w = world().await;
+    let r = w
+        .lender
+        .request_new_key(w.bot, new_key_ask())
+        .await
+        .unwrap();
+    let input = ApprovalInput {
+        terms: Terms::new(600, 1).unwrap(),
+        new_key: Some(NewKeyInput {
+            name: "grafana-reader".into(),
+            folder: None,
+            tier: ExposureTier::Exposed,
+            admin: false,
+            value_source: ValueSource::Entered,
+        }),
+    };
+    let p = common::proof(&w.lender, r.id, w.person, &input).await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    let a = w
+        .lender
+        .approve_in(&mut tx, r.id, w.person, &input, &p)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        w.lender
+            .issue(a.loan, Some(Zeroizing::new(String::new())))
+            .await,
+        Err(LendError::BadInput(_))
+    ));
+    assert_eq!(events(&w.store, "key.valueless").await.len(), 1);
+    let deleted: Option<i64> =
+        sqlx::query_scalar("SELECT deleted_at FROM keys WHERE name = 'grafana-reader'")
+            .fetch_one(w.store.pool())
+            .await
+            .unwrap();
+    assert!(deleted.is_some());
+    assert!(matches!(
+        w.lender.read(w.bot, read_input("grafana-reader")).await,
+        Err(LendError::NoUsableLoan)
+    ));
+}
+
+/// Ends a loan straight in the records and queues its revocation, as a crash between the two
+/// steps of a take-back would leave it.
+async fn queue_only(w: &World, loan: LoanId) {
+    let acc: String = sqlx::query_scalar("SELECT token_accessor FROM loans WHERE id = ?")
+        .bind(loan.to_string())
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let now = w.clock.load(Ordering::SeqCst);
+    let mut tx = w.store.begin_write().await.unwrap();
+    rows::end_loan(
+        tx.conn(),
+        loan,
+        LoanEnd::TakenBack,
+        Actor::Person(w.person),
+        now,
+    )
+    .await
+    .unwrap();
+    kh_lend::queue_revocation(&mut tx, loan, &acc, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_fresh_revocation_halts_only_after_the_grace() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    queue_only(&w, loan).await;
+    assert!(w.lender.halted().await.unwrap().is_none());
+    w.advance(6);
+    assert_eq!(
+        w.lender.halted().await.unwrap(),
+        Some(Halt::RevocationsPending)
+    );
+    let d = w.lender.drain_revocations().await.unwrap();
+    assert_eq!((d.done, d.left), (1, 0));
+    assert!(w.lender.halted().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_revocation_past_any_ttl_is_marked_done() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    w.fake.fail_revoke.store(true, Ordering::SeqCst);
+    queue_only(&w, loan).await;
+    let d = w.lender.drain_revocations().await.unwrap();
+    assert_eq!((d.done, d.left), (0, 1));
+    assert_eq!(
+        w.lender.halted().await.unwrap(),
+        Some(Halt::RevocationsPending)
+    );
+    // The loan runs an hour from T0; its token is dead by then plus a minute of skew.
+    w.advance(3600 + 61);
+    let d = w.lender.drain_revocations().await.unwrap();
+    assert_eq!((d.done, d.left), (1, 0));
+    assert_eq!(events(&w.store, "revocation.expired_out").await.len(), 1);
+    assert!(w.lender.halted().await.unwrap().is_none());
 }

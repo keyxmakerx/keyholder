@@ -1,0 +1,80 @@
+//! A stand-in for the passkey step-up in tests: stores a proof row shaped like the ones
+//! `kh-server`'s step-up writes, for terms built from the records.
+
+#![allow(dead_code, clippy::unwrap_used)]
+
+use kh_core::id::{PersonId, RequestId};
+use kh_lend::{APPROVE_ACTION, ApprovalInput, Backend, Lender, ProofId};
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static N: AtomicU32 = AtomicU32::new(1);
+
+/// The step-up proofs table as the login migrations create it, without its foreign key, for
+/// tests that run without those migrations.
+pub async fn proofs_table(store: &kh_store::Store) {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS step_up_proofs (
+            id TEXT PRIMARY KEY NOT NULL, person_id TEXT NOT NULL, passkey_id TEXT NOT NULL,
+            credential_json TEXT NOT NULL, action TEXT NOT NULL, subject TEXT,
+            terms_text TEXT NOT NULL, terms_hash BLOB NOT NULL, nonce BLOB NOT NULL,
+            assertion_json TEXT NOT NULL, assertion_hash BLOB NOT NULL,
+            user_verified INTEGER NOT NULL, created_at TEXT NOT NULL)",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+/// Stores a proof for `fields` as given, which may differ from the records.
+pub async fn store_proof(
+    store: &kh_store::Store,
+    request: RequestId,
+    person: PersonId,
+    fields: &[(&str, String)],
+) -> ProofId {
+    proofs_table(store).await;
+    let mut pairs: Vec<[String; 2]> = vec![
+        ["action".into(), APPROVE_ACTION.into()],
+        ["person".into(), person.to_string()],
+        ["person_name".into(), "Owner".into()],
+    ];
+    pairs.extend(fields.iter().map(|(k, v)| [(*k).to_owned(), v.clone()]));
+    let text = serde_json::to_string(&pairs).unwrap();
+    let mut h = Sha256::new();
+    h.update(b"keyholder.terms.v1\0");
+    h.update(text.as_bytes());
+    let hash: [u8; 32] = h.finalize().into();
+    let id = format!("proof-{}", N.fetch_add(1, Ordering::SeqCst));
+    sqlx::query(
+        "INSERT INTO step_up_proofs (id, person_id, passkey_id, credential_json, action, subject,
+             terms_text, terms_hash, nonce, assertion_json, assertion_hash, user_verified, created_at)
+         VALUES (?, ?, 'pk', '{}', ?, ?, ?, ?, zeroblob(32), '{}', zeroblob(32), 1, 'now')",
+    )
+    .bind(&id)
+    .bind(person.to_string())
+    .bind(APPROVE_ACTION)
+    .bind(request.to_string())
+    .bind(&text)
+    .bind(&hash[..])
+    .execute(store.pool())
+    .await
+    .unwrap();
+    ProofId::new(id).unwrap()
+}
+
+/// A proof for the terms as the records give them now.
+pub async fn proof<B: Backend>(
+    lender: &Lender<B>,
+    request: RequestId,
+    person: PersonId,
+    input: &ApprovalInput,
+) -> ProofId {
+    let mut conn = lender.store().pool().acquire().await.unwrap();
+    let fields = lender
+        .approval_fields(&mut conn, request, input)
+        .await
+        .unwrap();
+    drop(conn);
+    store_proof(lender.store(), request, person, &fields).await
+}
