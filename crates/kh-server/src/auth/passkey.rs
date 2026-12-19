@@ -123,7 +123,6 @@ impl Passkeys {
         Ok(self.core.generate_challenge_authenticate(b)?)
     }
 
-    /// Starts an authentication whose challenge is the given bytes rather than random ones.
     /// Whether a saved authentication state demands user verification. `None` if the state can't be read.
     pub fn state_requires_uv(state_json: &str) -> Option<bool> {
         let v: serde_json::Value = serde_json::from_str(state_json).ok()?;
@@ -134,6 +133,7 @@ impl Passkeys {
         }
     }
 
+    /// Starts an authentication whose challenge is the given bytes rather than random ones.
     pub fn start_bound(
         &self,
         creds: Vec<Credential>,
