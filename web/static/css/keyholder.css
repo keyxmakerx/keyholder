@@ -291,38 +291,38 @@ pre {
 .kh-tag--needs { border-color: var(--kh-accent-line); background: var(--kh-accent-soft); color: var(--kh-accent); }
 
 /*
- * Exposure tier badge. Three cells that fill from left to right with how much
- * a loan gives away: Brokered one, Minted two, Exposed three. It reads the
- * same in light and dark and without colour.
+ * Exposure tier badge. The word is always there; the mark and the badge's
+ * own treatment back it up, so no tier depends on colour or on the icon:
+ *   Brokered  hollow ring, plain outline   (the agent never sees the value)
+ *   Minted    half-filled ring, dashed     (a credential that dies with the loan)
+ *   Exposed   filled disc, solid ink badge (the agent holds the value)
  */
 .kh-tier {
-  position: relative;
-  display: inline-flex; align-items: center; gap: var(--kh-s2);
+  display: inline-flex; align-items: center; gap: 6px;
   min-height: 26px; padding: 0 var(--kh-s2) 0 6px;
-  border: 1px solid var(--kh-line-firm); border-radius: var(--kh-r1);
+  border: 1.5px solid var(--kh-line-firm); border-radius: var(--kh-r1);
+  background: transparent;
   font: 650 var(--kh-t-sm)/1 var(--kh-font);
   color: var(--kh-ink);
   white-space: nowrap;
-  --kh-tier-w: 22px;
-  --kh-tier-h: 10px;
 }
 .kh-tier::before {
   content: "";
-  width: var(--kh-tier-w); height: var(--kh-tier-h); flex: none;
-  border: 1.5px solid var(--kh-ink); border-radius: 2px;
+  width: 11px; height: 11px; flex: none;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
 }
-.kh-tier::after {
-  content: "";
-  position: absolute; left: 6px; top: 50%;
-  height: var(--kh-tier-h); margin-top: calc(var(--kh-tier-h) / -2);
-  width: calc(var(--kh-tier-w) * var(--kh-tier-fill, 0.34));
-  background: var(--kh-ink); border-radius: 2px 0 0 2px;
+.kh-tier--brokered::before { background: transparent; }
+.kh-tier--minted { border-style: dashed; border-color: var(--kh-ink); }
+.kh-tier--minted::before {
+  /* left half filled: a hard two-colour split, drawn with borders */
+  border-left-width: 6px;
 }
-.kh-tier--brokered { --kh-tier-fill: 0.34; }
-.kh-tier--minted   { --kh-tier-fill: 0.67; }
-.kh-tier--exposed  { --kh-tier-fill: 1; }
-.kh-tier--exposed::after { border-radius: 2px; }
-.kh-tier--big { min-height: 34px; font-size: var(--kh-t-md); padding-right: var(--kh-s3); --kh-tier-w: 30px; --kh-tier-h: 13px; }
+.kh-tier--exposed { background: var(--kh-solid); border-color: var(--kh-solid); color: var(--kh-on-solid); }
+.kh-tier--exposed::before { background: currentColor; }
+.kh-tier--big { min-height: 34px; font-size: var(--kh-t-md); padding-right: var(--kh-s3); gap: var(--kh-s2); }
+.kh-tier--big::before { width: 14px; height: 14px; }
+.kh-tier--big.kh-tier--minted::before { border-left-width: 7.5px; }
 
 /* A flag the approver should read before deciding. */
 .kh-flag {

@@ -25,8 +25,9 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
   history, unusual hours or terms) come first, then the terms beside the ceiling, then the agent's reason, labelled
   as its claim (`.kh-claim`). The Approve button comes last and does not stick to the screen, so it is reached by
   scrolling past all of that.
-- **Exposure tiers read without colour.** `.kh-tier--brokered`, `--minted` and `--exposed` fill a small bar one,
-  two or three thirds.
+- **Exposure tiers never rely on colour or the icon alone.** Every badge carries the word. `.kh-tier--brokered` is
+  a plain outline with a hollow ring, `--minted` a dashed outline with a half-filled ring, `--exposed` a solid ink
+  badge with a filled disc.
 
 ## Fonts
 
