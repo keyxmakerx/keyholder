@@ -17,11 +17,11 @@
         <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Where</th><th scope="col">Test</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
         <tbody>
         {% for ch in channels %}
-          <tr{% if ch.status == "failed" %} class="kh-needs"{% endif %}>
+          <tr{% if ch.status == "failed" || ch.status == "unreadable" %} class="kh-needs"{% endif %}>
             <th scope="row">{{ ch.name }}</th>
             <td>{{ ch.kind }}</td>
             <td class="kh-mono">{{ ch.url }}</td>
-            <td>{% if ch.status == "ok" %}<span class="kh-status">Arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">Failed</span>{% else %}<span class="kh-muted">Not sent</span>{% endif %}</td>
+            <td>{% if ch.status == "ok" %}<span class="kh-status">Arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">Failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span class="kh-muted">Not sent</span>{% endif %}</td>
             <td>
               <div class="kh-row">
                 <form method="post" action="/setup/alerts/test">
@@ -58,7 +58,7 @@
         <label for="ch-url">URL</label>
         <input type="url" id="ch-url" name="url" required maxlength="2000" class="kh-mono" spellcheck="false"
                placeholder="https://ntfy.example.internal/keyholder">
-        <p class="kh-hint">Use https. Plain http is accepted only to a private IP address. The URL is never shown again in full.</p>
+        <p class="kh-hint">Use https. Plain http is accepted only to a private IP address. The URL is stored encrypted and never shown again in full.</p>
       </div>
       <div class="kh-row"><button type="submit" class="kh-btn">Add channel</button></div>
     </form>

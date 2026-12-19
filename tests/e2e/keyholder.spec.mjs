@@ -4,7 +4,7 @@
 
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import http from "node:http";
@@ -201,4 +201,11 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   const log = readFileSync(LOG, "utf8");
   expect(log.length).toBeGreaterThan(0);
   for (const s of secrets) expect(log).not.toContain(s);
+
+  // The webhook URL is sealed at rest: no file in the data directory holds it.
+  for (const e of readdirSync(DATA, { recursive: true, withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    const f = join(e.parentPath, e.name);
+    expect(readFileSync(f).includes("super-secret-webhook-token"), f).toBe(false);
+  }
 });

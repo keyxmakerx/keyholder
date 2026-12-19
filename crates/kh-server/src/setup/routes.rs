@@ -323,12 +323,13 @@ async fn render_alerts(
     message: Option<String>,
     error: Option<String>,
 ) -> AppResult<Response> {
-    let channels = alerts::list(app.store.pool())
+    let channels = alerts::list(app.store.pool(), app.alert_key.as_ref())
         .await?
         .into_iter()
         .map(|c| ChannelView {
             url: c.safe_url(),
             status: match c.last_test_ok {
+                _ if !c.readable() => "unreadable",
                 Some(true) => "ok",
                 Some(false) => "failed",
                 None => "untested",
@@ -387,8 +388,12 @@ async fn alerts_add(
         Ok(u) => u,
         Err(e) => return render_alerts(&app, &s, p, None, Some(e.into())).await,
     };
+    let Some(key) = app.alert_key.as_ref() else {
+        let msg = "Keyholder needs its vault token to store a channel: the URL is encrypted with a key from it.";
+        return render_alerts(&app, &s, p, None, Some(msg.into())).await;
+    };
     let mut tx = app.store.begin_write().await?;
-    let id = alerts::add(tx.conn(), kind, &name, &url).await?;
+    let id = alerts::add(tx.conn(), key, kind, &name, &url).await?;
     tx.append_event(ev(
         "alerts.channel_added",
         Actor::Person(person),
@@ -414,7 +419,7 @@ async fn alerts_test(
         Ok(v) => v,
         Err(r) => return Ok(r),
     };
-    let ch = alerts::get(app.store.pool(), &f.id)
+    let ch = alerts::get(app.store.pool(), app.alert_key.as_ref(), &f.id)
         .await?
         .ok_or(AppError::NotFound)?;
     let result = alerts::send(

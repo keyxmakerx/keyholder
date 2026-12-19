@@ -1,7 +1,7 @@
 //! No-leak scenarios for `kh-server`: a new key's value given at the step-up finish, and secrets on
 //! a read's command line, must reach no log line, no row (ceremonies, proofs, events, uses), no
 //! file in the data directory and no error, whether the finish fails or succeeds. Only the read's
-//! own answer carries the value.
+//! own answer carries the value. Alert channel URLs are credentials too: they are sealed in `/data`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,7 +9,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use kh_noleak::{Capture, Harness, Shape};
+use kh_server::alerts::{self, ChannelKind};
 use kh_server::config::Config;
+use kh_server::sealed::AlertKey;
 use kh_server::web::{App, router};
 use kh_testkit::{Agent, FakeVault, Owner, open_ceiling};
 use reqwest::{Method, StatusCode};
@@ -73,7 +75,18 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let origin = format!("http://localhost:{port}");
-    let cfg = Config::new(&origin, "127.0.0.1:0", dir.path().to_path_buf()).unwrap();
+    let mut cfg = Config::new(&origin, "127.0.0.1:0", dir.path().to_path_buf()).unwrap();
+    // Keyholder's vault token file, outside the data directory: the key for sealed alert URLs.
+    let secrets = tempfile::tempdir().unwrap();
+    let token_file = secrets.path().join("vault-token");
+    std::fs::write(&token_file, "s.noleak-vault-token\n").unwrap();
+    cfg.vault = Some(kh_vault::VaultConfig {
+        addr: "http://127.0.0.1:9".parse().unwrap(),
+        ca_file: None,
+        token_file,
+        data_dir: dir.path().to_path_buf(),
+        timeout: std::time::Duration::from_secs(1),
+    });
     let store = kh_server::db::open(&cfg.database_path()).await.unwrap();
     let vault = FakeVault::default();
     let lender = kh_lend::Lender::new(
@@ -236,4 +249,62 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
     // The harness itself: the read's answer, which must carry the value, is found.
     h.observe_str("the read's own answer", &read.body);
     assert!(h.check().is_err());
+}
+
+#[tokio::test]
+async fn alert_channel_urls_are_sealed_in_data() {
+    let mut h = Harness::new();
+    let hook = h.plant("webhook URL token", Shape::Secret);
+    let topic = h.plant("ntfy topic", Shape::Secret);
+    let vault_token = h.plant("keyholder vault token", Shape::VaultToken);
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    // The vault token lives outside /data, as in the container.
+    let token_file = dir.path().join("vault-token");
+    std::fs::write(&token_file, format!("{}\n", vault_token.value())).unwrap();
+    let key = AlertKey::from_token_file(&token_file, &data).unwrap();
+
+    let store = kh_server::db::open(&data.join("keyholder.sqlite3"))
+        .await
+        .unwrap();
+    for (kind, url) in [
+        (
+            ChannelKind::Webhook,
+            format!("https://hooks.example.test/api/webhooks/1/{}", hook.value()),
+        ),
+        (
+            ChannelKind::Ntfy,
+            format!("https://ntfy.example.test/{}", topic.value()),
+        ),
+    ] {
+        let url = alerts::validate_url(&url).unwrap();
+        alerts::add(store.pool(), &key, kind, "Phone", &url)
+            .await
+            .unwrap();
+    }
+
+    // What the pages and logs can see of a channel: its hint and its Debug form.
+    let channels = alerts::list(store.pool(), Some(&key)).await.unwrap();
+    assert_eq!(channels.len(), 2);
+    for ch in &channels {
+        assert!(ch.readable());
+        h.observe_str("channel hint", &ch.safe_url());
+        h.observe_debug("channel", ch);
+    }
+    // With another key (the vault token was replaced), nothing opens, and the error says so plainly.
+    let other = AlertKey::derive(b"s.another-token");
+    let http = alerts::http_client().unwrap();
+    for ch in alerts::list(store.pool(), Some(&other)).await.unwrap() {
+        assert!(!ch.readable());
+        let err = alerts::send(&http, &ch, "t", "m").await.unwrap_err();
+        h.observe_str("send error", &err);
+    }
+    for e in store.events_after(0, 1000).await.unwrap() {
+        h.observe_debug("event", &e);
+    }
+    drop(store);
+    h.observe_dir("/data", &data).unwrap();
+    h.assert_clean();
 }
