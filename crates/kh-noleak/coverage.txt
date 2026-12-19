@@ -1,0 +1,10 @@
+# Every crate under crates/ needs a line here, so a new crate cannot land without a
+# no-leak decision. Format: `crate: tests/file.rs` (a scenario file in kh-noleak that
+# exists), `crate: none <why nothing in it can hold a secret>`, or
+# `crate: pending <what lands later>` (a promise, listed in docs/no-leak.md).
+kh-core: tests/store.rs
+kh-store: tests/store.rs
+kh-noleak: tests/detector.rs
+kh-vault: pending scenarios against the dev stack when the vault client's mint and read paths are merged
+kh-server: pending pages, API errors, logs and alerts once the server exists
+kh-cli: pending kh run and kh get output and error text once the CLI exists
