@@ -1,0 +1,49 @@
+# The no-leak suite
+
+Keyholder's promise is that a secret value is shown only to the loan that was approved for it. The suite
+(`crates/kh-noleak`) tests the promise from the outside: it plants marker secrets, drives the system, and fails
+if any marker shows up where it must not.
+
+## How it works
+
+1. A test plants markers with `Harness::plant`: random strings shaped like what they stand for (secret value,
+   `kh_` agent token, `hvs.` vault token, setup or recovery code). The value is handed to the system the way
+   the real one would be, or held where the real one would live (the vault, the agent's host).
+2. The test drives the system, and shows the harness every **sink**: `observe` for bytes and text,
+   `observe_value` for an error (its `Display`, `Debug` and pretty `Debug`), `observe_capture` for a log
+   writer, `observe_dir` for `/data` (every file, SQLite `-wal` and `-shm` included, and every file name).
+3. `check` fails with a report that names the marker's label, the sink, the encoding and the byte offset.
+   **It never prints a value**, so a failing run cannot leak into CI logs. A run that observed nothing fails.
+
+A marker is found raw in any letter case, reversed, hex, percent-encoded, base64 and base64url at all three
+byte alignments with or without padding, and as a 12-character head or tail fragment. Short masks such as
+"first 4, last 4" are allowed. A hash of a marker is not the marker.
+
+The detector tests itself (`tests/detector.rs`) and has a negative control against a real SQLite file
+(`tests/store.rs`), so a harness that stops seeing leaks fails the build.
+
+## Sinks every crate must cover
+
+| Sink | What to check |
+| --- | --- |
+| Pages and API responses | every route, success and error, with markers as inputs and as values in the vault |
+| Log lines | the captured log writer at the most verbose level |
+| Events | `events_after`, and the event data of every kind the scenario produced |
+| Alerts and notifications | every channel's outgoing payload, including minimal-content mode |
+| Files in `/data` | `observe_dir` after the scenario, after a restart, and after a backup |
+| Error messages | `Display`, `Debug` and pretty `Debug` of every error a bad input can reach |
+| Child process output | `kh run` stdout and stderr, other than what the command was given on purpose |
+
+## Adding a scenario when a crate lands
+
+Add a test file in `crates/kh-noleak/tests/`, add the crate to `kh-noleak`'s dev-dependencies, and put the
+file on the crate's line in `coverage.txt`. The coverage test fails if a crate under `crates/` has no line, so
+the choice (`tests/x.rs`, `none <why>` or `pending <what>`) is made in the same pull request that adds the
+crate.
+
+## Status
+
+- Covered: `kh-core` and `kh-store`: identifier and text errors do not echo their input, refused events do not
+  echo their data, and a full lifecycle on disk leaves no marker in `/data` or in events.
+- Pending (listed in `coverage.txt`): the vault client's mint and read paths against the dev stack, the
+  server's pages, API, logs and alerts, and `kh run` output.

@@ -1,0 +1,14 @@
+{
+  "allowed_policies": ["kh-loan-read"],
+  "disallowed_policies": ["default", "root"],
+  "allowed_policies_glob": [],
+  "disallowed_policies_glob": [],
+  "allowed_entity_aliases": ["k_*"],
+  "orphan": true,
+  "renewable": false,
+  "path_suffix": "",
+  "token_no_default_policy": true,
+  "token_explicit_max_ttl": 86400,
+  "token_period": 0,
+  "token_type": "service"
+}

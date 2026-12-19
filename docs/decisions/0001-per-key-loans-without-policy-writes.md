@@ -2,7 +2,8 @@
 
 - Status: proposed
 - Date: 2026-12-19
-- Verified on: OpenBao 2.7.1, dev server, built from source. Not yet verified on HashiCorp Vault.
+- Verified on: OpenBao 2.7.1 (dev server, and Raft with TLS from `deploy/compose.yaml`); HashiCorp Vault 1.21.4 and
+  2.2.2 (dev servers). CI repeats this on every pull request (`tests/vault-probe/run.sh`).
 
 ## Context
 
@@ -77,6 +78,18 @@ Verified:
   forbidden.
 - A request for a batch token gets a service token, and old versions are refused.
 - Revoke by accessor ends access at once.
+
+## HashiCorp Vault
+
+Every probe and every `kh-vault` integration test gives the same result on Vault 1.21.4 and 2.2.2 as on OpenBao,
+with one exception: **Vault 1.21 treats a `*` that reaches the path through the template as a glob.** A loan
+minted there with the alias `k_*` reads every key under `kv/data/kh/`. Vault 2.2 and OpenBao refuse it. The role's
+`allowed_entity_aliases = k_*` admits that alias, so on Vault 1.21 the strict key id check in Keyholder is the
+only thing between a bad alias and every key. `kh-vault` parses key ids before any vault call, and `probe.sh`
+reports the case as known on 1.21 (`KH_PROBE_ALIAS_GLOB_KNOWN=1`) so a regression elsewhere still fails.
+
+A policy attached to a key's entity shows up in the minted token's `policies` as well as its
+`identity_policies`, so the check after unwrapping catches it on all three servers.
 
 ## Keyholder's other vault needs
 

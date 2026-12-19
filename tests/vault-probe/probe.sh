@@ -95,10 +95,20 @@ expect "revoke by accessor"              204 "$(req "$KH" POST auth/token/revoke
 expect "revoked token is refused"        403 "$(req "$TOK" GET kv/data/kh/k_a)"
 
 echo "== Hostile alias names fail closed"
+# HashiCorp Vault 1.21 treats a '*' that reaches a path through the template as a glob, so a loan
+# with the alias 'k_*' reads every key there (Vault 2.2 and OpenBao 2.7 refuse it). Keyholder never
+# sends such an alias, because key ids are 'k_' plus a lower-case ULID. Set
+# KH_PROBE_ALIAS_GLOB_KNOWN=1 to report that case without failing.
 for alias in 'k_*' 'k_a/../k_b' 'k_a/x'; do
   mint "$KH" auth/token/create/kh-loan "{\"entity_alias\":\"$alias\",\"num_uses\":3,\"ttl\":\"5m\"}"
   got=$(req "$TOK" GET kv/data/kh/k_b)
-  [[ "$got" == 200 ]] && expect "alias $alias cannot read k_b" "not 200" "$got" || echo "ok   alias $alias cannot read k_b ($got)"
+  if [[ "$got" != 200 ]]; then
+    echo "ok   alias $alias cannot read k_b ($got)"
+  elif [[ "$alias" == 'k_*' && "${KH_PROBE_ALIAS_GLOB_KNOWN:-}" == 1 ]]; then
+    echo "known alias $alias reads k_b on this server: key ids must stay strict"
+  else
+    expect "alias $alias cannot read k_b" "not 200" "$got"
+  fi
 done
 
 echo "== A policy attached to a key's entity widens every loan of that key (the drift check must catch it)"
