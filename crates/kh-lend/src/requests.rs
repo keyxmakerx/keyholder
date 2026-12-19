@@ -289,11 +289,7 @@ impl<B: Backend> Lender<B> {
         self.inner.decided.notify_waiters();
 
         if trip {
-            let me = self.clone();
-            tokio::spawn(async move {
-                // Failures stay on the revocation queue, which halts lending until it drains.
-                let _ = me.take_everything(identity, Actor::System).await;
-            });
+            self.spawn_take_everything(identity);
         }
         if braked {
             return Err(LendError::IdentityPaused {

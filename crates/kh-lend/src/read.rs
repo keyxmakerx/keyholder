@@ -92,10 +92,7 @@ impl<B: Backend> Lender<B> {
             .await?;
             pause_identity_in(&mut tx, identity, Actor::System, CANARY_PAUSE, now).await?;
             tx.commit().await?;
-            let me = self.clone();
-            tokio::spawn(async move {
-                let _ = me.take_everything(identity, Actor::System).await;
-            });
+            self.spawn_take_everything(identity);
             return Err(LendError::NoUsableLoan);
         }
         let loan = pick_loan(tx.conn(), identity, key.facts.id, input.loan, now).await?;

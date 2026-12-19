@@ -12,6 +12,8 @@ use kh_core::model::{LoanEnd, LoanState};
 use kh_store::WriteTx;
 use kh_store::rows::{self, RequestEnd};
 use sqlx::Row;
+use std::time::Duration;
+use tokio::task::JoinSet;
 
 use crate::error::LendError;
 use crate::views::{self, LoanView, Revocation};
@@ -35,9 +37,16 @@ pub struct ShutdownReport {
     pub requests: u32,
     /// Identities paused.
     pub identities: u32,
+    /// Tokens revoked at the vault before it was sealed; the rest stay queued.
+    pub revoked: u32,
     /// Whether the vault confirmed it is sealed.
     pub sealed: bool,
 }
+
+/// How long one drain of the queue waits for the vault.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long "Shut it all down" waits for revocations before it seals.
+const SHUTDOWN_REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The reason written on every identity paused by "Shut it all down".
 pub const SHUTDOWN_PAUSE: &str = "Shut it all down";
@@ -199,28 +208,45 @@ impl<B: Backend> Lender<B> {
     ///
     /// A database error.
     pub async fn drain_revocations(&self) -> Result<DrainReport, LendError> {
+        self.drain_within(DRAIN_TIMEOUT).await
+    }
+
+    /// Tries every queued revocation at once, and records whatever answered within `limit`.
+    /// Anything that did not answer in time stays queued.
+    async fn drain_within(&self, limit: Duration) -> Result<DrainReport, LendError> {
         let _one = self.inner.draining.lock().await;
-        // While the vault is sealed or away, nothing is tried; the next sweep tries again.
-        if self.backend().state() != crate::VaultState::Ready {
-            let left: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM revocations WHERE done_at IS NULL")
-                    .fetch_one(self.store().pool())
-                    .await?;
-            return Ok(DrainReport {
-                done: 0,
-                left: u32::try_from(left).unwrap_or(u32::MAX),
-            });
-        }
+        let pending = |left: u32| DrainReport { done: 0, left };
         let rows = sqlx::query(
             "SELECT loan_id, accessor FROM revocations WHERE done_at IS NULL ORDER BY queued_at",
         )
         .fetch_all(self.store().pool())
         .await?;
-        let mut report = DrainReport::default();
+        let total = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        // While the vault is sealed or away, nothing is tried; the next sweep tries again.
+        if rows.is_empty() || self.backend().state() != crate::VaultState::Ready {
+            return Ok(pending(total));
+        }
+        let mut set = JoinSet::new();
         for r in rows {
             let loan: String = r.try_get("loan_id")?;
             let accessor: String = r.try_get("accessor")?;
-            match self.backend().revoke(&accessor).await {
+            let me = self.clone();
+            set.spawn(async move {
+                let answer = me.backend().revoke(&accessor).await;
+                (loan, answer)
+            });
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut answers = Vec::new();
+        while let Ok(Some(joined)) = tokio::time::timeout_at(deadline, set.join_next()).await {
+            if let Ok(a) = joined {
+                answers.push(a);
+            }
+        }
+        set.abort_all();
+        let mut report = DrainReport::default();
+        for (loan, answer) in answers {
+            match answer {
                 Ok(()) => {
                     let mut tx = self.store().begin_write().await?;
                     sqlx::query(
@@ -246,11 +272,32 @@ impl<B: Backend> Lender<B> {
                     .bind(&loan)
                     .execute(self.store().pool())
                     .await?;
-                    report.left += 1;
                 }
             }
         }
+        report.left = total - report.done;
         Ok(report)
+    }
+
+    /// Runs [`Lender::take_everything`] after a canary trip, and records an event if it fails,
+    /// so a take-back that did not happen is visible.
+    pub(crate) fn spawn_take_everything(&self, identity: IdentityId) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let why = match me.take_everything(identity, Actor::System).await {
+                Ok(r) if r.left == 0 => return,
+                Ok(r) => format!("{} revocations still queued", r.left),
+                Err(e) => e.to_string().chars().take(200).collect(),
+            };
+            let _ = me
+                .store()
+                .append_event(
+                    event("canary.take_back_incomplete", Actor::System)
+                        .subject(identity)
+                        .with("why", why),
+                )
+                .await;
+        });
     }
 
     /// Ends loans that ran out and requests nobody answered, then drains the revocation queue.
@@ -313,8 +360,9 @@ impl<B: Backend> Lender<B> {
     /// every identity, then seals the vault. Needs no step-up. Unsealing gives nothing back:
     /// lending stays shut until [`Lender::reopen`], and every identity stays paused.
     ///
-    /// The vault is sealed before the queued revocations are tried, so access ends at once; the
-    /// queue drains after the vault is unsealed, before anything can be lent again.
+    /// Every swept token is revoked at once, in parallel, for up to five seconds; then the vault is
+    /// sealed. Whatever did not revoke stays queued and drains after the vault is unsealed, before
+    /// anything can be lent again.
     ///
     /// # Errors
     ///
@@ -347,6 +395,7 @@ impl<B: Backend> Lender<B> {
             loans: u32::try_from(loans.len()).unwrap_or(u32::MAX),
             requests,
             identities,
+            revoked: 0,
             sealed: false,
         };
         tx.append_event(
@@ -361,14 +410,21 @@ impl<B: Backend> Lender<B> {
         for l in &loans {
             let _ = self.backend().delete_token(*l);
         }
+        // Revoke what can be revoked quickly, so a long sealed period leaves no valid token at
+        // the vault, then seal whatever happened. The rest stays queued.
+        let revoked = self.drain_within(SHUTDOWN_REVOKE_TIMEOUT).await?;
         let sealed = self.backend().seal().await;
-        let mut ev = event("vault.seal_requested", by).with("sealed", sealed.is_ok());
+        let mut ev = event("vault.seal_requested", by)
+            .with("sealed", sealed.is_ok())
+            .with("revoked_first", revoked.done)
+            .with("left_queued", revoked.left);
         if let Err(e) = &sealed {
             ev = ev.with("why", e.message.as_str());
         }
         self.store().append_event(ev).await?;
         Ok(ShutdownReport {
             sealed: sealed.is_ok(),
+            revoked: revoked.done,
             ..report
         })
     }

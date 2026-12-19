@@ -461,6 +461,33 @@ async fn canary_takes_everything_back() {
 }
 
 #[tokio::test]
+async fn an_incomplete_canary_take_back_is_recorded() {
+    let w = world().await;
+    lend(&w, "forge-token", 5).await;
+    w.fake.fail_revoke.store(true, Ordering::SeqCst);
+    let r = w
+        .lender
+        .request_key(w.bot, ask("backup-root", 600, 1))
+        .await;
+    assert!(matches!(r, Err(LendError::Refused { .. })));
+    for _ in 0..100 {
+        if !events(&w.store, "canary.take_back_incomplete")
+            .await
+            .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let e = events(&w.store, "canary.take_back_incomplete").await;
+    assert_eq!(e.len(), 1);
+    assert_eq!(
+        w.lender.halted().await.unwrap(),
+        Some(Halt::RevocationsPending)
+    );
+}
+
+#[tokio::test]
 async fn ceiling_rules_are_named() {
     let w = world().await;
     match w
@@ -1121,6 +1148,9 @@ async fn shut_it_all_down() {
     assert_eq!(report.loans, 1);
     assert_eq!(report.requests, 1);
     assert_eq!(report.identities, 2);
+    // Revoked at the vault before it was sealed, so nothing is left to drain.
+    assert_eq!(report.revoked, 1);
+    assert_eq!(w.fake.s.lock().unwrap().revoked.len(), 1);
     assert!(report.sealed);
     assert_eq!(w.fake.s.lock().unwrap().sealed_calls, 1);
     assert!(w.fake.s.lock().unwrap().files.is_empty());
