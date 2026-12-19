@@ -1,0 +1,66 @@
+# Lending in the server
+
+How `kh-server` runs the lending core (`kh-lend`) and serves the agent API. The contract is
+`docs/api/openapi.yaml`; the rules themselves are in `crates/kh-lend`.
+
+## Configuration
+
+| Variable | Meaning |
+| --- | --- |
+| `KH_VAULT_ADDR` | The vault, `https://…`, or `http://` to a loopback address only. |
+| `KH_VAULT_TOKEN_FILE` | Keyholder's own vault token. Must not be inside `KH_DATA_DIR`: the token is also the key for the loan token files there. |
+| `KH_VAULT_CA_FILE` | The CA that signed the vault's certificate. Required for `https`; the system roots are not trusted. |
+| `KH_UTC_OFFSET_MINUTES` | The owner's time zone, as minutes east of UTC, for a ceiling's hours. Default 0. |
+
+Set both of the first two, or neither. With neither, the web UI works and every lending call answers
+`503 lending_halted` (`vault_unreachable`). Loan token files live in `KH_DATA_DIR/loan-tokens`.
+
+At start the server ends every loan left `issuing` by a stop (as `lost`, revoking any token it had), then runs
+the sweep every 5 seconds: expiry of loans and requests, and the revocation queue.
+
+## The agent API
+
+`/api/v1` takes an identity's `kh_` bearer token and nothing else: cookies are stripped before these routes,
+and bearer tokens before the UI. Bodies are JSON with no unknown fields, at most 16 KiB, read by the API itself
+so every failure keeps the contract's error shape. Every answer is `Cache-Control: no-store`.
+
+An address gets 600 calls a minute. After 20 calls with a missing or unknown token in 10 minutes, every call
+from it gets `429` until the window passes. Behind a reverse proxy the address is the proxy's, until
+trusted-proxy settings exist.
+
+`GET /api/v1/openapi.json` serves `docs/api/openapi.json`, which is generated from the YAML. After editing
+the YAML, run `KH_WRITE_OPENAPI=1 cargo test -p kh-server --test openapi`.
+
+`GET /api/v1/client` answers `enforce: false` and no clients until release builds publish their hashes.
+
+## Approving
+
+Approval is the `request.approve` step-up (`crates/kh-server/src/auth/lend_actions.rs`):
+
+1. **Start**: the browser sends the request id and the approver's choice: `duration_secs`, `uses`, and for a new
+   key its `name`, `folder`, `tier`, `admin` and `value_source` (`entered` or `generated`). The signed terms are
+   `kh_lend::Lender::approval_fields`: the server's own facts about the request first, then the choice.
+2. **Finish**, in one write transaction: the terms are rebuilt and compared, the proof is stored, and
+   `approve_in` checks that proof row again (action, request, person, hash, fields) before it writes the approval
+   and the loan as `issuing`.
+3. **After the commit**, `issue` mints the token, checks it by accessor and stores it encrypted. A failure ends
+   the loan as `lost`.
+
+A new key's value travels only in the finish body's `value` field, and only when `value_source` is `entered`.
+It is never stored with the ceremony, the proof or any event. A finish with a value that isn't wanted, or
+without one that is, is refused before anything changes. A generated value is made by the server after the
+commit.
+
+`identity.ceiling` sets an identity's ceiling with a step-up; the signed terms hold the ceiling before and after.
+
+## Tests
+
+`crates/kh-testkit` is test-only (`publish = false`, used only as a dev-dependency). It has a software P-256
+passkey, a browser that keeps the session and CSRF token, the whole setup wizard (including a local webhook that
+receives the test alert), step-up approvals, an agent client and a fake vault. It goes through the real HTTP
+flows only: the server binary has no seeding or approval shortcut, and the kit needs a setup code from
+`keyholder setup-code` like anyone else (`kh_testkit::setup_code_from`).
+
+`crates/kh-server/tests/api.rs` runs the API end to end against a server on a local port.
+`crates/kh-noleak/tests/server.rs` plants a new key's value and command-line secrets and scans the server log,
+every table, the data directory and the answers, after a failed and a successful finish.
