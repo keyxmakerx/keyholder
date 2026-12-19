@@ -40,8 +40,10 @@ services:
     restart: unless-stopped
 
   # The Keyholder server. No release exists yet, so this service shows the intended hardening and
-  # where the tokens go, and runs only an image you built locally (`--profile app`). Releases will
-  # be ghcr.io/keyxmakerx/keyholder pinned by digest, never a moving tag.
+  # where the tokens go, and runs only an image you built locally (`--profile app`).
+  # Once a release exists, replace `image:` and `pull_policy:` with the digest from its release notes:
+  #   image: ghcr.io/keyxmakerx/keyholder@sha256:<digest>
+  # then verify it first (docs/verify-release.md). Never a tag, never latest, never an auto-updater.
   keyholder:
     profiles: ["app"]
     image: keyholder:local

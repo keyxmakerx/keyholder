@@ -1,0 +1,59 @@
+name: Release check
+
+# Builds what a release would build, for the files that make a release, and publishes nothing: no push to a
+# registry, no signing, no release. The real workflow is release.yml and runs only on version tags.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/release*.yml"
+      - "deploy/Dockerfile"
+      - "scripts/release/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release*.yml"
+      - "deploy/Dockerfile"
+      - "scripts/release/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-check:
+    name: release-check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools shellcheck
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: shellcheck scripts/release/*.sh
+      - run: scripts/release/package.sh x86_64-unknown-linux-musl out/x86_64
+      - name: Same sources, same archive
+        run: |
+          first="$(sha256sum < out/x86_64/kh-*.tar.gz)"
+          scripts/release/package.sh x86_64-unknown-linux-musl out/again > /dev/null
+          second="$(sha256sum < out/again/kh-*.tar.gz)"
+          [ "$first" = "$second" ] || { echo "::error::two packagings of one commit differ"; exit 1; }
+          rm -r out/again
+      - run: scripts/release/assemble.sh out assets
+      - name: Image context and build (not pushed)
+        run: |
+          mkdir -p image/linux/amd64 image/linux/arm64
+          # One binary stands in for both architectures; this checks the Dockerfile, not arm64 code.
+          cp out/x86_64/keyholder image/linux/amd64/keyholder
+          cp out/x86_64/keyholder image/linux/arm64/keyholder
+          cp assets/clients.json image/clients.json
+          docker buildx build -f deploy/Dockerfile --platform linux/amd64 --load -t keyholder:check image
+      - name: The image runs as non-root on a read-only filesystem
+        run: |
+          [ "$(docker image inspect keyholder:check --format '{{.Config.User}}')" = "65532:65532" ]
+          docker run --rm --read-only --cap-drop ALL --network none keyholder:check
