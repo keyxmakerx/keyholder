@@ -12,7 +12,8 @@ without seeing it. It follows the agent API in [`docs/api/openapi.yaml`](../../d
 | token | | `KH_TOKEN` | read from the token file |
 | CA file | `--ca-file` | `KH_CA_FILE` | the Mozilla roots |
 
-The token file must be mode 0600. `kh run` removes all four variables from the command's environment.
+`KH_URL` must be Keyholder's own origin (its `KEYHOLDER_ORIGIN`): the server refuses any other host name with
+421, even one that reaches it. The token file must be mode 0600. `kh run` removes all four variables from the command's environment.
 
 ## Commands
 
@@ -28,6 +29,8 @@ kh return l_…
 kh run forgejo-ci-token --why "Push the release tag for v0.4.1" -- git push origin v0.4.1
 kh get deploy-key --why "Copy the deploy key for the rsync job" --to-file ./deploy_key
 ```
+
+`--for` takes 1m to 24h: the vault refuses tokens shorter than a minute and caps loans at a day.
 
 Add `--json` to any command for one JSON object per result.
 
@@ -54,3 +57,10 @@ field of a login; without it, a login is written as a JSON object.
 Masking and the self-hash check are conveniences, not controls (spec 6.4 and the threat model). A command
 that has a value can print it in any form, and a modified client can skip any check it likes. What limits a
 hijacked agent is on the server and in the vault.
+
+## Tests
+
+- `tests/cli.rs` runs the binary against a mock built from the contract (`tests/common/mock.rs`).
+- `tests/real_server.rs` runs it against the real kh-server, set up and approved through kh-testkit's
+  software passkey. It uses kh-testkit's fake vault, or a real one when `KH_TEST_VAULT_ADDR` is set:
+  `tests/vault-probe/run.sh` does that for OpenBao and both HashiCorp Vault versions in CI.

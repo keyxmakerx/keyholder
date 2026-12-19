@@ -396,3 +396,22 @@ fn a_wrong_token_is_reported_without_echoing_it() {
     assert!(!text(&out.stderr).contains("wrong-token-value"));
     assert!(text(&out.stderr).contains("unauthorized"));
 }
+
+#[test]
+fn request_refuses_loans_shorter_than_a_minute_or_longer_than_a_day() {
+    let m = Mock::start(common::behaviour());
+    for d in ["30s", "25h"] {
+        let out = m.kh(&[
+            "request",
+            "forge-token",
+            "--for",
+            d,
+            "--uses",
+            "1",
+            "--why",
+            WHY,
+        ]);
+        assert_eq!(out.status.code(), Some(2), "{d}");
+    }
+    assert!(m.calls().is_empty());
+}

@@ -253,8 +253,20 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
     }
 }
 
+/// The shortest loan the API accepts (`Terms.duration_secs`).
+const MIN_LOAN_SECS: u32 = 60;
+/// The longest: the vault's loan role caps every token at 24 hours.
+const MAX_LOAN_SECS: u32 = 86_400;
+
 fn request(api: &Api, json: bool, r: &RequestCmd) -> Result<i32, Error> {
     let duration_secs = duration::parse_secs(&r.duration)?;
+    if !(MIN_LOAN_SECS..=MAX_LOAN_SECS).contains(&duration_secs) {
+        return Err(Error::Usage(
+            "--for must be between 1m and 24h: the vault refuses a token shorter than a minute, \
+             and caps every loan at a day"
+                .into(),
+        ));
+    }
     if r.uses == 0 {
         return Err(Error::Usage("--uses must be at least 1".into()));
     }
