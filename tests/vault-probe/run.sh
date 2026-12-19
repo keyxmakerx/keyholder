@@ -41,13 +41,15 @@ case $target in
     docker run -d --name "$name" -p "127.0.0.1:$port:8200" \
       -v "$repo/tests/vault-probe/dev-audit.hcl:/openbao/config/audit.hcl:ro" \
       -e BAO_DEV_ROOT_TOKEN_ID=$root "$OPENBAO" >/dev/null
-    addr=http://127.0.0.1:$port ;;
+    addr=http://127.0.0.1:$port
+    audit_cmd="docker exec $name cat /tmp/kh-dev-audit.log && docker logs $name 2>&1" ;;
   vault-1.21|vault-2)
     image=$VAULT_1_21; [[ $target == vault-2 ]] && image=$VAULT_2
     [[ $target == vault-1.21 ]] && export KH_PROBE_ALIAS_GLOB_KNOWN=1 KH_TEST_WEAK_VAULT=1
     cli_from "$image" /bin/vault vault; export BAO="$work/vault"
     docker run -d --name "$name" -p "127.0.0.1:$port:8200" -e VAULT_DEV_ROOT_TOKEN_ID=$root "$image" >/dev/null
-    addr=http://127.0.0.1:$port ;;
+    addr=http://127.0.0.1:$port
+    audit_cmd="docker exec $name cat /tmp/audit.log && docker logs $name 2>&1" ;;
   compose)
     cli_from "$OPENBAO" /usr/bin/bao bao; export BAO="$work/bao"; PATH="$work:$PATH"
     "$repo/deploy/dev/make-tls.sh"
@@ -56,7 +58,9 @@ case $target in
     addr=https://127.0.0.1:8200
     export BAO_CACERT=$repo/deploy/tls/ca.crt CURL_CA_BUNDLE=$repo/deploy/tls/ca.crt KH_TEST_VAULT_CA=$repo/deploy/tls/ca.crt
     root=$(cat "$repo/deploy/dev/.state/root-token")
-    cp "$repo/deploy/secrets/vault-token" "$work/lending"; cp "$repo/deploy/secrets/observer-token" "$work/observer" ;;
+    cp "$repo/deploy/secrets/vault-token" "$work/lending"; cp "$repo/deploy/secrets/observer-token" "$work/observer"
+    compose="docker compose -f $repo/deploy/compose.yaml"
+    audit_cmd="$compose exec -T openbao cat /openbao/logs/audit.log && $compose logs openbao" ;;
   *) echo "unknown target $target" >&2; exit 2 ;;
 esac
 
@@ -81,6 +85,11 @@ echo "== kh-vault integration tests against $target"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root \
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
   cargo test --locked -p kh-vault --test real_vault -- --test-threads=1
+
+echo "== no-leak scenario against $target, including the vault's audit log"
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_AUDIT_CMD=$audit_cmd \
+  KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
+  cargo test --locked -p kh-noleak --test vault -- a_real_vault_round_trip
 
 if [[ $target == compose ]]; then
   echo "== audit devices wrote the use header"
