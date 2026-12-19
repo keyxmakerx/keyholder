@@ -1067,6 +1067,7 @@ dependencies = [
  "kh-core",
  "kh-lend",
  "kh-store",
+ "kh-vault",
  "serde_json",
  "sha2",
  "sqlx",
