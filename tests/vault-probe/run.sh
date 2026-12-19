@@ -82,6 +82,10 @@ KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root \
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
   cargo test --locked -p kh-vault --test real_vault -- --test-threads=1
 
+echo "== kh-lend over the real vault against $target"
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_TOKEN_FILE=$work/lending \
+  cargo test --locked -p kh-lend --test real_vault -- --test-threads=1
+
 if [[ $target == compose ]]; then
   echo "== audit devices wrote the use header"
   docker compose -f "$repo/deploy/compose.yaml" exec -T openbao grep -q '"x-keyholder-use"' /openbao/logs/audit.log
