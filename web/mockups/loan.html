@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>A loan that didn't work · Keyholder</title>
+<link rel="stylesheet" href="../static/css/keyholder.css">
+<script src="../static/js/theme.js" defer></script>
+</head>
+<body>
+<a class="kh-skip" href="#main">Skip to content</a>
+<header class="kh-bar">
+  <div class="kh-bar__in">
+    <a class="kh-brand" href="now.html" aria-label="Keyholder, Now">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" d="M6 9h14l7 7-7 7H6z"/><circle cx="11" cy="16" r="2.4" fill="currentColor"/></svg>
+      Keyholder
+    </a>
+    <nav class="kh-nav" aria-label="Main">
+      <a href="now.html" aria-current="page">Now</a>
+      <a href="request.html">Requests <span class="kh-count" aria-label="1 waiting">1</span></a>
+      <a href="keys.html">Keys</a>
+      <a href="identity.html">Identities</a>
+      <a href="#">Activity</a>
+      <a href="#">Integrations</a>
+      <a href="#">Settings</a>
+    </nav>
+    <button class="kh-halt" type="button" aria-describedby="halt-hint"><span>Shut it all down</span></button>
+    <p id="halt-hint" class="kh-visually-hidden">Hold for a second to seal the vault and take back every loan.</p>
+  </div>
+</header>
+<main id="main" class="kh-page kh-req">
+  <section class="kh-req-top" aria-labelledby="h">
+    <p class="kh-eyebrow">Loan · ended 2 min ago</p>
+    <h1 id="h">The deploy token didn't work for Claude (build box)</h1>
+    <p class="kh-muted kh-small">The loan was taken back the moment the agent reported it. It can't try again unless you let it.</p>
+  </section>
+
+  <div class="kh-req-grid">
+    <div class="kh-req-facts">
+      <section class="kh-panel" aria-labelledby="facts-h">
+        <h2 id="facts-h" class="kh-eyebrow">What Keyholder knows</h2>
+        <p class="kh-key">forgejo/deploy-token</p>
+        <dl class="kh-facts">
+          <div><dt>Tier</dt><dd><span class="kh-tier kh-tier--exposed">Exposed</span> <span class="kh-muted">Read once, so it is marked for rotation even though it failed.</span></dd></div>
+          <div><dt>Loan</dt><dd>2 h, 10 reads · 1 read used <span class="kh-muted">Taken back at 02:31 by the agent's report.</span></dd></div>
+          <div><dt>Command</dt><dd><code>git push origin release/2026.12</code></dd></div>
+          <div><dt>Exit</dt><dd><code>exit 128</code> after 0.4 s</dd></div>
+        </dl>
+        <div class="kh-claim">
+          <h3 class="kh-claim__label">What the agent reported. This is its claim.</h3>
+          <blockquote>403 from the server: token lacks permission to push to infra/edge-config.</blockquote>
+        </div>
+      </section>
+
+      <section class="kh-stack" aria-labelledby="hist-h">
+        <h2 id="hist-h" class="kh-eyebrow">What happened</h2>
+        <ol class="kh-feed">
+          <li><time>02:17</time><p>You approved 2 h, 10 reads</p><p>passkey · 7f3a…c91e</p></li>
+          <li><time>02:30</time><p>Claude (build box) read the key</p><p>“push the fixed proxy config”</p></li>
+          <li class="kh-needs"><time>02:31</time><p>It reported that the key didn't work</p><p>loan taken back at the vault</p></li>
+        </ol>
+      </section>
+    </div>
+
+    <form class="kh-req-side" action="#" method="post" aria-labelledby="fix-h">
+      <section class="kh-stack-l kh-panel kh-panel--needs" aria-labelledby="fix-h">
+        <h2 id="fix-h">Let it try again?</h2>
+        <fieldset>
+          <legend>Fix the key first</legend>
+          <label class="kh-check"><input type="radio" name="fix" value="replace"><span>Replace the value<small>You made a new token with the right scopes.</small></span></label>
+          <label class="kh-check"><input type="radio" name="fix" value="widen" checked><span>Change what it can do<small>Pick the access again from the Forgejo guide. Widening needs your passkey.</small></span></label>
+          <label class="kh-check"><input type="radio" name="fix" value="none"><span>Nothing changed<small>It may have been the agent's mistake.</small></span></label>
+        </fieldset>
+        <div class="kh-field">
+          <label for="note">A note for the agent</label>
+          <textarea id="note" maxlength="280">The token now covers infra/edge-config. Push only that repo.</textarea>
+        </div>
+        <p class="kh-hint">This invites one new request for this key within the next hour. It still comes to you as a card and still needs your passkey. That one request doesn't count towards the flood brakes or the declines.</p>
+        <div class="kh-decide__row">
+          <button class="kh-btn" type="button">Leave it</button>
+          <button class="kh-btn kh-btn--solid" type="submit">Let it try again</button>
+        </div>
+      </section>
+
+      <section class="kh-stack" aria-labelledby="next-h">
+        <h2 id="next-h" class="kh-eyebrow">How the retry will look on its card</h2>
+        <div class="kh-retry">
+          <b>Retry of <code>r_01jfxq8m2c4v7t9w3k5n6p8r2d</code></b>
+          <span class="kh-muted">you invited it at 02:34</span>
+          <ul class="kh-diff">
+            <li>Scope widened: added <code>infra/edge-config</code></li>
+            <li>Value unchanged since the failed loan</li>
+          </ul>
+        </div>
+      </section>
+    </form>
+  </div>
+</main>
+</body>
+</html>
