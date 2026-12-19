@@ -1708,8 +1708,14 @@ name = "kh-cli"
 version = "0.0.0"
 dependencies = [
  "aho-corasick",
+ "axum",
  "clap",
  "kh-core",
+ "kh-lend",
+ "kh-server",
+ "kh-store",
+ "kh-testkit",
+ "kh-vault",
  "nix",
  "reqwest",
  "rustls",
@@ -1720,6 +1726,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "url",
  "webpki-roots",
  "which",
