@@ -59,7 +59,7 @@
             <div class="kh-keytag__body">
               <span class="kh-keytag__key">db/app-readonly</span>
               <span class="kh-keytag__who">CI bot · <span class="kh-tier kh-tier--minted">Minted</span></span>
-              <span class="kh-keytag__why">“Nightly report query against the replica.”</span>
+              <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “Nightly report query against the replica.”</span>
             </div>
             <div class="kh-keytag__foot">
               <span class="kh-uses">1 of 3 reads left</span>
@@ -74,7 +74,7 @@
             <div class="kh-keytag__body">
               <span class="kh-keytag__key">mail/smtp-relay</span>
               <span class="kh-keytag__who">Claude (build box) · <span class="kh-tier kh-tier--exposed">Exposed</span></span>
-              <span class="kh-keytag__why">“Send the release notes to the list.”</span>
+              <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “Send the release notes to the list.”</span>
             </div>
             <div class="kh-keytag__foot">
               <span class="kh-uses">2 of 2 reads left</span>
@@ -89,7 +89,7 @@
             <div class="kh-keytag__body">
               <span class="kh-keytag__key">ssh/backup-host</span>
               <span class="kh-keytag__who">Claude (build box) · <span class="kh-tier kh-tier--minted">Minted</span></span>
-              <span class="kh-keytag__why">“Check why last night’s snapshot was small.”</span>
+              <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “Check why last night’s snapshot was small.”</span>
             </div>
             <div class="kh-keytag__foot">
               <span class="kh-uses">4 of 5 reads left</span>
@@ -101,7 +101,7 @@
 
       <section class="kh-stack" aria-labelledby="back-h">
         <h2 id="back-h" class="kh-eyebrow">Came back today</h2>
-        <div class="kh-table-wrap">
+        <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="back-h">
           <table class="kh-table">
             <thead><tr><th scope="col">Key</th><th scope="col">Who</th><th scope="col">Reads</th><th scope="col">Ended</th><th scope="col"><span class="kh-visually-hidden">Action</span></th></tr></thead>
             <tbody>
@@ -139,10 +139,10 @@
       </div>
       <ol class="kh-feed">
         <li class="kh-needs"><time datetime="02:14">02:14</time><p>Claude (build box) asked for forgejo/deploy-token</p><p>outside its usual hours</p></li>
-        <li><time datetime="01:51">01:51</time><p>CI bot read db/app-readonly</p><p>“run nightly_report.sql”</p></li>
-        <li><time datetime="01:50">01:50</time><p>CI bot read db/app-readonly</p><p>“connect check before the report”</p></li>
+        <li><time datetime="01:51">01:51</time><p>CI bot read db/app-readonly</p><p>its claim: “run nightly_report.sql”</p></li>
+        <li><time datetime="01:50">01:50</time><p>CI bot read db/app-readonly</p><p>its claim: “connect check before the report”</p></li>
         <li><time datetime="23:20">23:20</time><p>You lent ssh/backup-host to Claude (build box)</p><p>4 h · 5 reads, lowered from 8</p></li>
-        <li><time datetime="23:21">23:21</time><p>Claude (build box) read ssh/backup-host</p><p>“ssh backup ls -la /snapshots”</p></li>
+        <li><time datetime="23:21">23:21</time><p>Claude (build box) read ssh/backup-host</p><p>its claim: “ssh backup ls -la /snapshots”</p></li>
         <li><time datetime="21:05">21:05</time><p>Vault audit matched every read</p><p>chain head 7f3a…c91e sent to email</p></li>
       </ol>
     </aside>
