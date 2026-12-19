@@ -386,6 +386,14 @@ impl Api {
                     rule: error.refusal.map(|r| clean(&r.rule, 40)),
                 }
             }
+            Err(_) if status.as_u16() == 421 => Refusal {
+                status: 421,
+                code: "wrong_host".into(),
+                message: "this server address is not the one Keyholder is set up for; \
+                          use the address in its KEYHOLDER_ORIGIN"
+                    .into(),
+                rule: None,
+            },
             Err(_) => Refusal {
                 status: status.as_u16(),
                 code: format!("http_{}", status.as_u16()),
