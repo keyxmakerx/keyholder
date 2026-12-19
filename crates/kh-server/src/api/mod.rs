@@ -48,6 +48,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/requests/{id}", get(get_request).delete(cancel_request))
         .route("/v1/read", post(read))
         .route("/v1/loans/{id}/return", post(return_loan))
+        .route("/v1/loans/{id}/report", post(report_loan))
         .route("/v1/client", get(client))
         .route("/v1/openapi.json", get(openapi))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route") })
@@ -128,6 +129,7 @@ fn text_problem(e: &TextError, argv_index: Option<usize>) -> Value {
         TextField::ServiceName => "service",
         TextField::AccessWanted => "access",
         TextField::KeyRef => "key",
+        TextField::Note => "note",
     };
     let mut v = match *e {
         TextError::TooShort { field: f, .. } => {
@@ -378,9 +380,17 @@ struct KeyRequestBody {
     duration_secs: u32,
     uses: u32,
     reason: String,
+    #[serde(default)]
+    retry_of: Option<String>,
 }
 
 async fn request_key(a: Agent, Body16(b): Body16<KeyRequestBody>) -> ApiResult {
+    let retry_of = b
+        .retry_of
+        .as_deref()
+        .map(RequestId::parse)
+        .transpose()
+        .map_err(|_| ApiError::bad("retry_of must be a request id"))?;
     let r = a
         .lending
         .request_key(
@@ -390,6 +400,7 @@ async fn request_key(a: Agent, Body16(b): Body16<KeyRequestBody>) -> ApiResult {
                 duration_secs: b.duration_secs,
                 uses: b.uses,
                 reason: b.reason,
+                retry_of,
             },
         )
         .await
@@ -567,6 +578,36 @@ async fn return_loan(a: Agent, Path(id): Path<String>) -> ApiResult {
         )),
         Err(LendError::LoanEnded) => {
             let mut err = lend_error(LendError::LoanEnded);
+            if let Ok(s) = a.lending.status(a.identity).await
+                && let Some(l) = s.loans.iter().find(|l| l.id == id)
+            {
+                err = err.with("loan", json::loan(l));
+            }
+            Err(err)
+        }
+        Err(e) => Err(lend_error(e)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportBody {
+    outcome: String,
+    note: String,
+}
+
+async fn report_loan(a: Agent, Path(id): Path<String>, Body16(b): Body16<ReportBody>) -> ApiResult {
+    let id = LoanId::parse(&id)
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", "not found"))?;
+    if b.outcome != "failed" {
+        return Err(ApiError::bad("outcome must be failed"));
+    }
+    match a.lending.report_failure(a.identity, id, b.note).await {
+        Ok((l, rev)) => Ok(ok(
+            json!({ "loan": json::loan(&l), "revocation": rev.as_str() }),
+        )),
+        Err(e @ (LendError::LoanEnded | LendError::AlreadyReported)) => {
+            let mut err = lend_error(e);
             if let Ok(s) = a.lending.status(a.identity).await
                 && let Some(l) = s.loans.iter().find(|l| l.id == id)
             {

@@ -37,7 +37,7 @@
             }
           }
         },
-        "description": "The thing exists but is not in a state that allows this. Codes:\n`request_decided` (cancel of a decided request; `request` holds it),\n`loan_ended` (return of an ended loan; `loan` holds it),\n`no_usable_loan` (a read naming a key with no active loan with uses left),\n`loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),\n`loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).\n"
+        "description": "The thing exists but is not in a state that allows this. Codes:\n`request_decided` (cancel of a decided request; `request` holds it),\n`loan_ended` (return of an ended loan, or a report on a loan that ended over an hour ago; `loan` holds it),\n`already_reported` (a second report on the same loan; `loan` holds it),\n`retry_not_invited` (a `retry_of` with no open invitation for this identity),\n`no_usable_loan` (a read naming a key with no active loan with uses left),\n`loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),\n`loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).\n"
       },
       "Forbidden": {
         "content": {
@@ -295,6 +295,8 @@
                   "not_found",
                   "request_decided",
                   "loan_ended",
+                  "already_reported",
+                  "retry_not_invited",
                   "no_usable_loan",
                   "loan_not_usable",
                   "loan_paused",
@@ -444,6 +446,10 @@
           "reason": {
             "$ref": "#/components/schemas/Reason"
           },
+          "retry_of": {
+            "$ref": "#/components/schemas/RequestId",
+            "description": "The request whose loan was reported as not working, when a person invited a retry of it."
+          },
           "uses": {
             "maximum": 1000,
             "minimum": 1,
@@ -528,8 +534,50 @@
               }
             ]
           },
+          "reported_at": {
+            "description": "When the identity reported that the key did not work.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "request_id": {
             "$ref": "#/components/schemas/RequestId"
+          },
+          "retry": {
+            "description": "The one retry a person invited after the report, if they did.",
+            "oneOf": [
+              {
+                "properties": {
+                  "expires_at": {
+                    "$ref": "#/components/schemas/Time"
+                  },
+                  "request_id": {
+                    "description": "The retry request that used the invitation, once one has.",
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/RequestId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "expires_at",
+                  "request_id"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/LoanState"
@@ -784,6 +832,28 @@
         ],
         "type": "string"
       },
+      "ReportBody": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "description": "What went wrong, in the agent's words. One line, the same rules as `reason`. Never put the value,\nor any part of it, here: the note is kept and shown to the approver.\n",
+            "maxLength": 500,
+            "minLength": 15,
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "note"
+        ],
+        "type": "object"
+      },
       "Request": {
         "properties": {
           "approved": {
@@ -892,6 +962,17 @@
           },
           "requested": {
             "$ref": "#/components/schemas/Terms"
+          },
+          "retry_of": {
+            "description": "For an invited retry, the request whose loan did not work.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RequestId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/RequestState"
@@ -1020,7 +1101,8 @@
               "reason",
               "command_line",
               "service",
-              "access"
+              "access",
+              "note"
             ],
             "type": "string"
           },
@@ -1152,6 +1234,68 @@
         "summary": "The published hashes of the kh client builds (new in v2)",
         "tags": [
           "meta"
+        ]
+      }
+    },
+    "/api/v1/loans/{id}/report": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/LoanId"
+        }
+      ],
+      "post": {
+        "description": "Records the report and its note, and takes the loan back at once: an open loan ends with `returned`, as\nwith `POST /api/v1/loans/{id}/return`, and `revocation` says whether the vault revoked the token now or\nit is queued. A loan that has already ended (for example `spent`, when the key failed on its last use)\nmay still be reported for an hour after it ended; nothing more is revoked and `revocation` is how its\ntoken was revoked at the time.\n\nOne report per loan. A report changes nothing about the key: an Exposed key stays marked as used since\nits last rotation, because a failed use may still have shown its value. A person may then invite one\nretry from the loan's page (see `POST /api/v1/requests/key`).\n\nReporting works while the identity is paused and while lending is halted.\n",
+        "operationId": "reportLoan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "note": "The forge answered 401 unauthorized to the push",
+                "outcome": "failed"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ReportBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnResult"
+                }
+              }
+            },
+            "description": "The loan, now `ended`, with `reported_at` set."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Say that a loan's key did not work (new in v2)",
+        "tags": [
+          "loans"
         ]
       }
     },
@@ -1296,7 +1440,7 @@
     },
     "/api/v1/requests/key": {
       "post": {
-        "description": "The ceiling is checked before anything reaches a person. A request inside it is stored as `pending` and\nshown to the approvers. A request outside it is stored as `refused` and never becomes a card; the\nanswer is `403 refused` naming the rule it broke and the stored request's id.\n\nMore than 10 requests in 10 minutes, or 3 declines in a row, pause the identity (the flood brakes). The\nrequest that trips the brake is stored and refused, and the answer is `403 identity_paused`.\n",
+        "description": "The ceiling is checked before anything reaches a person. A request inside it is stored as `pending` and\nshown to the approvers. A request outside it is stored as `refused` and never becomes a card; the\nanswer is `403 refused` naming the rule it broke and the stored request's id.\n\nMore than 10 requests in 10 minutes, or 3 declines in a row, pause the identity (the flood brakes). The\nrequest that trips the brake is stored and refused, and the answer is `403 identity_paused`.\n\n**Retry after a report.** After `POST /api/v1/loans/{id}/report`, a person may invite one retry of that\nloan, open for an hour (the loan's `retry` says until when). Send `retry_of` with the failed loan's\nrequest id and the same key to use it. The retry is a normal request that still needs a passkey\napproval; the only difference is that it is left out of the flood brake and the declines-in-a-row\ncount. Without an open invitation for this identity the answer is `409 retry_not_invited`; naming another\nkey is `400 bad_request`. The invitation is used by the first request that names it, whatever its answer.\n",
         "operationId": "requestKey",
         "requestBody": {
           "content": {

@@ -61,8 +61,8 @@ jobs:
         working-directory: tests/e2e
       - run: npx playwright install --with-deps chromium
         working-directory: tests/e2e
-      - run: npx playwright test --trace off
-        working-directory: tests/e2e
+      # with-openbao.sh starts a throwaway OpenBao for lending.spec.mjs, then runs every spec.
+      - run: tests/e2e/with-openbao.sh
 
   no-leak:
     name: no-leak
@@ -123,7 +123,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: cargo build --locked -p kh-vault -p kh-lend -p kh-noleak --tests
+      - run: cargo build --locked -p kh-vault -p kh-lend -p kh-noleak -p kh-cli --tests
       - run: tests/vault-probe/run.sh ${{ matrix.target }}
 
   web:

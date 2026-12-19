@@ -53,6 +53,7 @@ pub const KINDS: &[&str] = &[
     "auth.pin_not_required",
     "auth.pin_required",
     "auth.step_up",
+    "identity.ceiling_lowered",
     "identity.ceiling_set",
     "identity.created",
     "recovery.code_created",
@@ -66,6 +67,10 @@ pub const KINDS: &[&str] = &[
     "setup.code_used",
     "setup.completed",
     "setup.owner_created",
+    "vault.sealed",
+    "vault.uninitialized",
+    "vault.unreachable",
+    "vault.unsealed",
 ];
 
 #[cfg(test)]

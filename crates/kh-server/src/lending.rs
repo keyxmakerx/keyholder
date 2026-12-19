@@ -12,8 +12,8 @@ use kh_core::event::Actor;
 use kh_core::id::{IdentityId, LoanId, PersonId, RequestId};
 use kh_lend::{
     ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender, LoanView,
-    NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, Revocation, ShutdownReport, Status,
-    WhoAmI,
+    NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, RetryInvitation, Revocation,
+    ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use sqlx::SqliteConnection;
@@ -51,6 +51,17 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     fn read(&self, identity: IdentityId, input: ReadInput) -> R<'_, ReadOutput>;
     /// `POST /api/v1/loans/{id}/return`.
     fn return_loan(&self, identity: IdentityId, loan: LoanId) -> R<'_, (LoanView, Revocation)>;
+    /// `POST /api/v1/loans/{id}/report`: the key did not work.
+    fn report_failure(
+        &self,
+        identity: IdentityId,
+        loan: LoanId,
+        note: String,
+    ) -> R<'_, (LoanView, Revocation)>;
+    /// A person invites one retry of a reported loan. For the loan page.
+    fn invite_retry(&self, loan: LoanId, by: PersonId) -> R<'_, RetryInvitation>;
+    /// A loan's retry invitation, if it has one. For the loan page.
+    fn retry_invitation(&self, loan: LoanId) -> R<'_, Option<RetryInvitation>>;
     /// The fields a passkey signs to approve a request.
     fn approval_fields<'a>(
         &'a self,
@@ -117,6 +128,20 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     fn return_loan(&self, identity: IdentityId, loan: LoanId) -> R<'_, (LoanView, Revocation)> {
         Box::pin(Lender::return_loan(self, identity, loan))
     }
+    fn report_failure(
+        &self,
+        identity: IdentityId,
+        loan: LoanId,
+        note: String,
+    ) -> R<'_, (LoanView, Revocation)> {
+        Box::pin(async move { Lender::report_failure(self, identity, loan, &note).await })
+    }
+    fn invite_retry(&self, loan: LoanId, by: PersonId) -> R<'_, RetryInvitation> {
+        Box::pin(Lender::invite_retry(self, loan, by))
+    }
+    fn retry_invitation(&self, loan: LoanId) -> R<'_, Option<RetryInvitation>> {
+        Box::pin(Lender::retry_invitation(self, loan))
+    }
     fn approval_fields<'a>(
         &'a self,
         conn: &'a mut SqliteConnection,
@@ -165,10 +190,33 @@ pub const SEAL_EVERY: Duration = Duration::from_secs(5);
 /// build an `App` without one, and every lending call then answers `503 lending_halted`.)
 pub async fn connect(cfg: &crate::config::Config, store: &Store) -> anyhow::Result<Option<Built>> {
     match build(cfg, store)? {
-        Some(b) => Ok(Some(Built {
-            lending: start(b.lending).await?,
-            seal: b.seal,
-        })),
+        Some(b) => {
+            let lending = start(b.lending).await?;
+            // Every move into unsealed runs the sweep at once, so take-backs queued while the vault was away
+            // are revoked without waiting for the next tick.
+            let sweeper = lending.clone();
+            crate::seal::start(
+                b.seal.clone(),
+                store.clone(),
+                Box::new(move || {
+                    let sweeper = sweeper.clone();
+                    Box::pin(async move {
+                        match sweeper.sweep().await {
+                            Ok(r) if r.left > 0 => tracing::warn!(
+                                left = r.left,
+                                "revocations are still queued after the vault unsealed"
+                            ),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!(error = %e, "the sweep after unseal failed"),
+                        }
+                    })
+                }),
+            )?;
+            Ok(Some(Built {
+                lending,
+                seal: b.seal,
+            }))
+        }
         None => Ok(None),
     }
 }

@@ -157,6 +157,7 @@ async fn lending_and_reading_leave_no_marker_behind() {
                 duration_secs: 600,
                 uses: 3,
                 reason: "push the release tag to the forge".into(),
+                retry_of: None,
             },
         )
         .await

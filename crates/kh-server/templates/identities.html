@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+<div class="kh-stack">
+  <h1>AI identities</h1>
+  <p class="kh-muted">Each AI that may ask for keys has its own identity, token and ceiling.</p>
+</div>
+
+{% if identities.is_empty() %}
+<p class="kh-muted">No identities yet.</p>
+{% else %}
+<div class="kh-table-wrap" tabindex="0" role="region" aria-label="AI identities">
+  <table class="kh-table">
+    <thead><tr><th scope="col">Identity</th><th scope="col">Status</th><th scope="col">Open loans</th><th scope="col">Waiting</th><th scope="col">Loans, 30 days</th><th scope="col">Last seen</th></tr></thead>
+    <tbody>
+      {% for i in identities %}
+      <tr{% if i.paused %} class="kh-needs"{% endif %}>
+        <th scope="row"><span class="kh-keyname"><a href="{{ i.href }}">{{ i.name }}</a><span>Ceiling: {{ i.ceiling }}</span></span></th>
+        <td>{{ i.status }}</td>
+        <td class="kh-num">{{ i.open }}</td>
+        <td class="kh-num">{{ i.pending }}</td>
+        <td class="kh-num">{{ i.loans_30d }}</td>
+        <td class="kh-date">{{ i.last_seen }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

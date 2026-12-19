@@ -89,6 +89,7 @@ pub fn router(app: AppState) -> Router {
         .merge(crate::auth::routes::routes())
         .merge(crate::setup::routes::routes())
         .merge(crate::recovery::routes())
+        .merge(crate::screens::routes())
         .fallback(not_found);
     let pages = pages
         .layer(axum::middleware::from_fn_with_state(
@@ -163,6 +164,8 @@ pub struct Chrome {
     pub csrf: String,
     pub page: &'static str,
     pub signed_in: bool,
+    /// Requests waiting for a person, for the nav badge. Pages that don't count them show none.
+    pub waiting: i64,
 }
 
 impl Chrome {
@@ -172,6 +175,7 @@ impl Chrome {
             csrf: s.csrf.clone(),
             page,
             signed_in: s.person().is_some(),
+            waiting: 0,
         }
     }
 }
