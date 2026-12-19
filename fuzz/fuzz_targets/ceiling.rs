@@ -3,7 +3,7 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
-use kh_core::ceiling::{Ask, Asked, Ceiling, Hours, KeyFacts, Scope, check};
+use kh_core::ceiling::{Ask, Asked, Ceiling, Hours, KeyFacts, Scope, Verdict, check, trips_canary};
 use kh_core::id::{FolderId, KeyId};
 use kh_core::model::{ExposureTier, KeyKind, Terms};
 use libfuzzer_sys::fuzz_target;
@@ -78,7 +78,10 @@ fuzz_target!(|i: Input| {
         open_loans: i.open,
         minute_of_day: i.minute,
     };
-    if check(&ceiling, &ask).is_ok() {
+    let verdict = check(&ceiling, &ask);
+    // Asking for a canary always trips, whatever the ceiling says.
+    assert_eq!(verdict == Verdict::CanaryTripped, trips_canary(&ask.asked));
+    if verdict.is_allowed() {
         assert!(ask.terms.within(ceiling.max_terms));
         assert!(ask.open_loans < ceiling.max_open_loans);
         if let Some(h) = ceiling.hours {

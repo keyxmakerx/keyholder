@@ -622,3 +622,47 @@ async fn text_bounds_match_kh_core() {
         "CHECK constraint failed",
     );
 }
+
+#[tokio::test]
+async fn pending_requests_cannot_become_refused() {
+    let w = world().await;
+    let _ = w.pending(terms(60, 1)).await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    refused(
+        exec(
+            tx.conn(),
+            "UPDATE requests SET state = 'refused', decided_at = created_at,
+                 refusal_rule = 'too_long'",
+        )
+        .await,
+        "a request can only be refused when it arrives",
+    );
+}
+
+#[tokio::test]
+async fn no_loans_of_deleted_keys_or_canaries_or_to_paused_identities() {
+    for setup in [
+        "UPDATE keys SET deleted_at = 1",
+        "UPDATE keys SET canary = 1",
+        "UPDATE identities SET paused_at = 1, paused_reason = 'flood brake'",
+    ] {
+        let w = world().await;
+        let request = w.approved(terms(60, 1)).await;
+        let mut tx = w.store.begin_write().await.unwrap();
+        exec(tx.conn(), setup).await.unwrap();
+        let r = rows::insert_loan(
+            tx.conn(),
+            &NewLoan {
+                id: LoanId::from_parts(3, rnd()).unwrap(),
+                request,
+                identity: w.identity,
+                key: w.key,
+                tier: ExposureTier::Exposed,
+                terms: terms(60, 1),
+            },
+            T0 + 2,
+        )
+        .await;
+        refused(r, "cannot get a loan");
+    }
+}

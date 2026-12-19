@@ -250,15 +250,68 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// The answer to a ceiling check.
+///
+/// A canary is refused to the agent exactly as a key it may not use, but the
+/// server must also take back every loan, cancel every request and pause the
+/// identity (spec 4.2). That is its own variant so a caller cannot handle the
+/// refusal and forget the trip.
+#[must_use = "a canary trip must take everything back and pause the identity"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Inside the ceiling.
+    Allowed,
+    /// Refused for this rule.
+    Refused(Refusal),
+    /// The request named a canary. Refuse it to the agent as
+    /// [`Refusal::KeyNotAllowed`], then take everything back and pause the
+    /// identity.
+    CanaryTripped,
+}
+
+impl Verdict {
+    /// What the agent is told: `None` if allowed. A canary trip reads exactly
+    /// like a key the identity may not use.
+    #[must_use]
+    pub fn agent_refusal(self) -> Option<Refusal> {
+        match self {
+            Self::Allowed => None,
+            Self::Refused(r) => Some(r),
+            Self::CanaryTripped => Some(Refusal::KeyNotAllowed),
+        }
+    }
+
+    /// Whether the ask is inside the ceiling.
+    #[must_use]
+    pub fn is_allowed(self) -> bool {
+        self == Self::Allowed
+    }
+}
+
+/// Whether asking for this trips a canary, whatever the ceiling says. A
+/// canary outside the identity's scope still trips: asking for it at all is
+/// the signal.
+#[must_use]
+pub fn trips_canary(asked: &Asked) -> bool {
+    matches!(asked, Asked::Existing(Some(k)) if k.canary)
+}
+
 /// Checks a request, or an approval, against a ceiling.
 ///
-/// The key is checked first, so a key that may not be asked for is refused
-/// before anything about its terms is said.
-///
-/// # Errors
-///
-/// Returns the first rule the ask breaks.
-pub fn check(ceiling: &Ceiling, ask: &Ask) -> Result<(), Refusal> {
+/// A canary is checked first, before any other rule. Then the key, so a key
+/// that may not be asked for is refused before anything about its terms is
+/// said.
+pub fn check(ceiling: &Ceiling, ask: &Ask) -> Verdict {
+    if trips_canary(&ask.asked) {
+        return Verdict::CanaryTripped;
+    }
+    match check_rules(ceiling, ask) {
+        Ok(()) => Verdict::Allowed,
+        Err(r) => Verdict::Refused(r),
+    }
+}
+
+fn check_rules(ceiling: &Ceiling, ask: &Ask) -> Result<(), Refusal> {
     match ask.asked {
         Asked::Existing(None) => return Err(Refusal::KeyNotAllowed),
         Asked::Existing(Some(k)) => {
@@ -316,6 +369,8 @@ pub enum ApprovalError {
     AboveRequest,
     /// The terms break the ceiling.
     Ceiling(Refusal),
+    /// The key is a canary: take everything back and pause the identity.
+    CanaryTripped,
 }
 
 impl fmt::Display for ApprovalError {
@@ -325,6 +380,7 @@ impl fmt::Display for ApprovalError {
                 f.write_str("an approval may lower the terms but never raise them")
             }
             Self::Ceiling(r) => r.fmt(f),
+            Self::CanaryTripped => Refusal::KeyNotAllowed.fmt(f),
         }
     }
 }
@@ -346,7 +402,11 @@ pub fn check_approval(
     if !approved.terms.within(requested) {
         return Err(ApprovalError::AboveRequest);
     }
-    check(ceiling, approved).map_err(ApprovalError::Ceiling)
+    match check(ceiling, approved) {
+        Verdict::Allowed => Ok(()),
+        Verdict::Refused(r) => Err(ApprovalError::Ceiling(r)),
+        Verdict::CanaryTripped => Err(ApprovalError::CanaryTripped),
+    }
 }
 
 #[cfg(test)]
@@ -406,15 +466,18 @@ mod tests {
     fn allows_inside_the_ceiling() {
         assert_eq!(
             check(&ceiling(), &ask(Asked::Existing(Some(facts(key(1)))))),
-            Ok(())
+            Verdict::Allowed
         );
         let mut by_key = facts(key(9));
         by_key.folder = None;
         assert_eq!(
             check(&ceiling(), &ask(Asked::Existing(Some(by_key)))),
-            Ok(())
+            Verdict::Allowed
         );
-        assert_eq!(check(&ceiling(), &ask(Asked::New(KeyKind::ApiKey))), Ok(()));
+        assert_eq!(
+            check(&ceiling(), &ask(Asked::New(KeyKind::ApiKey))),
+            Verdict::Allowed
+        );
     }
 
     #[test]
@@ -423,21 +486,48 @@ mod tests {
         let mut other = facts(key(2));
         other.folder = Some(folder(2));
         let outside = check(&ceiling(), &ask(Asked::Existing(Some(other))));
-        assert_eq!(missing, Err(Refusal::KeyNotAllowed));
+        assert_eq!(missing, Verdict::Refused(Refusal::KeyNotAllowed));
         assert_eq!(missing, outside);
-        assert_eq!(
-            missing.unwrap_err().to_string(),
-            outside.unwrap_err().to_string()
-        );
+        assert_eq!(missing.agent_refusal(), outside.agent_refusal());
     }
 
     #[test]
-    fn canaries_are_never_in_scope() {
-        let mut k = facts(key(1));
-        k.canary = true;
+    fn canaries_trip_in_or_out_of_scope() {
+        let mut inside = facts(key(1));
+        inside.canary = true;
+        let mut outside = facts(key(2));
+        outside.folder = Some(folder(2));
+        outside.canary = true;
+        let missing = check(&ceiling(), &ask(Asked::Existing(None)));
+        for k in [inside, outside] {
+            let asked = Asked::Existing(Some(k));
+            assert!(trips_canary(&asked));
+            let v = check(&ceiling(), &ask(asked));
+            assert_eq!(v, Verdict::CanaryTripped);
+            // The agent sees exactly what a missing key gets.
+            assert_eq!(v.agent_refusal(), missing.agent_refusal());
+            // Even under a ceiling that allows nothing, outside its hours.
+            let mut c = Ceiling::closed();
+            c.hours = Hours::new(0, 1);
+            assert_eq!(check(&c, &ask(asked)), Verdict::CanaryTripped);
+        }
+        assert!(!trips_canary(&Asked::Existing(None)));
+        assert!(!trips_canary(&Asked::New(KeyKind::ApiKey)));
+        let mut a = ask(Asked::Existing(Some(inside)));
+        a.terms = Terms {
+            duration_secs: 60,
+            uses: 1,
+        };
         assert_eq!(
-            check(&ceiling(), &ask(Asked::Existing(Some(k)))),
-            Err(Refusal::KeyNotAllowed)
+            check_approval(
+                &ceiling(),
+                Terms {
+                    duration_secs: 60,
+                    uses: 1
+                },
+                &a
+            ),
+            Err(ApprovalError::CanaryTripped)
         );
     }
 
@@ -447,7 +537,7 @@ mod tests {
         c.max_tier = ExposureTier::Minted;
         assert_eq!(
             check(&c, &ask(Asked::Existing(Some(facts(key(1)))))),
-            Err(Refusal::TierTooExposed {
+            Verdict::Refused(Refusal::TierTooExposed {
                 max: ExposureTier::Minted
             })
         );
@@ -455,17 +545,17 @@ mod tests {
         ssh.kind = KeyKind::SshKey;
         assert_eq!(
             check(&ceiling(), &ask(Asked::Existing(Some(ssh)))),
-            Err(Refusal::SshNotAllowed)
+            Verdict::Refused(Refusal::SshNotAllowed)
         );
         let mut admin = facts(key(1));
         admin.admin = true;
         assert_eq!(
             check(&ceiling(), &ask(Asked::Existing(Some(admin)))),
-            Err(Refusal::AdminNotAllowed)
+            Verdict::Refused(Refusal::AdminNotAllowed)
         );
         assert_eq!(
             check(&ceiling(), &ask(Asked::New(KeyKind::Password))),
-            Err(Refusal::NewKindNotAllowed {
+            Verdict::Refused(Refusal::NewKindNotAllowed {
                 kind: KeyKind::Password
             })
         );
@@ -476,13 +566,22 @@ mod tests {
         let c = ceiling();
         let mut a = ask(Asked::Existing(Some(facts(key(1)))));
         a.terms.duration_secs = 7201;
-        assert_eq!(check(&c, &a), Err(Refusal::TooLong { max_secs: 7200 }));
+        assert_eq!(
+            check(&c, &a),
+            Verdict::Refused(Refusal::TooLong { max_secs: 7200 })
+        );
         a.terms.duration_secs = 7200;
         a.terms.uses = 6;
-        assert_eq!(check(&c, &a), Err(Refusal::TooManyUses { max: 5 }));
+        assert_eq!(
+            check(&c, &a),
+            Verdict::Refused(Refusal::TooManyUses { max: 5 })
+        );
         a.terms.uses = 5;
         a.open_loans = 2;
-        assert_eq!(check(&c, &a), Err(Refusal::TooManyOpenLoans { max: 2 }));
+        assert_eq!(
+            check(&c, &a),
+            Verdict::Refused(Refusal::TooManyOpenLoans { max: 2 })
+        );
     }
 
     #[test]
@@ -503,7 +602,10 @@ mod tests {
         c.hours = Some(day);
         let mut a = ask(Asked::New(KeyKind::ApiKey));
         a.minute_of_day = 7 * 60;
-        assert_eq!(check(&c, &a), Err(Refusal::OutsideHours { hours: day }));
+        assert_eq!(
+            check(&c, &a),
+            Verdict::Refused(Refusal::OutsideHours { hours: day })
+        );
         assert_eq!(
             Refusal::OutsideHours { hours: day }.to_string(),
             "this identity may only ask between 08:00 and 23:00"
@@ -536,8 +638,8 @@ mod tests {
     #[test]
     fn closed_ceiling_allows_nothing() {
         let c = Ceiling::closed();
-        assert!(check(&c, &ask(Asked::New(KeyKind::ApiKey))).is_err());
-        assert!(check(&c, &ask(Asked::Existing(Some(facts(key(1)))))).is_err());
+        assert!(!check(&c, &ask(Asked::New(KeyKind::ApiKey))).is_allowed());
+        assert!(!check(&c, &ask(Asked::Existing(Some(facts(key(1)))))).is_allowed());
     }
 
     #[test]

@@ -142,6 +142,11 @@ CREATE TRIGGER requests_insert_state BEFORE INSERT ON requests
 WHEN NEW.state NOT IN ('pending', 'refused')
 BEGIN SELECT RAISE(ABORT, 'a request starts pending or refused'); END;
 
+-- Refused means the ceiling turned it away on arrival, so it is only valid at insert.
+CREATE TRIGGER requests_refused_at_insert BEFORE UPDATE OF state ON requests
+WHEN NEW.state = 'refused'
+BEGIN SELECT RAISE(ABORT, 'a request can only be refused when it arrives'); END;
+
 -- Decided requests can never change.
 CREATE TRIGGER requests_final BEFORE UPDATE ON requests
 WHEN OLD.state <> 'pending'
@@ -224,6 +229,15 @@ WHEN NOT EXISTS (
       AND NEW.duration_secs <= r.approved_secs
       AND NEW.max_uses <= r.approved_uses)
 BEGIN SELECT RAISE(ABORT, 'a loan must match an approved request'); END;
+
+-- Defence in depth: never lend a deleted key or a canary, or to a paused identity,
+-- whatever the lending core decided.
+CREATE TRIGGER loans_lendable BEFORE INSERT ON loans
+WHEN NOT EXISTS (
+    SELECT 1 FROM keys k WHERE k.id = NEW.key_id AND k.deleted_at IS NULL AND k.canary = 0)
+  OR NOT EXISTS (
+    SELECT 1 FROM identities i WHERE i.id = NEW.identity_id AND i.paused_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'a deleted key, a canary or a paused identity cannot get a loan'); END;
 
 CREATE TRIGGER loans_insert_fresh BEFORE INSERT ON loans
 WHEN NEW.state <> 'issuing' OR NEW.uses_made <> 0 OR NEW.token_accessor IS NOT NULL
