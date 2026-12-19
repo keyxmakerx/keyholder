@@ -1,0 +1,124 @@
+# Login, step-up and setup
+
+How a person gets into Keyholder, how an approval is tied to what was approved, and how to get back in after
+losing every passkey. Spec sections 4.1 and 6.2; threat model rules 3, 6 and 7.
+
+## The web shell
+
+Every response carries a strict Content Security Policy:
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self';
+manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'
+```
+
+There is no inline script or style anywhere, and fonts (Bricolage Grotesque and DM Mono, both under the SIL Open
+Font License, in `web/fonts/`) are compiled into the binary. Nothing is loaded from another origin.
+
+Each request goes through these checks, in order:
+
+1. **Host.** The `Host` header must equal the host of `KH_ORIGIN`. Anything else gets 421, which stops DNS
+   rebinding.
+2. **Origin.** A request that changes something (anything but GET, HEAD and OPTIONS) must carry
+   `Origin: <KH_ORIGIN>`, and `Sec-Fetch-Site: same-origin` when the browser sends that header.
+3. **Credentials apart.** `/api/` requests lose their `Cookie` header; every other request loses
+   `Authorization`. The API ignores cookies and the UI ignores bearer tokens.
+4. **Body size.** At most 16 KiB.
+5. **Session.** The cookie is `__Host-kh_session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Its value
+   is 32 random bytes and only their SHA-256 is stored. Person sessions end after 30 idle minutes or 12 hours.
+   Logging in, entering the setup code and finishing recovery each replace the session with a new one.
+6. **CSRF.** Every session has a token. A changing request must send it as `X-CSRF-Token` (from scripts) or as
+   the `_csrf` form field, and it is compared in constant time.
+
+`KH_ORIGIN` must be `https://…`. Plain `http://` is accepted only for `localhost`, because browsers allow
+passkeys nowhere else without TLS.
+
+## Passkeys
+
+Keyholder uses [webauthn-rs-core](https://docs.rs/webauthn-rs-core) 0.6 directly rather than the `webauthn-rs`
+wrapper. Version 0.6 is pure Rust (0.5 needs OpenSSL, which `deny.toml` bans). The wrapper cannot express three
+things Keyholder needs:
+
+- **Discoverable credentials** with no username, so Bitwarden, 1Password, iCloud, Google and hardware keys all
+  work.
+- **User verification as an owner setting.** It is required by default. `keyholder no-pin` turns it off for
+  authenticators that cannot do a PIN. The library's per-credential UV memory is cleared at registration, so
+  the setting decides at every tap, and Keyholder records separately whether UV happened at registration.
+- **Challenges that are not random** (see step-up).
+
+Everything else (origin, RP id hash, signature, counter, user presence, a change in backup eligibility) is
+checked by the library.
+
+## Step-up: the signature covers the exact terms
+
+Adding or removing a passkey and replacing the recovery code each need a fresh passkey tap. Approving a request
+will too (wave 2). Taking access away never does.
+
+1. The server builds the **terms** from its own records, never from what the browser sends. They are a JSON
+   array of `[key, value]` pairs, action first, for example
+   `[["action","passkey.remove"],["person","p_…"],["person_name","Sam"],["passkey","pk_…"],["nickname","Laptop"],["created_at","…"]]`.
+2. `terms_hash = SHA-256("keyholder.terms.v1" 0x00 terms_text)`, and the WebAuthn challenge is
+   `SHA-256("keyholder.step_up.v1" 0x00 terms_hash nonce)` with a fresh 32-byte nonce. The page shows the terms
+   before the tap.
+3. At finish, the server checks that the signed client data carries exactly that challenge and verifies the
+   assertion. Then, inside the same `BEGIN IMMEDIATE` write transaction that will apply the action, it
+   **rebuilds the terms from its records again** and refuses if the hash changed, so nothing can change between
+   the check and the write. Two removals started together cannot both leave a person with no passkey. A step-up for
+   one action cannot finish another, and each ceremony is deleted the moment it is used, whether or not it
+   succeeds.
+4. The proof (terms text, hash, nonce, the signed assertion and the passkey's public key) goes into
+   `step_up_proofs`, which triggers make append-only. The `auth.step_up` event holds the SHA-256 of the
+   assertion, not the assertion.
+
+Each action is a `StepUpAction` (`crates/kh-server/src/auth/actions.rs`) with four parts: `prepare` checks the
+subject and the browser's `input` (for example a new passkey's nickname, kept on the ceremony as `input_json`),
+`fields` reads the action's terms from the database, and `apply` makes the change inside the transaction. Every
+action's terms start with `action`, `person` and `person_name`. The lending core adds `request.approve` the
+same way.
+
+`keyholder verify` re-checks every proof from the database alone: the terms hash, the challenge derivation,
+and the signature against the stored public key.
+
+## The setup wizard
+
+| Step | What happens |
+| --- | --- |
+| Setup code | `docker exec -it keyholder keyholder setup-code` prints a code that works once, for 15 minutes. Issuing one revokes the previous one, five wrong guesses revoke it, and codes are refused once an owner exists. |
+| 1. Owner | A name and a discoverable passkey, with user verification required by default. |
+| 2 and 3 | Connecting and checking the vault; these arrive with the vault client. |
+| 4. Alerts | A webhook (Discord, Slack or any JSON receiver) or an ntfy topic. The wizard waits until a test arrives. URLs must be `https`, or `http` to a private IP; they are never shown in full or logged. |
+| 5. Recovery sheet | Instance details, the recovery steps and a recovery code, shown once and stored as an Argon2id hash. |
+| 6. AI identity | Optional. The enrollment token is shown once and stored as a SHA-256. |
+
+The spec says the setup code is "printed in the container log". Threat model rule 6 says it must never reach the
+log stack, and the container log is usually what the log stack reads. So the server only logs how to get a code,
+and the code goes to the terminal that ran `keyholder setup-code`.
+
+## Recovery commands
+
+All run inside the container, print to the terminal that ran them, write an event and send an alert.
+
+| Command | Does |
+| --- | --- |
+| `keyholder recover [--person NAME]` | Reads the recovery code from the terminal (never from the command line), uses it up, and prints a link that adds one passkey within 15 minutes. |
+| `keyholder no-pin` / `--restore` | Stops requiring a PIN or fingerprint on each tap, after typing `no-pin` to confirm, or requires it again. |
+| `keyholder verify` | Walks the event chain and re-verifies every step-up proof. |
+| `keyholder setup-code` | See above. |
+| `keyholder reset-owner` | The last resort when every passkey and the recovery sheet are lost. After typing `reset-owner` to confirm, it ends every loan (`shutdown`, by `recovery`), expires pending requests, pauses every AI identity, removes every person, passkey, session and unused recovery code, sets setup back to not complete, writes `recovery.owner_reset`, alerts every channel and prints a fresh setup code. Alert channels and history are kept. It does not revoke vault tokens yet. |
+
+## Storage
+
+The tables are in `crates/kh-store/migrations/0100_people_and_passkeys.sql`. Every change that matters writes
+an event through `kh-store`'s `WriteTx` in the same transaction, with the `auth.*`, `setup.*`, `recovery.*`,
+`alerts.*` and `identity.*` kinds listed in `crates/kh-server/src/events.rs`. Step 6 creates a row in the
+`identities` table with `Ceiling::closed()`, so the new identity can ask for nothing until the owner sets a
+ceiling.
+
+## Known gaps
+
+- `keyholder reset-owner` ends loans in the database only. Revoking their vault tokens arrives with the lending
+  core. Until then, revoke them in the vault by hand after a reset.
+
+- Rate limits key on the socket address. Behind a reverse proxy that is the proxy, until trusted-proxy settings
+  exist.
+- The event head is not yet sent to alert channels as an outside anchor; that comes with the alerts wave.

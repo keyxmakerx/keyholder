@@ -1,0 +1,8 @@
+<ol class="steps" aria-label="Setup steps">
+{% for st in steps %}
+  <li class="step step-{{ st.state }}"{% if st.state == "current" %} aria-current="step"{% endif %}>
+    <span class="step-num">{{ st.num }}</span>
+    <span class="step-title">{{ st.title }}{% if st.state == "later" %} <small>(arrives with the vault client)</small>{% endif %}</span>
+  </li>
+{% endfor %}
+</ol>

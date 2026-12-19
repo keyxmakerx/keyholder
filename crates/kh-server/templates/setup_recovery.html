@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "steps.html" %}
+<section class="panel sheet">
+  <h1>Step 5: save recovery details</h1>
+  <p class="no-print">Print this sheet or save it in your password manager. You need it if you lose every passkey.
+    The code is shown only now: Keyholder keeps a one-way hash of it.</p>
+  <div class="sheet-body">
+    <h2>Keyholder recovery sheet</h2>
+    <dl>
+      <dt>Owner</dt><dd>{{ owner }}</dd>
+      <dt>Address</dt><dd class="mono">{{ origin }}</dd>
+      <dt>Instance</dt><dd class="mono">{{ instance }}</dd>
+      <dt>Made on</dt><dd>{{ date }}</dd>
+      <dt>Recovery code</dt><dd class="mono big" id="recovery-code">{{ code }}</dd>
+    </dl>
+    <h3>If you lose every passkey</h3>
+    <ol>
+      <li>On the Keyholder host, run <code>docker exec -it keyholder keyholder recover</code>.</li>
+      <li>Type the recovery code above. It works once.</li>
+      <li>Open the link it prints within 15 minutes and create a new passkey.</li>
+    </ol>
+    <p>If your authenticator cannot do a PIN or fingerprint, <code>keyholder no-pin</code> turns that check off.
+      Every recovery step is logged and sent to your alert channels.</p>
+  </div>
+  <div class="no-print">
+    <button type="button" id="print-sheet">Print</button>
+    <form method="post" action="/setup/recovery" class="stack">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <label class="choice"><input type="checkbox" name="saved" value="yes" required> I printed or saved this sheet</label>
+      <button type="submit" class="primary">Continue</button>
+    </form>
+  </div>
+</section>
+{% endblock %}
