@@ -96,6 +96,10 @@ echo "== kh-lend over the real vault against $target"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_TOKEN_FILE=$work/lending \
   cargo test --locked -p kh-lend --test real_vault -- --test-threads=1
 
+echo "== the kh CLI against kh-server over the real vault against $target"
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_TOKEN_FILE=$work/lending \
+  cargo test --locked -p kh-cli --test real_server
+
 echo "== no-leak scenario against $target, including the vault's audit log"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_AUDIT_CMD=$audit_cmd \
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
