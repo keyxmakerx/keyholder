@@ -41,7 +41,7 @@ impl Ask {
             bits.push(Tier::from(t).word.into());
         }
         if let Some(k) = r.new_kind {
-            bits.push(format!("new {}", fmt::kind(k).to_lowercase()));
+            bits.push(format!("new {}", fmt::kind(k)));
         }
         bits.push(format!(
             "waiting {}",

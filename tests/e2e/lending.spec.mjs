@@ -1,0 +1,262 @@
+// Lending in Chromium with a CDP virtual authenticator and a real OpenBao: raise a ceiling with a passkey,
+// lower it without one, approve a new-key request on the card, let the agent read it, and take it back from
+// Now. Run through with-openbao.sh, which starts the vault; without it this file skips.
+
+import { test, expect } from "@playwright/test";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, createWriteStream } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import http from "node:http";
+
+const VAULT_ADDR = process.env.KH_E2E_VAULT_ADDR;
+const VAULT_TOKEN_FILE = process.env.KH_E2E_VAULT_TOKEN_FILE;
+test.skip(!VAULT_ADDR || !VAULT_TOKEN_FILE, "needs a real vault: run tests/e2e/with-openbao.sh");
+
+const PORT = 19080 + Math.floor(Math.random() * 1000);
+const ORIGIN = `http://localhost:${PORT}`;
+const BIN = resolve(process.env.KH_BIN || "../../target/debug/keyholder");
+const DATA = mkdtempSync(join(tmpdir(), "kh-e2e-lend-"));
+const LOG = join(DATA, "server.log");
+const ENV = {
+  ...process.env,
+  KEYHOLDER_ORIGIN: ORIGIN,
+  KEYHOLDER_BIND: `127.0.0.1:${PORT}`,
+  KEYHOLDER_DATA_DIR: DATA,
+  KEYHOLDER_VAULT_ADDR: VAULT_ADDR,
+  KEYHOLDER_VAULT_TOKEN_FILE: VAULT_TOKEN_FILE,
+};
+const REASON = "export the uptime dashboards for the nightly backup";
+const VALUE = "e2e-grafana-value-7f3a-c91e-0b2d";
+
+// KH_E2E_SHOTS=dir saves screenshots of each screen along the way, for review.
+const SHOTS = process.env.KH_E2E_SHOTS;
+async function shot(page, name) {
+  if (!SHOTS) return;
+  await page.screenshot({ path: join(SHOTS, `${name}-desktop.png`), fullPage: true });
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: join(SHOTS, `${name}-phone.png`), fullPage: true });
+  await page.setViewportSize(size);
+}
+
+const secrets = [VALUE];
+let server;
+let hook;
+
+const cli = (args) => execFileSync(BIN, args, { env: ENV, encoding: "utf8" });
+
+async function waitForServer() {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const r = await fetch(`${ORIGIN}/healthz`);
+      if (r.ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("server did not start");
+}
+
+async function addAuthenticator(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  // How many times the passkey has signed: a step-up adds one, a plain save adds none.
+  const signs = async () => {
+    const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+    return credentials[0].signCount;
+  };
+  return { signs };
+}
+
+function watch(page) {
+  const problems = [];
+  page.on("request", (r) => {
+    if (!r.url().startsWith(ORIGIN)) problems.push(`off-origin request: ${r.url()}`);
+  });
+  page.on("console", (m) => {
+    if (/Content Security Policy|Refused to/i.test(m.text())) problems.push(`CSP: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+  return problems;
+}
+
+function agent(token) {
+  const call = async (method, path, body) => {
+    const r = await fetch(`${ORIGIN}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: r.status, json: await r.json() };
+  };
+  return { get: (p) => call("GET", p), post: (p, b) => call("POST", p, b) };
+}
+
+test.beforeAll(async () => {
+  const out = createWriteStream(LOG);
+  server = spawn(BIN, ["serve"], { env: ENV, stdio: ["ignore", "pipe", "pipe"] });
+  server.stdout.pipe(out);
+  server.stderr.pipe(out);
+  await waitForServer();
+  hook = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => res.end("ok"));
+  });
+  await new Promise((r) => hook.listen(0, "127.0.0.1", r));
+});
+
+test.afterAll(async () => {
+  server?.kill();
+  hook?.close();
+});
+
+test("ceiling, approve on the card, read, take back", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  const problems = watch(page);
+  const { signs } = await addAuthenticator(page);
+
+  // Through the wizard to one identity.
+  const code = cli(["setup-code"]).match(/Setup code: (\S+)/)[1];
+  secrets.push(code);
+  await page.goto(ORIGIN);
+  await page.getByLabel("Setup code").fill(code);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("Your name").fill("Sam Owner");
+  await page.getByRole("button", { name: "Create a passkey" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/setup/alerts`);
+  await page.getByLabel("Name", { exact: true }).fill("Test receiver");
+  await page.getByLabel("URL").fill(`http://127.0.0.1:${hook.address().port}/hook`);
+  await page.getByRole("button", { name: "Add channel" }).click();
+  await page.getByRole("button", { name: "Send a test" }).click();
+  await expect(page.getByRole("status")).toContainText("Sent a test");
+  await page.getByRole("link", { name: "Continue" }).click();
+  const recoveryCode = (await page.locator("#recovery-code").textContent()).trim();
+  secrets.push(recoveryCode);
+  await page.getByLabel("I printed or saved this sheet").check();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("Name").fill("Build box");
+  await page.getByRole("button", { name: "Add identity" }).click();
+  const token = (await page.locator("#enrollment-token").textContent()).trim();
+  secrets.push(token);
+  await page.getByRole("button", { name: "Finish setup" }).click();
+  await expect(page.getByText("Nothing is lent right now")).toBeVisible();
+  const ai = agent(token);
+  const ceiling = async () => (await ai.get("/api/v1/whoami")).json.ceiling;
+
+  // Raise the closed ceiling: that needs a passkey tap, and the terms it signs are shown.
+  await page.getByRole("link", { name: "Identities" }).click();
+  await page.getByRole("link", { name: "Build box" }).click();
+  await shot(page, "identity");
+  await page.getByLabel("Longest loan").fill("10");
+  await page.getByLabel("Unit").selectOption("60");
+  await page.getByLabel("Most reads per loan").fill("3");
+  await page.getByLabel("Most open loans").fill("1");
+  await page.locator('input[name="tier"][value="exposed"]').check();
+  await page.locator('input[name="kind"][value="api_key"]').check();
+  const before = await signs();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(async () => (await ceiling()).max_tier).toBe("exposed");
+  expect(await signs()).toBe(before + 1);
+  const raised = await ceiling();
+  expect(raised.max_terms).toEqual({ duration_secs: 600, uses: 3 });
+  expect(raised.new_key_kinds).toEqual(["api_key"]);
+
+  // Lower it: saved at once, with no tap.
+  await expect(page.getByLabel("Most reads per loan")).toHaveValue("3");
+  await page.getByLabel("Most reads per loan").fill("2");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(async () => (await ceiling()).max_terms.uses).toBe(2);
+  expect(await signs()).toBe(before + 1);
+
+  // The agent asks for a new key.
+  const asked = await ai.post("/api/v1/requests/new", {
+    service: "Grafana",
+    kind: "api_key",
+    access: "read-only",
+    duration_secs: 600,
+    uses: 2,
+    reason: REASON,
+  });
+  expect(asked.status).toBe(201);
+
+  // Now shows it; the card puts what Keyholder knows first and the agent's reason last, as its claim.
+  await page.getByRole("link", { name: "Now" }).click();
+  await shot(page, "now-asking");
+  await page.getByRole("link", { name: /Build box asks for/ }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/requests/${asked.json.id}`);
+  await expect(page.getByRole("heading", { name: "What Keyholder knows" })).toBeVisible();
+  await expect(page.getByText("Asks for a key that does not exist yet.")).toBeVisible();
+  await expect(page.locator(".kh-claim blockquote")).toHaveText(REASON);
+  const factsY = (await page.getByRole("heading", { name: "What Keyholder knows" }).boundingBox()).y;
+  const claimY = (await page.locator(".kh-claim").boundingBox()).y;
+  const approveY = (await page.getByRole("button", { name: "Approve with passkey" }).boundingBox()).y;
+  expect(claimY).toBeLessThan(approveY);
+  expect(factsY).toBeLessThan(approveY);
+
+  await shot(page, "request");
+  // Approve for 5 minutes instead of 10, entering the value.
+  await expect(page.locator("#t-for")).toHaveValue("10");
+  await page.locator("#t-for").fill("5");
+  await page.getByLabel("Value", { exact: true }).fill(VALUE);
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/`);
+  await expect(page.getByRole("heading", { name: "1 key out" })).toBeVisible();
+  await expect(page.locator(".kh-keytag")).toContainText("grafana/api_key");
+  await expect(page.locator(".kh-keytag")).toContainText("2 of 2 reads left");
+  expect(await signs()).toBe(before + 2);
+
+  // The agent reads the real value from the vault.
+  const read = await ai.post("/api/v1/read", { key: "grafana/api_key", reason: REASON });
+  expect(read.status).toBe(200);
+  expect(read.json.fields).toEqual({ value: VALUE });
+  await page.reload();
+  await expect(page.locator(".kh-feed")).toContainText("Build box read grafana/api_key");
+  await expect(page.locator(".kh-keytag")).toContainText("1 of 2 reads left");
+  await shot(page, "now-out");
+
+  // Take it back from Now: no passkey, and the loan is gone.
+  await page.reload();
+  await page.getByRole("button", { name: /Take back/ }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/`);
+  await expect(page.getByText("Nothing is lent right now")).toBeVisible();
+  await expect(page.getByRole("table")).toContainText("taken back");
+  await shot(page, "now-back");
+  expect(await signs()).toBe(before + 2);
+  const after = await ai.post("/api/v1/read", { key: "grafana/api_key", reason: REASON });
+  expect(after.status).toBe(409);
+  expect(after.json.error.code).toBe("no_usable_loan");
+
+  // A second request, declined from its card with no passkey.
+  const again = await ai.post("/api/v1/requests/new", {
+    service: "Grafana",
+    kind: "api_key",
+    duration_secs: 60,
+    uses: 1,
+    reason: REASON,
+  });
+  expect(again.status).toBe(201);
+  await page.reload();
+  await page.getByRole("link", { name: /Build box asks for/ }).click();
+  await page.getByLabel("A note for the agent (optional)").fill("Not tonight.");
+  await page.getByRole("button", { name: "Decline this request" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/`);
+  const declined = await ai.get(`/api/v1/requests/${again.json.id}`);
+  expect(declined.json.state).toBe("declined");
+
+  expect(problems).toEqual([]);
+  const verify = cli(["verify"]);
+  expect(verify).toContain("all links intact");
+  const log = readFileSync(LOG, "utf8");
+  for (const s of secrets) expect(log).not.toContain(s);
+});

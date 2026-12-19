@@ -226,6 +226,7 @@ pre {
 @media (max-width: 720px) {
   .kh-bar__in { flex-wrap: wrap; gap: 0 var(--kh-s3); padding-top: var(--kh-s2); }
   .kh-nav { order: 3; flex-basis: 100%; margin: 0 calc(-1 * var(--kh-s2)); }
+  .kh-nav a { padding: 0 var(--kh-s2); }
 }
 
 /* ---------- Buttons ---------- */

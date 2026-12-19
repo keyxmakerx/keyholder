@@ -171,6 +171,17 @@ fn tier_note(t: ExposureTier) -> &'static str {
     }
 }
 
+/// "Password" becomes "password"; "API key" stays as it is.
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match (c.next(), c.next()) {
+        (Some(a), Some(b)) if b.is_lowercase() => {
+            format!("{}{}{}", a.to_lowercase(), b, c.as_str())
+        }
+        _ => s.to_owned(),
+    }
+}
+
 fn times(n: i64) -> String {
     match n {
         1 => "once".into(),
@@ -296,9 +307,9 @@ pub async fn card(
     };
     let asked = if pending {
         format!(
-            "Asked at {}. It expires unanswered at {}.",
+            "Asked at {}. It expires unanswered in {}.",
             fmt::clock(r.created_ms, offset),
-            fmt::clock(r.created_ms + ttl_secs() * 1000, offset)
+            fmt::duration(((r.created_ms + ttl_secs() * 1000 - now) / 60_000).max(1) * 60)
         )
     } else {
         format!(
@@ -400,7 +411,7 @@ pub async fn card(
                 r.new_kind.map_or("key", |k| k.as_str())
             );
             (
-                format!("A new {} for {service}", kind.to_lowercase()),
+                format!("A new {} for {service}", lower_first(kind)),
                 ExposureTier::Exposed,
                 Some(NewKey {
                     name: name.chars().take(120).collect(),

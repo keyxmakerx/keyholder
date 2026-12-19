@@ -61,8 +61,8 @@ jobs:
         working-directory: tests/e2e
       - run: npx playwright install --with-deps chromium
         working-directory: tests/e2e
-      - run: npx playwright test --trace off
-        working-directory: tests/e2e
+      # with-openbao.sh starts a throwaway OpenBao for lending.spec.mjs, then runs every spec.
+      - run: tests/e2e/with-openbao.sh
 
   no-leak:
     name: no-leak
