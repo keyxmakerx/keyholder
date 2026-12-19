@@ -262,6 +262,21 @@ async fn pages_carry_strict_headers() {
     // No inline script or style anywhere in the page.
     assert!(!resp.body.contains("<script>") && !resp.body.contains("style="));
     assert!(!resp.body.contains("<style"));
+    // Every stylesheet, script and font the pages use is served from this origin.
+    for path in [
+        "/static/css/keyholder.css",
+        "/static/js/theme.js",
+        "/static/js/webauthn.js",
+        "/static/js/pages.js",
+    ] {
+        assert_eq!(b.get(path).await.status, StatusCode::OK, "{path}");
+        assert!(resp.body.contains(path), "{path} is not linked");
+    }
+    // The fonts the stylesheet names are compiled in (assets.rs), so a missing one fails the build.
+    assert_eq!(
+        b.get("/static/../Cargo.toml").await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]

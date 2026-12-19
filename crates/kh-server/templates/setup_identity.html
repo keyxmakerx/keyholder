@@ -1,25 +1,39 @@
 {% extends "base.html" %}
+{% block bar_note %}First-run setup{% endblock %}
 {% block content %}
-{% include "steps.html" %}
-<section class="panel narrow">
-  <h1>Step 6: add an AI identity</h1>
-  {% if let Some((name, token)) = created %}
-  <p class="ok" role="status">{{ name }} was added. Give it this enrollment token. It is shown only once.</p>
-  <pre class="cmd" id="enrollment-token">{{ token }}</pre>
-  <p class="muted">It can't ask for anything yet: limits and requests arrive in the next release.</p>
-  {% else %}
-  <p>An AI identity is one agent, such as "Claude (server)" or "CI bot". This is optional; you can add identities later.</p>
-  {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
-  <form method="post" action="/setup/identity" class="stack">
-    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-    <label for="id-name">Name</label>
-    <input id="id-name" name="name" maxlength="64" required placeholder="CI bot">
-    <button type="submit">Add identity</button>
-  </form>
-  {% endif %}
-  <form method="post" action="/setup/finish" class="next">
-    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-    <button type="submit" class="primary">{% if created.is_some() %}Finish setup{% else %}Skip and finish setup{% endif %}</button>
-  </form>
-</section>
+<div class="kh-wiz">
+  {% include "steps.html" %}
+  <div class="kh-stack-l">
+    <div class="kh-stack">
+      <p class="kh-eyebrow">Step 6 of 6</p>
+      <h1>Add a first AI identity</h1>
+      {% if created.is_none() %}
+      <p>An AI identity is one agent, such as "Claude (server)" or "CI bot". This is optional; you can add identities later.</p>
+      {% endif %}
+    </div>
+    {% if let Some((name, token)) = created %}
+    <section class="kh-panel kh-stack" aria-labelledby="tok-h">
+      <h2 id="tok-h" class="kh-h3">{{ name }} was added</h2>
+      <p role="status">Give it this enrollment token. It is shown only once.</p>
+      <pre><code class="kh-secret" id="enrollment-token">{{ token }}</code></pre>
+      <p class="kh-small kh-muted">It can't ask for anything yet: its limits start closed, and you set them later.</p>
+    </section>
+    {% else %}
+    {% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
+    <form method="post" action="/setup/identity" class="kh-stack">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <div class="kh-field">
+        <label for="id-name">Name</label>
+        <input type="text" id="id-name" name="name" maxlength="64" required placeholder="CI bot">
+      </div>
+      <div class="kh-row"><button type="submit" class="kh-btn">Add identity</button></div>
+    </form>
+    {% endif %}
+    <form method="post" action="/setup/finish" class="kh-form-foot">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <span></span>
+      <button type="submit" class="kh-btn kh-btn--solid">{% if created.is_some() %}Finish setup{% else %}Skip and finish setup{% endif %}</button>
+    </form>
+  </div>
+</div>
 {% endblock %}

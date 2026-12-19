@@ -78,7 +78,9 @@ window.KH = (() => {
   function showError(err) {
     const el = document.getElementById("error");
     if (!el) return;
-    el.textContent = explain(err);
+    const p = document.createElement("p");
+    p.textContent = explain(err);
+    el.replaceChildren(p);
     el.hidden = false;
   }
 

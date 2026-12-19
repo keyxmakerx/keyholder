@@ -1,9 +1,10 @@
 {% extends "base.html" %}
+{% block page_mod %} kh-page--narrow{% endblock %}
 {% block content %}
-<section class="panel narrow">
+<div class="kh-stack">
   <h1>Log in</h1>
   <p>Use the passkey you created for Keyholder.</p>
-  <button type="button" class="primary" id="login">Log in with a passkey</button>
-  <p class="error" role="alert" id="error" hidden></p>
-</section>
+</div>
+<div class="kh-row"><button type="button" class="kh-btn kh-btn--solid kh-btn--big" id="login">Log in with a passkey</button></div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
 {% endblock %}

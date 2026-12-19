@@ -12,8 +12,11 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-sr
 manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'
 ```
 
-There is no inline script or style anywhere, and fonts (Bricolage Grotesque and DM Mono, both under the SIL Open
-Font License, in `web/fonts/`) are compiled into the binary. Nothing is loaded from another origin.
+There is no inline script or style anywhere. The pages use the product stylesheet `web/static/css/keyholder.css`
+and its components, the scripts in `web/static/js/`, and the bundled fonts in `web/static/fonts/` (Bricolage
+Grotesque and DM Mono, both under the SIL Open Font License). All of them are compiled into the binary and served
+at `/static/`. Nothing is loaded from another origin, and `tests/web/check-static.sh` checks the templates as
+well as `web/`.
 
 Each request goes through these checks, in order:
 

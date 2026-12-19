@@ -1,19 +1,30 @@
 {% extends "base.html" %}
+{% block bar_note %}First-run setup{% endblock %}
 {% block content %}
-{% include "steps.html" %}
-<section class="panel narrow">
-  <h1>Step 1: create the owner</h1>
-  <p>The owner sets limits and settings, and approves requests. You log in with a passkey, not a password.</p>
-  {% if require_uv %}
-  <p class="muted">Your authenticator will ask for a PIN, fingerprint or face, every time. That is on by default.</p>
-  {% else %}
-  <p class="warn">PIN and fingerprint checks are switched off on this instance (keyholder no-pin).</p>
-  {% endif %}
-  <form id="owner-form" class="stack">
-    <label for="name">Your name</label>
-    <input id="name" name="name" required maxlength="64" autocomplete="name">
-    <button type="submit" class="primary" id="create-passkey">Create a passkey</button>
-  </form>
-  <p class="error" role="alert" id="error" hidden></p>
-</section>
+<div class="kh-wiz">
+  {% include "steps.html" %}
+  <div class="kh-stack-l">
+    <div class="kh-stack">
+      <p class="kh-eyebrow">Step 1 of 6</p>
+      <h1>Create the owner</h1>
+      <p>The owner sets limits and settings, and approves requests. You log in with a passkey, not a password.</p>
+    </div>
+    {% if require_uv %}
+    <p class="kh-small kh-muted">Your authenticator will ask for a PIN, fingerprint or face, every time. That is on by default.</p>
+    {% else %}
+    <div class="kh-flag"><p>PIN and fingerprint checks are switched off on this instance (keyholder no-pin).</p></div>
+    {% endif %}
+    <form id="owner-form" class="kh-stack">
+      <div class="kh-field">
+        <label for="name">Your name</label>
+        <input type="text" id="name" name="name" required maxlength="64" autocomplete="name">
+      </div>
+      <div class="kh-form-foot">
+        <span></span>
+        <button type="submit" class="kh-btn kh-btn--solid" id="create-passkey">Create a passkey</button>
+      </div>
+    </form>
+    <div class="kh-flag" role="alert" id="error" hidden></div>
+  </div>
+</div>
 {% endblock %}
