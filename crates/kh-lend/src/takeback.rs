@@ -88,11 +88,10 @@ async fn end_in(
             .fetch_optional(tx.conn())
             .await?
             .flatten();
-    if rows::end_loan(tx.conn(), loan, reason, by, now)
-        .await
-        .is_err()
-    {
-        return Ok(false);
+    match rows::end_loan(tx.conn(), loan, reason, by, now).await {
+        Ok(()) => {}
+        Err(kh_store::StoreError::NotPending) => return Ok(false),
+        Err(e) => return Err(e.into()),
     }
     tx.append_event(
         event("loan.ended", by)
@@ -215,7 +214,11 @@ impl<B: Backend> Lender<B> {
     /// Anything that did not answer in time stays queued.
     async fn drain_within(&self, limit: Duration) -> Result<DrainReport, LendError> {
         let _one = self.inner.draining.lock().await;
-        let pending = |left: u32| DrainReport { done: 0, left };
+        let expired = self.expire_out_revocations().await?;
+        let pending = |left: u32| DrainReport {
+            done: expired,
+            left,
+        };
         let rows = sqlx::query(
             "SELECT loan_id, accessor FROM revocations WHERE done_at IS NULL ORDER BY queued_at",
         )
@@ -244,7 +247,7 @@ impl<B: Backend> Lender<B> {
             }
         }
         set.abort_all();
-        let mut report = DrainReport::default();
+        let mut report = DrainReport { done: 0, left: 0 };
         for (loan, answer) in answers {
             match answer {
                 Ok(()) => {
@@ -275,8 +278,48 @@ impl<B: Backend> Lender<B> {
                 }
             }
         }
-        report.left = total - report.done;
+        report.left = total.saturating_sub(report.done);
+        report.done += expired;
         Ok(report)
+    }
+
+    /// Marks done every queued revocation whose token is past any TTL it can have had, so one
+    /// accessor the vault keeps refusing cannot halt lending forever. A loan token's TTL is what
+    /// was left of the loan when it was minted, and at least a minute; it was minted before the
+    /// loan ended. So it is dead by the later of the loan's expiry and a minute after it ended,
+    /// plus a minute for clock skew.
+    async fn expire_out_revocations(&self) -> Result<u32, LendError> {
+        let now = self.now();
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT r.loan_id FROM revocations r JOIN loans l ON l.id = r.loan_id
+             WHERE r.done_at IS NULL AND max(l.expires_at, l.ended_at + 60000) + 60000 <= ?",
+        )
+        .bind(now)
+        .fetch_all(self.store().pool())
+        .await?;
+        let mut n = 0;
+        for loan in rows {
+            let mut tx = self.store().begin_write().await?;
+            let done = sqlx::query(
+                "UPDATE revocations SET done_at = ?, last_error = 'expired out'
+                 WHERE loan_id = ? AND done_at IS NULL",
+            )
+            .bind(now)
+            .bind(&loan)
+            .execute(tx.conn())
+            .await?;
+            if done.rows_affected() == 1 {
+                tx.append_event(
+                    event("revocation.expired_out", Actor::System)
+                        .subject(&loan)
+                        .with("why", "the token is past any TTL it can have had"),
+                )
+                .await?;
+                n += 1;
+            }
+            tx.commit().await?;
+        }
+        Ok(n)
     }
 
     /// Runs [`Lender::take_everything`] after a canary trip, and records an event if it fails,

@@ -76,7 +76,7 @@ impl<B: Backend> Lender<B> {
                 reason: p.reason,
             });
         }
-        if let Some(h) = halted_in(tx.conn(), self.backend().state()).await? {
+        if let Some(h) = halted_in(tx.conn(), self.backend().state(), self.now()).await? {
             return Err(LendError::Halted(h));
         }
         let Some(key) = find_key(tx.conn(), key_ref.as_str()).await? else {
