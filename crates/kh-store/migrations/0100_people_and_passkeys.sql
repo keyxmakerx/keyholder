@@ -12,7 +12,9 @@ CREATE TABLE persons (
     role            TEXT NOT NULL CHECK (role IN ('owner', 'approver')),
     -- The WebAuthn user handle: 32 random bytes, never shown, never reused.
     webauthn_handle BLOB NOT NULL UNIQUE CHECK (length(webauthn_handle) = 32),
-    created_at      TEXT NOT NULL
+    created_at      TEXT NOT NULL,
+    -- Set by `keyholder reset-owner`. A removed person can't log in; the row stays for the proofs that name it.
+    removed_at      TEXT
 ) STRICT;
 
 CREATE TABLE passkeys (
@@ -52,6 +54,8 @@ CREATE TABLE ceremonies (
     -- For step-up: the hash of the exact terms and the nonce the challenge was derived from.
     terms_hash   BLOB,
     nonce        BLOB,
+    -- For step-up: the approver's checked input (a nickname, lowered terms), as JSON.
+    input_json   TEXT,
     expires_at   TEXT NOT NULL
 ) STRICT;
 

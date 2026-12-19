@@ -11,11 +11,12 @@ use serde_json::json;
 use time::Duration;
 use webauthn_rs_core::proto::{PublicKeyCredential, RegisterPublicKeyCredential};
 
+use super::actions;
 use super::people::{self, StoredPasskey};
-use super::stepup::{self, Action, Terms};
+use super::stepup::{self, StepUpCtx};
 use crate::db::settings;
 use crate::events::{Actor, PersonId, ev};
-use crate::util::{b64url, clean_line, random_bytes, sha256};
+use crate::util::{b64url, random_bytes, sha256};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::{self, Kind, Session};
 use crate::web::{AppState, Chrome, ClientIp, page, see_other, see_other_with_cookie};
@@ -197,49 +198,8 @@ struct StepUpStart {
     action: String,
     #[serde(default)]
     subject: Option<String>,
-}
-
-/// Builds the terms of an action from the server's own records. Called at start and again at finish.
-async fn terms_for(
-    app: &AppState,
-    person: &PersonId,
-    action: Action,
-    subject: Option<&str>,
-) -> AppResult<Terms> {
-    let me = people::get(app.store.pool(), person)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let base = Terms::new(action)
-        .with("person", me.id.to_string())
-        .with("person_name", me.display_name);
-    match action {
-        Action::PasskeyAdd => {
-            let nick = subject.and_then(|s| clean_line(s, 64)).ok_or_else(|| {
-                AppError::bad("Give the new passkey a short name, up to 64 characters.")
-            })?;
-            Ok(base.with("nickname", nick))
-        }
-        Action::PasskeyRemove => {
-            let id = subject.ok_or_else(|| AppError::bad("Which passkey?"))?;
-            let keys = people::passkeys_for(app.store.pool(), person).await?;
-            if keys.len() < 2 {
-                return Err(AppError::Conflict(
-                    "You can't remove your only passkey. Add another one first.".into(),
-                ));
-            }
-            let k = keys.iter().find(|k| k.id == id).ok_or(AppError::NotFound)?;
-            Ok(base
-                .with("passkey", k.id.clone())
-                .with("nickname", k.nickname.clone())
-                .with("created_at", k.created_at.clone()))
-        }
-        Action::RecoveryRotate => {
-            let current = crate::recovery::current_code_id(app.store.pool())
-                .await?
-                .unwrap_or_else(|| "none".into());
-            Ok(base.with("replaces", current))
-        }
-    }
+    #[serde(default)]
+    input: serde_json::Value,
 }
 
 async fn step_up_start(
@@ -248,12 +208,17 @@ async fn step_up_start(
     Json(body): Json<StepUpStart>,
 ) -> AppResult<Response> {
     let person = require_person(&s)?;
-    let action = Action::parse(&body.action).ok_or_else(|| AppError::bad("Unknown action."))?;
-    let subject = match action {
-        Action::PasskeyAdd => body.subject.as_deref().and_then(|n| clean_line(n, 64)),
-        _ => body.subject.clone(),
+    let action = actions::find(&body.action).ok_or_else(|| AppError::bad("Unknown action."))?;
+    let (subject, input) = action.prepare(body.subject, body.input)?;
+    let ctx = StepUpCtx {
+        person,
+        subject,
+        input,
+        session_hash: s.id_hash,
     };
-    let terms = terms_for(&app, &person, action, subject.as_deref()).await?;
+    let mut conn = app.store.pool().acquire().await?;
+    let terms = stepup::build_terms(action, &mut conn, &ctx).await?;
+    drop(conn);
     let th = terms.hash();
     let nonce: [u8; 32] = random_bytes();
     let ch = stepup::challenge(&th, &nonce);
@@ -264,15 +229,15 @@ async fn step_up_start(
         .collect();
     let require_uv = settings::require_uv(app.store.pool()).await?;
     let (options, state) = app.passkeys.start_bound(creds, require_uv, ch)?;
-    let id = people::save_ceremony(
+    let id = people::save_step_up(
         app.store.pool(),
         &s.id_hash,
-        &format!("step_up.{}", action.as_str()),
-        subject.as_deref(),
+        action.name(),
+        ctx.subject.as_deref(),
+        &ctx.input,
         &serde_json::to_string(&state)?,
-        Some(&th),
-        Some(&nonce),
-        Duration::minutes(2),
+        &th,
+        &nonce,
     )
     .await?;
     Ok(Json(json!({
@@ -298,25 +263,26 @@ async fn step_up_finish(
     Json(body): Json<StepUpFinish>,
 ) -> AppResult<Response> {
     let person = require_person(&s)?;
-    let action = Action::parse(&body.action).ok_or_else(|| AppError::bad("Unknown action."))?;
-    let purpose = format!("step_up.{}", action.as_str());
+    let action = actions::find(&body.action).ok_or_else(|| AppError::bad("Unknown action."))?;
+    let purpose = format!("step_up.{}", action.name());
     let c = people::take_ceremony(app.store.pool(), &body.ceremony, &s.id_hash, &purpose)
         .await?
         .ok_or_else(|| AppError::forbidden("That approval expired. Try again."))?;
-    let (Some(stored_th), Some(nonce)) = (c.terms_hash.as_deref(), c.nonce.as_deref()) else {
-        return Err(AppError::forbidden(
-            "That approval is not bound to any terms.",
-        ));
-    };
-    let nonce: [u8; 32] = nonce
-        .try_into()
-        .map_err(|_| AppError::forbidden("Bad approval state."))?;
+    let bad_state = || AppError::forbidden("That approval is not bound to any terms.");
+    let stored_th: [u8; 32] = c
+        .terms_hash
+        .as_deref()
+        .and_then(|h| h.try_into().ok())
+        .ok_or_else(bad_state)?;
+    let nonce: [u8; 32] = c
+        .nonce
+        .as_deref()
+        .and_then(|n| n.try_into().ok())
+        .ok_or_else(bad_state)?;
+    let input: serde_json::Value = serde_json::from_str(c.input_json.as_deref().unwrap_or("{}"))?;
 
     // The signature must cover a challenge derived from the stored terms hash and nonce.
-    let stored_th_arr: [u8; 32] = stored_th
-        .try_into()
-        .map_err(|_| AppError::forbidden("Bad approval state."))?;
-    let want = b64url(&stepup::challenge(&stored_th_arr, &nonce));
+    let want = b64url(&stepup::challenge(&stored_th, &nonce));
     if stepup::signed_challenge(&body.credential).as_deref() != Some(want.as_str()) {
         return Err(AppError::forbidden(
             "The passkey signed something other than these terms.",
@@ -324,18 +290,25 @@ async fn step_up_finish(
     }
     let (key, uv) = verify_assertion(&app, &person, &c.state_json, &body.credential).await?;
 
-    // Rebuild the terms now. If anything they describe changed since the tap, refuse.
-    let terms = terms_for(&app, &person, action, c.subject.as_deref()).await?;
-    if terms.hash() != stored_th_arr {
+    // From here on, one write transaction: rebuild the terms, compare, record the proof, apply. Nothing can
+    // change what the terms describe between the comparison and the change.
+    let ctx = StepUpCtx {
+        person,
+        subject: c.subject.clone(),
+        input,
+        session_hash: s.id_hash,
+    };
+    let mut tx = app.store.begin_write().await?;
+    let terms = stepup::build_terms(action, tx.conn(), &ctx).await?;
+    if terms.hash() != stored_th {
+        tx.rollback().await?;
         return Err(AppError::Conflict(
             "The terms changed while you were approving. Look again and retry.".into(),
         ));
     }
-
     let assertion_json = serde_json::to_string(&body.credential)?;
     let assertion_hash = sha256(assertion_json.as_bytes());
     let proof_id = crate::util::new_id("su");
-    let mut tx = app.store.begin_write().await?;
     sqlx::query(
         "INSERT INTO step_up_proofs (id, person_id, passkey_id, credential_json, action, subject, terms_text,
            terms_hash, nonce, assertion_json, assertion_hash, user_verified, created_at)
@@ -345,10 +318,10 @@ async fn step_up_finish(
     .bind(person.to_string())
     .bind(&key.id)
     .bind(serde_json::to_string(&key.cred)?)
-    .bind(action.as_str())
+    .bind(action.name())
     .bind(&c.subject)
     .bind(terms.text())
-    .bind(stored_th_arr.as_slice())
+    .bind(stored_th.as_slice())
     .bind(nonce.as_slice())
     .bind(&assertion_json)
     .bind(assertion_hash.as_slice())
@@ -361,56 +334,16 @@ async fn step_up_finish(
         Actor::Person(person),
         c.subject.clone(),
         json!({
-            "action": action.as_str(),
+            "action": action.name(),
             "proof": proof_id,
             "passkey": key.id,
-            "terms_hash": hex::encode(stored_th_arr),
+            "terms_hash": hex::encode(stored_th),
             "assertion_sha256": hex::encode(assertion_hash),
             "user_verified": uv,
         }),
     ))
     .await?;
-
-    // Do what was approved, in the same transaction as its proof.
-    let reply = match action {
-        Action::PasskeyAdd => {
-            let grant = people::save_ceremony(
-                tx.conn(),
-                &s.id_hash,
-                "grant.passkey_add",
-                c.subject.as_deref(),
-                &proof_id,
-                None,
-                None,
-                Duration::minutes(2),
-            )
-            .await?;
-            json!({ "grant": grant })
-        }
-        Action::PasskeyRemove => {
-            let id = c.subject.clone().unwrap_or_default();
-            people::delete_passkey(tx.conn(), &id).await?;
-            tx.append_event(ev(
-                "auth.passkey_removed",
-                Actor::Person(person),
-                Some(id),
-                json!({ "proof": proof_id }),
-            ))
-            .await?;
-            json!({ "next": "/settings" })
-        }
-        Action::RecoveryRotate => {
-            let code = crate::recovery::replace_code(tx.conn(), true).await?;
-            tx.append_event(ev(
-                "recovery.code_replaced",
-                Actor::Person(person),
-                None,
-                json!({ "proof": proof_id }),
-            ))
-            .await?;
-            json!({ "recovery_code": code })
-        }
-    };
+    let reply = action.apply(&mut tx, &ctx, &proof_id).await?;
     tx.commit().await?;
     Ok(Json(reply).into_response())
 }

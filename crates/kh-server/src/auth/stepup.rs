@@ -9,53 +9,75 @@
 //! The browser's signed assertion is kept in `step_up_proofs`, and the event chain holds its SHA-256. Anyone
 //! with the database can later check that a passkey really signed those terms; see [`verify_proof`].
 
-use serde::Serialize;
+use std::future::Future;
+use std::pin::Pin;
+
 use sha2::{Digest, Sha256};
+use sqlx::SqliteConnection;
 use webauthn_rs_core::proto::{Credential, PublicKeyCredential};
 
 use super::passkey::{PasskeyError, Passkeys};
+use crate::events::{PersonId, WriteTx};
 use crate::util::b64url;
+use crate::web::error::AppResult;
 
-/// The actions that need a step-up. Taking access away never does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub enum Action {
-    /// Add another passkey for the signed-in person.
-    PasskeyAdd,
-    /// Remove one of the signed-in person's passkeys.
-    PasskeyRemove,
-    /// Replace the recovery code.
-    RecoveryRotate,
+pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What a step-up is about, as the server stored it when the step-up started.
+#[derive(Debug, Clone)]
+pub struct StepUpCtx {
+    /// The signed-in person approving.
+    pub person: PersonId,
+    /// The id the action is about, if any (a passkey, a request).
+    pub subject: Option<String>,
+    /// The approver's own choices, already checked by [`StepUpAction::prepare`] (a nickname, lowered terms).
+    pub input: serde_json::Value,
+    /// The session the step-up belongs to.
+    pub session_hash: [u8; 32],
 }
 
-impl Action {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Action::PasskeyAdd => "passkey.add",
-            Action::PasskeyRemove => "passkey.remove",
-            Action::RecoveryRotate => "recovery.rotate",
-        }
-    }
+/// One kind of action that needs a fresh passkey tap. Taking access away never does.
+///
+/// To add one, implement this in its own module and list it in [`super::actions::ALL`]. `fields` is called at
+/// start and again inside the finish transaction, on the same connection that `apply` then uses, so nothing
+/// can change between the check and the change.
+pub trait StepUpAction: Send + Sync + 'static {
+    /// A lowercase dotted name, such as `passkey.remove`. It is the first field of the signed terms.
+    fn name(&self) -> &'static str;
 
-    pub fn parse(s: &str) -> Option<Self> {
-        [
-            Action::PasskeyAdd,
-            Action::PasskeyRemove,
-            Action::RecoveryRotate,
-        ]
-        .into_iter()
-        .find(|a| a.as_str() == s)
-    }
+    /// Checks and normalises what the browser sent, before anything is stored.
+    fn prepare(
+        &self,
+        subject: Option<String>,
+        input: serde_json::Value,
+    ) -> AppResult<(Option<String>, serde_json::Value)>;
+
+    /// The action's fields, built from the server's own records, in a fixed order. The person approving is
+    /// added in front of them.
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>>;
+
+    /// Does what was approved, in the transaction that holds its proof. Returns JSON for the browser.
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<serde_json::Value>>;
 }
 
 /// The exact terms of one step-up, in a fixed order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terms {
-    pub action: Action,
+    pub action: &'static str,
     pub fields: Vec<(&'static str, String)>,
 }
 
 impl Terms {
-    pub fn new(action: Action) -> Self {
+    pub fn new(action: &'static str) -> Self {
         Self {
             action,
             fields: Vec::new(),
@@ -69,7 +91,7 @@ impl Terms {
 
     /// The canonical text: a JSON array of `[key, value]` pairs, action first.
     pub fn text(&self) -> String {
-        let mut pairs: Vec<[&str; 2]> = vec![["action", self.action.as_str()]];
+        let mut pairs: Vec<[&str; 2]> = vec![["action", self.action]];
         pairs.extend(self.fields.iter().map(|(k, v)| [*k, v.as_str()]));
         serde_json::to_string(&pairs).unwrap_or_default()
     }
@@ -77,6 +99,22 @@ impl Terms {
     pub fn hash(&self) -> [u8; 32] {
         terms_hash(&self.text())
     }
+}
+
+/// Builds the full terms: the action, the person approving, then the action's own fields.
+pub async fn build_terms(
+    action: &dyn StepUpAction,
+    conn: &mut SqliteConnection,
+    ctx: &StepUpCtx,
+) -> AppResult<Terms> {
+    let me = super::people::get(&mut *conn, &ctx.person)
+        .await?
+        .ok_or(crate::web::error::AppError::NotFound)?;
+    let mut t = Terms::new(action.name())
+        .with("person", me.id.to_string())
+        .with("person_name", me.display_name);
+    t.fields.extend(action.fields(conn, ctx).await?);
+    Ok(t)
 }
 
 pub fn terms_hash(text: &str) -> [u8; 32] {
@@ -152,42 +190,30 @@ mod tests {
 
     #[test]
     fn terms_are_canonical_and_ordered() {
-        let a = Terms::new(Action::PasskeyRemove)
+        let a = Terms::new("passkey.remove")
             .with("passkey", "pk_1")
             .with("nickname", "Phone");
         assert_eq!(
             a.text(),
             r#"[["action","passkey.remove"],["passkey","pk_1"],["nickname","Phone"]]"#
         );
-        let b = Terms::new(Action::PasskeyRemove)
+        let b = Terms::new("passkey.remove")
             .with("passkey", "pk_2")
             .with("nickname", "Phone");
         assert_ne!(a.hash(), b.hash());
         // A value cannot smuggle in another field: JSON escaping keeps it one string.
-        let c = Terms::new(Action::PasskeyRemove).with("passkey", r#"pk_1"],["nickname","Phone"#);
+        let c = Terms::new("passkey.remove").with("passkey", r#"pk_1"],["nickname","Phone"#);
         assert_ne!(a.text(), c.text());
     }
 
     #[test]
     fn challenge_depends_on_terms_and_nonce() {
-        let t1 = Terms::new(Action::PasskeyAdd).with("nickname", "A").hash();
-        let t2 = Terms::new(Action::PasskeyAdd).with("nickname", "B").hash();
+        let t1 = Terms::new("passkey.add").with("nickname", "A").hash();
+        let t2 = Terms::new("passkey.add").with("nickname", "B").hash();
         let n1 = [1u8; 32];
         let n2 = [2u8; 32];
         assert_ne!(challenge(&t1, &n1), challenge(&t2, &n1));
         assert_ne!(challenge(&t1, &n1), challenge(&t1, &n2));
         assert_eq!(challenge(&t1, &n1), challenge(&t1, &n1));
-    }
-
-    #[test]
-    fn actions_round_trip() {
-        for a in [
-            Action::PasskeyAdd,
-            Action::PasskeyRemove,
-            Action::RecoveryRotate,
-        ] {
-            assert_eq!(Action::parse(a.as_str()), Some(a));
-        }
-        assert_eq!(Action::parse("request.approve"), None);
     }
 }

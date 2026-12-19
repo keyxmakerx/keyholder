@@ -70,7 +70,7 @@ pub async fn confirm_pending(db: &SqlitePool) -> sqlx::Result<bool> {
     Ok(r.rows_affected() > 0)
 }
 
-pub async fn current_code_id(db: &SqlitePool) -> sqlx::Result<Option<String>> {
+pub async fn current_code_id<'e, E: SqliteExecutor<'e>>(db: E) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "SELECT id FROM recovery_codes WHERE confirmed_at IS NOT NULL AND used_at IS NULL ORDER BY created_at DESC LIMIT 1",
     )

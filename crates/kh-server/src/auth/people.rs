@@ -27,10 +27,12 @@ fn person_from(row: PersonRow) -> Option<Person> {
 }
 
 pub async fn owner_exists<'e, E: SqliteExecutor<'e>>(db: E) -> sqlx::Result<bool> {
-    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM persons WHERE role = 'owner'")
-        .fetch_one(db)
-        .await
-        .map(|n| n > 0)
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM persons WHERE role = 'owner' AND removed_at IS NULL",
+    )
+    .fetch_one(db)
+    .await
+    .map(|n| n > 0)
 }
 
 pub async fn by_handle<'e, E: SqliteExecutor<'e>>(
@@ -38,7 +40,7 @@ pub async fn by_handle<'e, E: SqliteExecutor<'e>>(
     handle: &[u8],
 ) -> sqlx::Result<Option<Person>> {
     let row: Option<PersonRow> = sqlx::query_as(
-        "SELECT id, display_name, role, webauthn_handle FROM persons WHERE webauthn_handle = ?",
+        "SELECT id, display_name, role, webauthn_handle FROM persons WHERE webauthn_handle = ? AND removed_at IS NULL",
     )
     .bind(handle)
     .fetch_optional(db)
@@ -57,7 +59,7 @@ pub async fn get<'e, E: SqliteExecutor<'e>>(db: E, id: &PersonId) -> sqlx::Resul
 
 pub async fn all<'e, E: SqliteExecutor<'e>>(db: E) -> sqlx::Result<Vec<Person>> {
     let rows: Vec<PersonRow> = sqlx::query_as(
-        "SELECT id, display_name, role, webauthn_handle FROM persons ORDER BY created_at",
+        "SELECT id, display_name, role, webauthn_handle FROM persons WHERE removed_at IS NULL ORDER BY created_at",
     )
     .fetch_all(db)
     .await?;
@@ -164,12 +166,18 @@ pub async fn record_use<'e, E: SqliteExecutor<'e>>(
     Ok(())
 }
 
-pub async fn delete_passkey<'e, E: SqliteExecutor<'e>>(db: E, id: &str) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM passkeys WHERE id = ?")
+/// Deletes one of a person's passkeys. Returns whether it existed and was theirs.
+pub async fn delete_passkey<'e, E: SqliteExecutor<'e>>(
+    db: E,
+    person: &PersonId,
+    id: &str,
+) -> sqlx::Result<bool> {
+    let r = sqlx::query("DELETE FROM passkeys WHERE id = ? AND person_id = ?")
         .bind(id)
+        .bind(person.to_string())
         .execute(db)
-        .await
-        .map(|_| ())
+        .await?;
+    Ok(r.rows_affected() == 1)
 }
 
 /// A ceremony that was started and must be finished in the same session, once, within its lifetime.
@@ -181,6 +189,8 @@ pub struct Ceremony {
     pub state_json: String,
     pub terms_hash: Option<Vec<u8>>,
     pub nonce: Option<Vec<u8>>,
+    /// For step-up: the approver's checked input, as JSON.
+    pub input_json: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -212,6 +222,37 @@ pub async fn save_ceremony<'e, E: SqliteExecutor<'e>>(
     Ok(id)
 }
 
+/// Starts a step-up ceremony: two minutes, bound to the terms hash, nonce and the approver's input.
+#[allow(clippy::too_many_arguments)]
+pub async fn save_step_up<'e, E: SqliteExecutor<'e>>(
+    db: E,
+    session_hash: &[u8; 32],
+    action: &str,
+    subject: Option<&str>,
+    input: &serde_json::Value,
+    state_json: &str,
+    terms_hash: &[u8; 32],
+    nonce: &[u8; 32],
+) -> sqlx::Result<String> {
+    let id = format!("c_{}", b64url(&random_bytes::<18>()));
+    sqlx::query(
+        "INSERT INTO ceremonies (id, session_hash, purpose, subject, state_json, terms_hash, nonce, input_json, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(session_hash.as_slice())
+    .bind(format!("step_up.{action}"))
+    .bind(subject)
+    .bind(state_json)
+    .bind(terms_hash.as_slice())
+    .bind(nonce.as_slice())
+    .bind(input.to_string())
+    .bind(rfc3339(now() + Duration::minutes(2)))
+    .execute(db)
+    .await?;
+    Ok(id)
+}
+
 /// Takes a ceremony out of the table. It is deleted whether or not what follows succeeds, so it is never
 /// used twice.
 pub async fn take_ceremony<'e, E: SqliteExecutor<'e>>(
@@ -227,11 +268,12 @@ pub async fn take_ceremony<'e, E: SqliteExecutor<'e>>(
         String,
         Option<Vec<u8>>,
         Option<Vec<u8>>,
+        Option<String>,
         String,
     );
     let row: Option<Row> = sqlx::query_as(
         "DELETE FROM ceremonies WHERE id = ? AND session_hash = ? AND purpose = ?
-         RETURNING id, purpose, subject, state_json, terms_hash, nonce, expires_at",
+         RETURNING id, purpose, subject, state_json, terms_hash, nonce, input_json, expires_at",
     )
     .bind(id)
     .bind(session_hash.as_slice())
@@ -239,7 +281,7 @@ pub async fn take_ceremony<'e, E: SqliteExecutor<'e>>(
     .fetch_optional(db)
     .await?;
     Ok(row.and_then(
-        |(id, purpose, subject, state_json, terms_hash, nonce, exp)| {
+        |(id, purpose, subject, state_json, terms_hash, nonce, input_json, exp)| {
             (parse_rfc3339(&exp)? > now()).then_some(Ceremony {
                 id,
                 purpose,
@@ -247,6 +289,7 @@ pub async fn take_ceremony<'e, E: SqliteExecutor<'e>>(
                 state_json,
                 terms_hash,
                 nonce,
+                input_json,
             })
         },
     ))

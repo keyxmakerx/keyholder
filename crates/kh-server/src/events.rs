@@ -56,6 +56,7 @@ pub const KINDS: &[&str] = &[
     "identity.created",
     "recovery.code_created",
     "recovery.code_replaced",
+    "recovery.owner_reset",
     "recovery.passkey_added",
     "recovery.refused",
     "recovery.used",

@@ -47,6 +47,9 @@ enum Command {
     },
     /// Walk the event chain and re-verify every signed step-up.
     Verify,
+    /// Start over when every passkey and the recovery sheet are lost. Takes back every loan, pauses every
+    /// identity, removes every person, passkey and recovery code, and prints a fresh setup code.
+    ResetOwner,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -80,6 +83,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Recover { person } => recover(&cfg, person).await,
         Command::NoPin { restore } => no_pin(&cfg, restore).await,
         Command::Verify => verify(&cfg).await,
+        Command::ResetOwner => reset_owner(&cfg).await,
     }
 }
 
@@ -219,6 +223,56 @@ async fn no_pin(cfg: &Config, restore: bool) -> anyhow::Result<()> {
     tx.commit().await?;
     alert(&store, title, msg).await;
     println!("{msg}");
+    Ok(())
+}
+
+async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
+    let store = open(cfg).await?;
+    println!("This removes every person, passkey, session and recovery code.");
+    println!(
+        "Every loan is taken back, every pending request expires and every AI identity is paused."
+    );
+    println!(
+        "Alert channels and the event history are kept. Setup starts again from a new setup code."
+    );
+    let answer = prompt("Type reset-owner to confirm: ")?;
+    if answer != "reset-owner" {
+        anyhow::bail!("Nothing was changed.");
+    }
+    let s = kh_server::reset::reset_owner(&store).await?;
+    alert(
+        &store,
+        "Keyholder: owner reset",
+        &format!(
+            "keyholder reset-owner was run on the host. {} loan(s) taken back, {} identity(ies) paused, \
+             {} person(s) removed. If this was not you, the host is compromised: shut Keyholder down now.",
+            s.loans_ended, s.identities_paused, s.people_removed
+        ),
+    )
+    .await;
+    println!(
+        "Done: {} loan(s) ended, {} request(s) expired, {} identity(ies) paused, {} person(s) and {} passkey(s) removed.",
+        s.loans_ended,
+        s.requests_expired,
+        s.identities_paused,
+        s.people_removed,
+        s.passkeys_removed
+    );
+    if s.loans_ended > 0 {
+        println!(
+            "Note: this version ends loans in Keyholder's records only. Vault tokens are not revoked yet: revoke them in the vault by hand."
+        );
+    }
+    let code = setup::issue_code(store.pool()).await?;
+    store
+        .append_event(ev("setup.code_issued", Actor::Recovery, None, json!({})))
+        .await?;
+    println!("Setup code: {code}");
+    println!(
+        "It works once and expires in 15 minutes. Open {} and enter it.",
+        cfg.origin_str()
+    );
+    println!("AI identities stay paused until an owner resumes them.");
     Ok(())
 }
 

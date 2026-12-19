@@ -9,6 +9,7 @@ pub mod db;
 pub mod events;
 pub mod home;
 pub mod recovery;
+pub mod reset;
 pub mod setup;
 pub mod util;
 pub mod web;

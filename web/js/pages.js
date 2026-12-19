@@ -13,8 +13,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // A step-up: show the exact terms, then ask for a fresh passkey tap whose signature covers them.
-  async function stepUp(action, subject) {
-    const start = await KH.post("/auth/step-up/start", { action, subject });
+  async function stepUp(action, subject, input) {
+    const start = await KH.post("/auth/step-up/start", { action, subject, input: input || {} });
     const box = $("terms");
     const list = $("terms-list");
     if (box && list) {
@@ -96,7 +96,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ev.preventDefault();
       KH.clearError();
       try {
-        const { grant } = await stepUp("passkey.add", $("nickname").value);
+        const { grant } = await stepUp("passkey.add", null, { nickname: $("nickname").value });
         await register("/settings/passkeys/register/start", { grant }, "/settings/passkeys/register/finish");
         window.location.reload();
       } catch (e) {

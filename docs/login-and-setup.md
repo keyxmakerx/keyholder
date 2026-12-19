@@ -60,13 +60,21 @@ will too (wave 2). Taking access away never does.
 2. `terms_hash = SHA-256("keyholder.terms.v1" 0x00 terms_text)`, and the WebAuthn challenge is
    `SHA-256("keyholder.step_up.v1" 0x00 terms_hash nonce)` with a fresh 32-byte nonce. The page shows the terms
    before the tap.
-3. At finish, the server checks that the signed client data carries exactly that challenge, verifies the
-   assertion, then **rebuilds the terms from its records again** and refuses if the hash changed. A step-up for
+3. At finish, the server checks that the signed client data carries exactly that challenge and verifies the
+   assertion. Then, inside the same `BEGIN IMMEDIATE` write transaction that will apply the action, it
+   **rebuilds the terms from its records again** and refuses if the hash changed, so nothing can change between
+   the check and the write. Two removals started together cannot both leave a person with no passkey. A step-up for
    one action cannot finish another, and each ceremony is deleted the moment it is used, whether or not it
    succeeds.
 4. The proof (terms text, hash, nonce, the signed assertion and the passkey's public key) goes into
    `step_up_proofs`, which triggers make append-only. The `auth.step_up` event holds the SHA-256 of the
    assertion, not the assertion.
+
+Each action is a `StepUpAction` (`crates/kh-server/src/auth/actions.rs`) with four parts: `prepare` checks the
+subject and the browser's `input` (for example a new passkey's nickname, kept on the ceremony as `input_json`),
+`fields` reads the action's terms from the database, and `apply` makes the change inside the transaction. Every
+action's terms start with `action`, `person` and `person_name`. The lending core adds `request.approve` the
+same way.
 
 `keyholder verify` re-checks every proof from the database alone: the terms hash, the challenge derivation,
 and the signature against the stored public key.
@@ -96,6 +104,7 @@ All run inside the container, print to the terminal that ran them, write an even
 | `keyholder no-pin` / `--restore` | Stops requiring a PIN or fingerprint on each tap, after typing `no-pin` to confirm, or requires it again. |
 | `keyholder verify` | Walks the event chain and re-verifies every step-up proof. |
 | `keyholder setup-code` | See above. |
+| `keyholder reset-owner` | The last resort when every passkey and the recovery sheet are lost. After typing `reset-owner` to confirm, it ends every loan (`shutdown`, by `recovery`), expires pending requests, pauses every AI identity, removes every person, passkey, session and unused recovery code, sets setup back to not complete, writes `recovery.owner_reset`, alerts every channel and prints a fresh setup code. Alert channels and history are kept. It does not revoke vault tokens yet. |
 
 ## Storage
 
@@ -106,6 +115,9 @@ an event through `kh-store`'s `WriteTx` in the same transaction, with the `auth.
 ceiling.
 
 ## Known gaps
+
+- `keyholder reset-owner` ends loans in the database only. Revoking their vault tokens arrives with the lending
+  core. Until then, revoke them in the vault by hand after a reset.
 
 - Rate limits key on the socket address. Behind a reverse proxy that is the proxy, until trusted-proxy settings
   exist.

@@ -412,7 +412,7 @@ async fn setup_login_and_bound_step_up() {
     let su = b
         .post_json(
             "/auth/step-up/start",
-            json!({ "action": "passkey.add", "subject": "Laptop" }),
+            json!({ "action": "passkey.add", "input": { "nickname": "Laptop" } }),
         )
         .await
         .json();
@@ -522,6 +522,13 @@ async fn setup_login_and_bound_step_up() {
     assert_eq!(still, 2);
 
     // 4. The real thing: removed, with a proof that re-verifies, and does not verify for other terms.
+    // Two removals are started while there are two passkeys; only the first may finish,
+    // because the second would leave the person with none.
+    let phone_id: String =
+        sqlx::query_scalar("SELECT id FROM passkeys WHERE nickname <> 'Renamed'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let su = b
         .post_json(
             "/auth/step-up/start",
@@ -529,6 +536,14 @@ async fn setup_login_and_bound_step_up() {
         )
         .await
         .json();
+    let su_other = b
+        .post_json(
+            "/auth/step-up/start",
+            json!({ "action": "passkey.remove", "subject": phone_id }),
+        )
+        .await
+        .json();
+    assert!(su_other["ceremony"].is_string(), "{su_other}");
     let a = phone.assert(&su["options"], None);
     let resp = b
         .post_json("/auth/step-up/finish", remove(&su["ceremony"], a))
@@ -539,11 +554,17 @@ async fn setup_login_and_bound_step_up() {
         .await
         .unwrap();
     assert_eq!(left, 1);
-    // The only passkey can't be removed.
-    let phone_id: String = sqlx::query_scalar("SELECT id FROM passkeys")
+    let a = phone.assert(&su_other["options"], None);
+    let resp = b
+        .post_json("/auth/step-up/finish", remove(&su_other["ceremony"], a))
+        .await;
+    assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys")
         .fetch_one(&pool)
         .await
         .unwrap();
+    assert_eq!(left, 1);
+    // The only passkey can't be removed.
     let resp = b
         .post_json(
             "/auth/step-up/start",
@@ -738,4 +759,41 @@ async fn wizard_steps_four_to_six() {
         !kh_server::recovery::use_code(&pool, &shown).await.unwrap(),
         "a recovery code works once"
     );
+
+    // reset-owner: everyone and every passkey gone, identities paused, setup starts again.
+    let s = kh_server::reset::reset_owner(&app.store).await.unwrap();
+    assert_eq!(
+        (s.people_removed, s.passkeys_removed, s.identities_paused),
+        (1, 1, 1)
+    );
+    let paused: Option<String> = sqlx::query_scalar("SELECT paused_reason FROM identities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(paused.as_deref(), Some(kh_server::reset::PAUSE_REASON));
+    for sql in [
+        "SELECT count(*) FROM passkeys",
+        "SELECT count(*) FROM sessions",
+        "SELECT count(*) FROM ceremonies",
+    ] {
+        let n: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+        assert_eq!(n, 0, "{sql}");
+    }
+    assert!(!kh_server::auth::people::owner_exists(&pool).await.unwrap());
+    // The old session no longer works, and a fresh setup code opens the wizard again.
+    assert_eq!(b.get("/").await.location(), "/setup");
+    b.get("/setup").await;
+    let again = kh_server::setup::issue_code(&pool).await.unwrap();
+    assert_eq!(
+        b.post_form("/setup/code", &[("code", &again)])
+            .await
+            .location(),
+        "/setup/owner"
+    );
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM events")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(kinds.iter().any(|k| k == "recovery.owner_reset"));
+    app.store.verify(&[]).await.unwrap();
 }
