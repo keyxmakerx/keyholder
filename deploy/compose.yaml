@@ -1,0 +1,74 @@
+# Keyholder with its own OpenBao.
+#
+# Quick start (development): see deploy/README.md.
+#   deploy/dev/make-tls.sh          # a local CA and server certificate in deploy/tls/
+#   docker compose -f deploy/compose.yaml up -d openbao
+#   deploy/dev/bootstrap.sh         # init, unseal, setup.sh, Keyholder's token (throwaway only)
+#
+# Ports bind to loopback. To reach them from your private network or mesh, change 127.0.0.1 to
+# that interface's address. Never publish them on a public address.
+
+name: keyholder
+
+services:
+  openbao:
+    image: openbao/openbao:2.7.1@sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf
+    command: ["bao", "server", "-config=/openbao/config/config.hcl"]
+    user: "100:1000" # the image's openbao user
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SKIP_CHOWN: "1"
+      BAO_ADDR: "https://127.0.0.1:8200"
+      BAO_CACERT: "/openbao/tls/ca.crt"
+    volumes:
+      - ./openbao/config.hcl:/openbao/config/config.hcl:ro
+      - ./tls:/openbao/tls:ro
+      - bao-raft:/openbao/file
+      - bao-audit:/openbao/logs
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:8200:8200"
+    healthcheck:
+      # Healthy means unsealed. After every restart the vault is sealed until a person unseals it.
+      test: ["CMD", "bao", "status"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  # The Keyholder server. Its image is not published yet; this service shows the intended
+  # hardening and where the vault token goes. Start it with `--profile app` once it exists.
+  keyholder:
+    profiles: ["app"]
+    image: ghcr.io/keyxmakerx/keyholder:latest
+    depends_on: [openbao]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      KEYHOLDER_VAULT_ADDR: "https://openbao:8200"
+      KEYHOLDER_VAULT_CA_FILE: "/run/keyholder/ca.crt"
+      # Outside /data on purpose: it is also the key for the token files in /data.
+      KEYHOLDER_VAULT_TOKEN_FILE: "/run/secrets/vault_token"
+      KEYHOLDER_DATA_DIR: "/data"
+    secrets:
+      - vault_token
+    volumes:
+      - ./tls/ca.crt:/run/keyholder/ca.crt:ro
+      - kh-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+secrets:
+  vault_token:
+    file: ./secrets/vault-token
+
+volumes:
+  bao-raft:
+  bao-audit:
+  kh-data:

@@ -5,4 +5,28 @@
 //! revoking by accessor, the seal watcher, the layout and drift checks, and
 //! the encrypted per-loan token files.
 //!
+//! The design is decision 0001 (`docs/decisions/0001-per-key-loans-without-policy-writes.md`):
+//! Keyholder never writes policies, loans carry one templated policy keyed on the token's entity
+//! alias, loan tokens are verified by accessor, and one use is exactly one request.
+//!
 //! Spec: sections 4.5, 4.7, 5 and 6.1. Threat model: `docs/threat-model.md`.
+
+mod client;
+mod config;
+pub mod drift;
+mod error;
+pub mod health;
+mod ids;
+pub mod layout;
+mod loan;
+mod secret;
+pub mod tokenfile;
+
+pub use client::VaultClient;
+pub use config::VaultConfig;
+pub use error::VaultError;
+pub use ids::{KeyId, LoanRef, UseRef};
+pub use loan::{
+    Accessor, IssuedLoan, LoanTerms, MAX_TTL, MAX_USES, MIN_TTL, Revoked, TokenInfo, WrappedLoan,
+};
+pub use secret::{LoanToken, SecretValue, VaultToken, WrappingToken};

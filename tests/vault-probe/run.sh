@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Starts a throwaway vault in Docker, lays it out with deploy/openbao/setup.sh, and runs probe.sh
+# and the kh-vault integration tests against it. CI runs this once per target.
+#
+#   tests/vault-probe/run.sh openbao      # OpenBao 2.7.1 dev server with declared audit devices
+#   tests/vault-probe/run.sh vault-1.21   # HashiCorp Vault 1.21 dev server
+#   tests/vault-probe/run.sh vault-2      # HashiCorp Vault 2.x dev server
+#   tests/vault-probe/run.sh compose      # deploy/compose.yaml: OpenBao on Raft with TLS
+#
+# Needs docker, curl, python3 and cargo. Leaves nothing running unless KEEP=1.
+set -euo pipefail
+
+target=${1:?target}
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+name=kh-probe-$target
+port=18200
+root=root
+export KH_PROBE_ALIAS_GLOB_KNOWN=
+
+OPENBAO=openbao/openbao:2.7.1@sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf
+VAULT_1_21=hashicorp/vault:1.21@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec7c48c9ee8cea56fccfd2569
+VAULT_2=hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+
+cleanup() {
+  [[ "${KEEP:-}" == 1 ]] && return
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  [[ "$target" == compose ]] && docker compose -f "$repo/deploy/compose.yaml" down -v >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+# The CLI for setup.sh comes out of the same pinned image as the server.
+cli_from() { # cli_from IMAGE PATH-IN-IMAGE NAME
+  local id; id=$(docker create "$1"); docker cp "$id:$2" "$work/$3" >/dev/null; docker rm "$id" >/dev/null
+}
+
+case $target in
+  openbao)
+    cli_from "$OPENBAO" /usr/bin/bao bao; export BAO="$work/bao"
+    docker run -d --name "$name" -p "127.0.0.1:$port:8200" \
+      -v "$repo/tests/vault-probe/dev-audit.hcl:/openbao/config/audit.hcl:ro" \
+      -e BAO_DEV_ROOT_TOKEN_ID=$root "$OPENBAO" >/dev/null
+    addr=http://127.0.0.1:$port ;;
+  vault-1.21|vault-2)
+    image=$VAULT_1_21; [[ $target == vault-2 ]] && image=$VAULT_2
+    [[ $target == vault-1.21 ]] && export KH_PROBE_ALIAS_GLOB_KNOWN=1
+    cli_from "$image" /bin/vault vault; export BAO="$work/vault"
+    docker run -d --name "$name" -p "127.0.0.1:$port:8200" -e VAULT_DEV_ROOT_TOKEN_ID=$root "$image" >/dev/null
+    addr=http://127.0.0.1:$port ;;
+  compose)
+    cli_from "$OPENBAO" /usr/bin/bao bao; export BAO="$work/bao"; PATH="$work:$PATH"
+    "$repo/deploy/dev/make-tls.sh"
+    docker compose -f "$repo/deploy/compose.yaml" up -d openbao
+    "$repo/deploy/dev/bootstrap.sh"
+    addr=https://127.0.0.1:8200
+    export BAO_CACERT=$repo/deploy/tls/ca.crt CURL_CA_BUNDLE=$repo/deploy/tls/ca.crt KH_TEST_VAULT_CA=$repo/deploy/tls/ca.crt
+    root=$(cat "$repo/deploy/dev/.state/root-token")
+    cp "$repo/deploy/secrets/vault-token" "$work/lending"; cp "$repo/deploy/secrets/observer-token" "$work/observer" ;;
+  *) echo "unknown target $target" >&2; exit 2 ;;
+esac
+
+for _ in $(seq 30); do curl -sf "$addr/v1/sys/health" >/dev/null && break; sleep 1; done
+
+if [[ $target == vault-* ]]; then
+  # Vault accepts audit devices through the API; match the layout's two devices.
+  VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=file file file_path=/tmp/audit.log >/dev/null
+  VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=stdout file file_path=stdout >/dev/null
+fi
+if [[ $target != compose ]]; then
+  BAO_ADDR=$addr BAO_TOKEN=$root "$repo/deploy/openbao/setup.sh" \
+    --token-out "$work/lending" --observer-token-out "$work/observer"
+fi
+
+echo "== probe.sh against $target"
+BAO_ADDR=$addr BAO_ROOT_TOKEN=$root bash "$repo/tests/vault-probe/probe.sh"
+# probe.sh rewrites the layout with its own copies; put the real one back.
+BAO_ADDR=$addr BAO_TOKEN=$root "$repo/deploy/openbao/setup.sh" >/dev/null
+
+echo "== kh-vault integration tests against $target"
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root \
+  KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
+  cargo test --locked -p kh-vault --test real_vault -- --test-threads=1
+
+if [[ $target == compose ]]; then
+  echo "== audit devices wrote the use header"
+  docker compose -f "$repo/deploy/compose.yaml" exec -T openbao grep -q '"x-keyholder-use"' /openbao/logs/audit.log
+  echo "ok   audit log has X-Keyholder-Use"
+fi

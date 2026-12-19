@@ -79,6 +79,5 @@ engines. Brokered is the goal for 1.0 (decided 2026-12-19).
 
 ## Open items
 
-- Test decision 0001 against HashiCorp Vault as well as OpenBao in CI.
 - Design the Brokered tier: an HTTP injection proxy first, then SSH certificates and database users.
 - Decide how source-address binding for `kh_` tokens works behind a mesh or reverse proxy.
