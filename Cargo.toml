@@ -29,3 +29,8 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# kh hashes its own binary before every read; unoptimised SHA-256 makes the
+# debug build and its tests slow.
+[profile.dev.package.sha2]
+opt-level = 3

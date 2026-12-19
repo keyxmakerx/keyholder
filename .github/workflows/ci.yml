@@ -106,3 +106,12 @@ jobs:
           persist-credentials: false
       - run: cargo build --locked -p kh-vault -p kh-noleak --tests
       - run: tests/vault-probe/run.sh ${{ matrix.target }}
+
+  web:
+    name: web (CSP and no-CDN)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: tests/web/check-static.sh

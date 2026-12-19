@@ -49,4 +49,10 @@ crate.
   unsafe settings, token files at rest with a negative control, and, in the `real-vault` CI job against each
   server, the full write, mint, unwrap, read, refuse and take-back path, the drift report, and the vault's own
   audit log (file device and stdout).
-- Pending (listed in `coverage.txt`): the server's pages, API, logs and alerts, and `kh run` output.
+- Covered: `kh-cli` (`tests/kh_cli.rs`, against the mock server from kh-cli's tests): `kh run` masks a value
+  printed whole, split across writes, one byte per write, mid-line, after a long prefix ordinary output shares,
+  and in a dump of the environment, for single values, login fields and `.env` values. `kh`'s notes, its
+  errors (including a wrong token and an `.env` line that is really a value) and the `Debug` output of
+  everything holding a value carry no marker, and nor does a file `kh get` refused to write or removed.
+  Masking does not promise to catch encoded or partial values, so they are not tested (spec 6.4).
+- Pending (listed in `coverage.txt`): the server's pages, API, logs and alerts.
