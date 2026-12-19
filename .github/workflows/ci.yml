@@ -44,6 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --workspace --locked
+      - run: scripts/check-no-testkit.sh
 
   e2e:
     name: browser test (virtual authenticator)

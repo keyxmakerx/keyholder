@@ -36,10 +36,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
              (and KEYHOLDER_VAULT_CA_FILE for https)"
         );
     };
-    let mut app = web::App::with_lending(cfg, store, Some(built.lending))?;
-    if let Some(a) = std::sync::Arc::get_mut(&mut app) {
-        a.seal = Some(built.seal);
-    }
+    let app = web::App::with_lending(cfg, store, Some(built.lending), Some(built.seal))?;
     let purge = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));

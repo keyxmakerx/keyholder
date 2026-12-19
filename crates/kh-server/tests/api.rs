@@ -37,7 +37,7 @@ async fn server() -> Server {
         kh_lend::Config::default(),
     );
     let lending = kh_server::lending::start(Arc::new(lender)).await.unwrap();
-    let app = App::with_lending(cfg, store.clone(), Some(lending)).unwrap();
+    let app = App::with_lending(cfg, store.clone(), Some(lending), None).unwrap();
     tokio::spawn(async move {
         axum::serve(
             listener,

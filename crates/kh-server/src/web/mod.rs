@@ -47,13 +47,15 @@ pub type AppState = Arc<App>;
 
 impl App {
     pub fn new(cfg: Config, store: Store) -> anyhow::Result<AppState> {
-        Self::with_lending(cfg, store, None)
+        Self::with_lending(cfg, store, None, None)
     }
 
+    /// The app with the lending core and the seal watcher's receiver, both `None` without a vault.
     pub fn with_lending(
         cfg: Config,
         store: Store,
         lending: Option<Arc<dyn crate::lending::Lending>>,
+        seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
     ) -> anyhow::Result<AppState> {
         let http = crate::alerts::http_client()?;
         let clients = match &cfg.clients_file {
@@ -69,7 +71,7 @@ impl App {
             cfg,
             store,
             lending,
-            seal: None,
+            seal,
             clients,
         }))
     }
