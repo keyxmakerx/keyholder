@@ -6,7 +6,9 @@
 //! - `KH_TEST_VAULT_ADDR`        e.g. `http://127.0.0.1:8200`
 //! - `KH_TEST_VAULT_TOKEN_FILE`  the lending token, written by `setup.sh --token-out`
 //! - `KH_TEST_VAULT_OBSERVER_TOKEN_FILE`  the observer token, from `setup.sh --observer-token-out`
+//! - `KH_TEST_VAULT_SNAPSHOT_TOKEN_FILE`  the backup token, from `setup.sh --snapshot-token-out`
 //! - `KH_TEST_VAULT_CA`          the CA file, for an https address
+//! - `KH_TEST_RAFT=1`            the server uses Raft storage, so snapshots work
 //! - `KH_TEST_VAULT_ROOT_TOKEN`  a root token, used only to tamper with the layout
 //!
 //! Some tests change the layout and put it back, so run them one at a time:
@@ -28,6 +30,7 @@ struct Env {
     root: String,
     kh: VaultClient,
     observer: VaultClient,
+    snapshot: VaultClient,
     _data: tempfile::TempDir,
 }
 
@@ -55,6 +58,13 @@ fn env() -> Option<Env> {
         .expect("KH_TEST_VAULT_OBSERVER_TOKEN_FILE");
     let observer = VaultClient::new(&VaultConfig {
         token_file: observer_file.into(),
+        ..config.clone()
+    })
+    .unwrap();
+    let snapshot_file = std::env::var("KH_TEST_VAULT_SNAPSHOT_TOKEN_FILE")
+        .expect("KH_TEST_VAULT_SNAPSHOT_TOKEN_FILE");
+    let snapshot = VaultClient::new(&VaultConfig {
+        token_file: snapshot_file.into(),
         ..config
     })
     .unwrap();
@@ -64,6 +74,7 @@ fn env() -> Option<Env> {
         root,
         kh,
         observer,
+        snapshot,
         _data: data,
     })
 }
@@ -503,9 +514,9 @@ async fn drift_is_reported() {
 }
 
 #[tokio::test]
-async fn both_tokens_can_renew_themselves() {
+async fn every_token_can_renew_itself() {
     let Some(e) = env() else { return };
-    for c in [&e.kh, &e.observer] {
+    for c in [&e.kh, &e.observer, &e.snapshot] {
         assert!(c.lookup_self().await.unwrap().renewable);
         c.renew_self().await.unwrap();
     }
@@ -551,4 +562,143 @@ async fn old_versions_cannot_be_read() {
         "new-marker"
     );
     e.kh.revoke_accessor(&issued.accessor).await.unwrap();
+}
+
+#[tokio::test]
+async fn snapshots_are_taken_kept_and_pruned() {
+    use kh_vault::snapshot::SnapshotStore;
+    let Some(e) = env() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = SnapshotStore::open(dir.path().join("snapshots"), 2).unwrap();
+    // The other tokens cannot take one.
+    assert!(e.kh.save_snapshot(&store).await.is_err());
+    assert!(e.observer.save_snapshot(&store).await.is_err());
+
+    if !std::env::var("KH_TEST_RAFT").is_ok_and(|v| v == "1") {
+        // Dev servers keep storage in memory: no snapshot, and nothing left on disk.
+        assert!(e.snapshot.snapshot_run(&store).await.result.is_err());
+        assert!(store.list().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("snapshots"))
+                .unwrap()
+                .count(),
+            0
+        );
+        return;
+    }
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        let run = e.snapshot.snapshot_run(&store).await;
+        let file = run.result.unwrap();
+        assert!(file.bytes > 100);
+        let head = std::fs::read(dir.path().join("snapshots").join(&file.name)).unwrap();
+        assert_eq!(&head[..2], &[0x1f, 0x8b]);
+        taken.push(file.name);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+    }
+    let left: Vec<String> = store.list().unwrap().into_iter().map(|f| f.name).collect();
+    assert_eq!(left, vec![taken[2].clone(), taken[1].clone()]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("snapshots").join(&taken[2]))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[tokio::test]
+async fn the_drift_runner_reports_changes() {
+    let Some(e) = env() else { return };
+    let observer = std::sync::Arc::new(
+        VaultClient::new(&VaultConfig {
+            token_file: std::env::var("KH_TEST_VAULT_OBSERVER_TOKEN_FILE")
+                .unwrap()
+                .into(),
+            addr: e.addr.parse().unwrap(),
+            ca_file: std::env::var("KH_TEST_VAULT_CA").ok().map(PathBuf::from),
+            data_dir: e._data.path().to_owned(),
+            timeout: Duration::from_secs(10),
+        })
+        .unwrap(),
+    );
+    let mut runs =
+        kh_vault::drift::schedule_drift(observer, layout(&e).await, Duration::from_millis(300));
+    let first = runs.recv().await.unwrap();
+    assert!(first.report.is_clean() && !first.changed, "{first:#?}");
+
+    raw(
+        &e,
+        &e.root,
+        "POST",
+        "auth/token/roles/kh-loan",
+        Some(json!({ "orphan": false })),
+    )
+    .await;
+    let second = runs.recv().await.unwrap();
+    raw(
+        &e,
+        &e.root,
+        "POST",
+        "auth/token/roles/kh-loan",
+        Some(json!({ "orphan": true })),
+    )
+    .await;
+    assert!(second.changed && !second.report.is_clean(), "{second:#?}");
+    let third = runs.recv().await.unwrap();
+    assert!(third.changed && third.report.is_clean(), "{third:#?}");
+    let fourth = runs.recv().await.unwrap();
+    assert!(!fourth.changed, "{fourth:#?}");
+}
+
+#[tokio::test]
+async fn metrics_show_seal_state_and_token_ttl() {
+    let Some(e) = env() else { return };
+    for c in [&e.kh, &e.observer, &e.snapshot] {
+        let m = c.metrics().await;
+        assert_eq!(m.seal, kh_vault::health::SealState::Unsealed);
+        assert_eq!(m.seal.sealed_gauge(), 0);
+        let ttl = m.token_ttl_seconds.unwrap();
+        assert!(ttl > 0 && ttl <= 168 * 3600, "{ttl}");
+        assert!(m.token_renewable);
+    }
+}
+
+#[tokio::test]
+async fn drift_catches_a_key_entity_whose_alias_is_not_a_key_id() {
+    let Some(e) = env() else { return };
+    // Mint straight through the role with a bad alias, which Keyholder itself never sends.
+    let kh_token =
+        std::fs::read_to_string(std::env::var("KH_TEST_VAULT_TOKEN_FILE").unwrap()).unwrap();
+    let (s, body) = raw(
+        &e,
+        kh_token.trim(),
+        "POST",
+        "auth/token/create/kh-loan",
+        Some(json!({"entity_alias": "k_*", "num_uses": 1, "ttl": "60s"})),
+    )
+    .await;
+    assert_eq!(s, 200, "{body}");
+    let entity = body["auth"]["entity_id"].as_str().unwrap().to_owned();
+
+    let report = e.observer.check_layout(&layout(&e).await).await;
+    raw(
+        &e,
+        &e.root,
+        "DELETE",
+        &format!("identity/entity/id/{entity}"),
+        None,
+    )
+    .await;
+    assert!(
+        report
+            .drift
+            .iter()
+            .any(|d| d.what == format!("entity {entity}")
+                && d.detail.contains("not a canonical key id")),
+        "{report:#?}"
+    );
+    assert!(e.observer.check_layout(&layout(&e).await).await.is_clean());
 }

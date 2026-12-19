@@ -1,4 +1,4 @@
-//! The vault layout Keyholder expects: one KV v2 mount keeping one version per key, four policies,
+//! The vault layout Keyholder expects: one KV v2 mount keeping one version per key, five policies,
 //! one token role, the audited request header and the audit devices. The owner's setup script creates it with an admin token
 //! that Keyholder never sees; Keyholder only reads it back and compares (see [`crate::drift`]).
 //!
@@ -22,6 +22,8 @@ pub const KEYHOLDER_POLICY: &str = "keyholder";
 pub const SELF_POLICY: &str = "kh-self";
 /// The observer token's only policy: read-only access for the layout and drift checks.
 pub const OBSERVE_POLICY: &str = "kh-observe";
+/// The snapshot token's only policy: Raft snapshots and its own renewal.
+pub const SNAPSHOT_POLICY: &str = "kh-snapshot";
 /// Versions the KV mount keeps per key, so no loan can read a value from before a rotation.
 pub const KV_MAX_VERSIONS: u64 = 1;
 /// Request header that carries a use id into the audit log, unhashed.
@@ -32,6 +34,7 @@ const LOAN_POLICY_TEMPLATE: &str =
     include_str!("../../../deploy/openbao/policies/kh-loan-read.hcl");
 const KEYHOLDER_POLICY_TEXT: &str = include_str!("../../../deploy/openbao/policies/keyholder.hcl");
 const SELF_POLICY_TEXT: &str = include_str!("../../../deploy/openbao/policies/kh-self.hcl");
+const SNAPSHOT_POLICY_TEXT: &str = include_str!("../../../deploy/openbao/policies/kh-snapshot.hcl");
 const OBSERVE_POLICY_TEXT: &str = include_str!("../../../deploy/openbao/policies/kh-observe.hcl");
 const LOAN_ROLE_JSON: &str = include_str!("../../../deploy/openbao/roles/kh-loan.json");
 
@@ -74,12 +77,13 @@ impl Layout {
 
     /// The expected text of each policy, by name.
     #[must_use]
-    pub fn policies(&self) -> [(&'static str, String); 4] {
+    pub fn policies(&self) -> [(&'static str, String); 5] {
         [
             (LOAN_POLICY, loan_policy(&self.token_auth_accessor)),
             (KEYHOLDER_POLICY, KEYHOLDER_POLICY_TEXT.to_owned()),
             (SELF_POLICY, SELF_POLICY_TEXT.to_owned()),
             (OBSERVE_POLICY, OBSERVE_POLICY_TEXT.to_owned()),
+            (SNAPSHOT_POLICY, SNAPSHOT_POLICY_TEXT.to_owned()),
         ]
     }
 }

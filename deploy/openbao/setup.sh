@@ -10,6 +10,7 @@
 #                            write it to FILE, mode 0600. FILE must not exist, and must not be inside
 #                            Keyholder's data directory: the token is also the key to the token files.
 # --observer-token-out FILE  also create the observer token (policy kh-observe) for the drift check.
+# --snapshot-token-out FILE  also create the backup token (policy kh-snapshot) for Raft snapshots.
 # BAO=vault         use HashiCorp Vault's CLI instead of bao.
 #
 # The audit devices are not created here: OpenBao only accepts them in the server configuration
@@ -20,10 +21,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 BAO=${BAO:-bao}
 token_out=
 observer_out=
+snapshot_out=
 while [ $# -gt 0 ]; do
   case $1 in
     --token-out) token_out=$2; shift 2 ;;
     --observer-token-out) observer_out=$2; shift 2 ;;
+    --snapshot-token-out) snapshot_out=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -46,11 +49,12 @@ fi
 accessor=$("$BAO" read -field=accessor sys/auth/token)
 case $accessor in *[!A-Za-z0-9_]*|'') echo "unexpected token auth accessor" >&2; exit 1 ;; esac
 
-say "writing policies kh-loan-read, keyholder, kh-self, kh-observe"
+say "writing policies kh-loan-read, keyholder, kh-self, kh-observe, kh-snapshot"
 sed "s/@TOKEN_AUTH_ACCESSOR@/$accessor/" "$here/policies/kh-loan-read.hcl" | "$BAO" policy write kh-loan-read - >/dev/null
 "$BAO" policy write keyholder "$here/policies/keyholder.hcl" >/dev/null
 "$BAO" policy write kh-self "$here/policies/kh-self.hcl" >/dev/null
 "$BAO" policy write kh-observe "$here/policies/kh-observe.hcl" >/dev/null
+"$BAO" policy write kh-snapshot "$here/policies/kh-snapshot.hcl" >/dev/null
 
 say "writing token role kh-loan"
 "$BAO" write auth/token/roles/kh-loan @"$here/roles/kh-loan.json" >/dev/null
@@ -63,7 +67,7 @@ if ! "$BAO" audit list 2>/dev/null | grep -q .; then
 fi
 
 # make_token FILE NAME POLICY... : a periodic orphan token. It never expires while it is renewed
-# (renew-self is in kh-self and kh-observe), and renewing keeps the same token, so the token files
+# (renew-self is in kh-self, kh-observe and kh-snapshot), and renewing keeps the same token, so the token files
 # stay readable.
 make_token() {
   out=$1 name=$2; shift 2
@@ -77,4 +81,5 @@ make_token() {
 }
 [ -n "$token_out" ] && make_token "$token_out" keyholder keyholder kh-self
 [ -n "$observer_out" ] && make_token "$observer_out" kh-observer kh-observe
+[ -n "$snapshot_out" ] && make_token "$snapshot_out" kh-snapshot kh-snapshot
 say "done"
