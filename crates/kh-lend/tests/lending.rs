@@ -1819,3 +1819,38 @@ fn note_redaction_shapes() {
         assert_eq!(redact_note(&note), kept);
     }
 }
+
+#[tokio::test]
+async fn the_database_refuses_a_retry_for_another_key() {
+    let w = world().await;
+    let (loan, _) = failed_and_invited(&w).await;
+    w.advance(1);
+    let other = w
+        .lender
+        .request_key(w.bot, ask("db-login", 600, 1))
+        .await
+        .unwrap();
+    let mine = w
+        .lender
+        .request_key(w.bot, ask("forge-token", 600, 1))
+        .await
+        .unwrap();
+    let used = |r: kh_core::id::RequestId, at: i64| {
+        sqlx::query("UPDATE retry_invitations SET retry_request = ?, used_at = ? WHERE loan_id = ?")
+            .bind(r.to_string())
+            .bind(at)
+            .bind(loan.to_string())
+    };
+    // Another key, by the identity itself, at the right moment: refused.
+    assert!(
+        used(other.id, other.created_ms)
+            .execute(w.store.pool())
+            .await
+            .is_err()
+    );
+    // The loan's own key passes the same trigger.
+    used(mine.id, mine.created_ms)
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+}

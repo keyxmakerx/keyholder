@@ -47,7 +47,9 @@ WHEN NEW.retry_request IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'an invitation starts unused'); END;
 
 -- Used once, by a request from the loan's own identity for the loan's own key, made at the
--- moment it is used. Nothing else about an invitation ever changes.
+-- moment it is used. The key is checked as the request named it (the loan key's id or its
+-- name), and as it resolved when the ceiling allowed it; a refused request has no key_id.
+-- Nothing else about an invitation ever changes.
 CREATE TRIGGER retry_invitations_use BEFORE UPDATE ON retry_invitations
 WHEN OLD.retry_request IS NOT NULL
   OR NEW.loan_id IS NOT OLD.loan_id
@@ -60,6 +62,8 @@ WHEN OLD.retry_request IS NOT NULL
     WHERE r.id = NEW.retry_request
       AND r.identity_id = l.identity_id
       AND r.asks = 'existing'
+      AND (r.key_id IS NULL OR r.key_id = l.key_id)
+      AND r.key_ref IN (l.key_id, (SELECT k.name FROM keys k WHERE k.id = l.key_id))
       AND r.created_at = NEW.used_at)
 BEGIN SELECT RAISE(ABORT, 'an invitation is used once, by a retry of its own loan'); END;
 
