@@ -2,31 +2,41 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <meta name="csrf-token" content="{{ c.csrf }}">
 <meta name="referrer" content="same-origin">
 <title>{{ c.title }} · Keyholder</title>
-<link rel="stylesheet" href="/assets/css/app.css">
-<script src="/assets/js/webauthn.js" defer></script>
-<script src="/assets/js/pages.js" defer></script>
+<link rel="stylesheet" href="/static/css/keyholder.css">
+<script src="/static/js/theme.js" defer></script>
+<script src="/static/js/webauthn.js" defer></script>
+<script src="/static/js/pages.js" defer></script>
 </head>
 <body data-page="{{ c.page }}">
-<header class="top">
-  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Keyholder</a>
-  {% if c.signed_in %}
-  <nav aria-label="Main">
-    <a href="/">Now</a>
-    <a href="/settings">Settings</a>
-    <form method="post" action="/logout" class="inline">
+<a class="kh-skip" href="#main">Skip to content</a>
+<header class="kh-bar">
+  <div class="kh-bar__in">
+    <a class="kh-brand" href="/">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" d="M6 9h14l7 7-7 7H6z"/><circle cx="11" cy="16" r="2.4" fill="currentColor"/></svg>
+      Keyholder
+    </a>
+    {% if c.signed_in %}
+    <nav class="kh-nav" aria-label="Main">
+      <a href="/"{% if c.page == "home" %} aria-current="page"{% endif %}>Now</a>
+      <a href="/settings"{% if c.page == "settings" %} aria-current="page"{% endif %}>Settings</a>
+    </nav>
+    <form method="post" action="/logout">
       <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-      <button type="submit" class="link">Log out</button>
+      <button type="submit" class="kh-btn kh-btn--quiet kh-btn--small">Log out</button>
     </form>
-  </nav>
-  {% endif %}
+    {% else %}
+    <span class="kh-muted kh-small">{% block bar_note %}{% endblock %}</span>
+    {% endif %}
+  </div>
 </header>
-<main id="main">
+<main id="main" class="kh-page{% block page_mod %}{% endblock %}">
 {% block content %}{% endblock %}
+<noscript><p class="kh-flag">Keyholder needs JavaScript for passkeys.</p></noscript>
 </main>
-<noscript><p class="notice">Keyholder needs JavaScript for passkeys.</p></noscript>
 </body>
 </html>

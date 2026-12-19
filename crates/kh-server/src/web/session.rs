@@ -223,7 +223,7 @@ async fn load(app: &AppState, raw: &[u8; 32]) -> sqlx::Result<Option<Session>> {
 /// Loads the session, or starts an anonymous one, and checks the CSRF token on anything that changes state.
 pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    if path.starts_with("/assets/") || path == "/healthz" || path.starts_with("/api/") {
+    if path.starts_with("/static/") || path == "/healthz" || path.starts_with("/api/") {
         return next.run(req).await;
     }
     let existing = match read_cookie(&req) {

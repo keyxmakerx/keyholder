@@ -102,7 +102,6 @@ async fn owner_in_setup(
 #[template(path = "setup_code.html")]
 struct CodePage {
     c: Chrome,
-    steps: Vec<StepView>,
     error: Option<String>,
 }
 
@@ -120,7 +119,6 @@ async fn code_page(State(app): State<AppState>, s: Session) -> AppResult<Respons
     }
     page(&CodePage {
         c: Chrome::new("Set up Keyholder", "setup-code", &s),
-        steps: steps(p, 0),
         error: None,
     })
 }
@@ -154,10 +152,8 @@ async fn code_submit(
             json!({ "reason": format!("{e:?}") }),
         );
         app.store.append_event(ev).await?;
-        let p = Progress::load(app.store.pool()).await?;
         return page(&CodePage {
             c: Chrome::new("Set up Keyholder", "setup-code", &s),
-            steps: steps(p, 0),
             error: Some(e.to_string()),
         });
     }
