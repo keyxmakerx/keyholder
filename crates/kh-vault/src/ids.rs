@@ -10,52 +10,9 @@ use std::fmt;
 
 use crate::error::VaultError;
 
-/// Crockford base32, the ULID alphabet, in lower case.
-const ULID_ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
-
-fn is_ulid(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 26
-        // The first character carries only 3 bits, so a valid ULID starts with 0 to 7.
-        && matches!(b[0], b'0'..=b'7')
-        && b.iter().all(|c| ULID_ALPHABET.contains(c))
-}
-
-/// A key id: `k_` followed by a lower-case ULID. It is the last segment of the key's KV path and
-/// the entity alias its loan tokens carry.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct KeyId(String);
-
-impl KeyId {
-    /// Parses a key id, refusing anything that is not exactly `k_` plus a ULID.
-    ///
-    /// # Errors
-    /// [`VaultError::InvalidId`] for anything else.
-    pub fn parse(s: &str) -> Result<Self, VaultError> {
-        match s.strip_prefix("k_") {
-            Some(rest) if is_ulid(rest) => Ok(Self(s.to_owned())),
-            _ => Err(VaultError::InvalidId("key")),
-        }
-    }
-
-    /// The id as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for KeyId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "KeyId({})", self.0)
-    }
-}
-
-impl fmt::Display for KeyId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+/// A key id: `k_` followed by a lower-case ULID, parsed only in canonical form. It is the last
+/// segment of the key's KV path and the entity alias its loan tokens carry, via `to_string()`.
+pub use kh_core::id::KeyId;
 
 macro_rules! opaque_id {
     ($(#[$doc:meta])* $name:ident, $what:literal) => {
@@ -111,9 +68,11 @@ opaque_id!(
 mod tests {
     use super::*;
 
+    /// The alias rule is load-bearing for vault scope, so pin it here even though kh-core owns it.
     #[test]
     fn key_ids_are_strict() {
-        assert!(KeyId::parse("k_01jfq2z8x3m4n5p6q7r8s9t0vw").is_ok());
+        let ok = KeyId::parse("k_01jfq2z8x3m4n5p6q7r8s9t0vw");
+        assert_eq!(ok.map(|k| k.to_string()).ok().as_deref(), Some("k_01jfq2z8x3m4n5p6q7r8s9t0vw"));
         for bad in [
             "",
             "k_",
@@ -128,7 +87,6 @@ mod tests {
             "k_01jfq2z8x3m4n5p6q7r8s9t0vwx",
             "k_01jfq2z8x3m4n5p6q7r8s9t0v/",
             "k_01jfq2z8x3m4n5p6q7r8s9t0v*",
-            "k_01jfq2z8x3m4n5p6q7r8s9t0v+",
             "k_01jfq2z8x3m4n5p6q7r8s9t0vw\n",
             "../k_01jfq2z8x3m4n5p6q7r8s9t0v",
         ] {

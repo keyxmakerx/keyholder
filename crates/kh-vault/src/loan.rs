@@ -215,11 +215,11 @@ pub enum Revoked {
 }
 
 fn key_data_path(key: &KeyId) -> String {
-    format!("{KV_MOUNT}/data/{KEY_PREFIX}/{}", key.as_str())
+    format!("{KV_MOUNT}/data/{KEY_PREFIX}/{key}")
 }
 
 fn key_metadata_path(key: &KeyId) -> String {
-    format!("{KV_MOUNT}/metadata/{KEY_PREFIX}/{}", key.as_str())
+    format!("{KV_MOUNT}/metadata/{KEY_PREFIX}/{key}")
 }
 
 /// Whether a vault error means "this accessor is unknown".
@@ -263,7 +263,7 @@ impl VaultClient {
         let path = format!("auth/token/create/{LOAN_ROLE}");
         let ttl = format!("{}s", terms.ttl.as_secs());
         let body = serde_json::to_vec(&json!({
-            "entity_alias": terms.key.as_str(),
+            "entity_alias": terms.key.to_string(),
             "policies": [LOAN_POLICY],
             "no_default_policy": true,
             "renewable": false,
