@@ -1,0 +1,6 @@
+//! Passkeys: registration, usernameless login, and step-up bound to the exact terms.
+
+pub mod passkey;
+pub mod people;
+pub mod routes;
+pub mod stepup;

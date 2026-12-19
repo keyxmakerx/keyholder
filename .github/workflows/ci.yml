@@ -45,6 +45,24 @@ jobs:
           persist-credentials: false
       - run: cargo test --workspace --locked
 
+  e2e:
+    name: browser test (virtual authenticator)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build -p kh-server --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: tests/e2e
+      - run: npx playwright install --with-deps chromium
+        working-directory: tests/e2e
+      - run: npx playwright test --trace off
+        working-directory: tests/e2e
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-24.04

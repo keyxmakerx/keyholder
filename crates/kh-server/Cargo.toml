@@ -15,3 +15,38 @@ name = "keyholder"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+askama = "0.16"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "form", "json", "matched-path", "original-uri"] }
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+hex = "0.4.3"
+kh-core = { version = "0.0.0", path = "../kh-core" }
+kh-store = { version = "0.0.0", path = "../kh-store" }
+rand = "0.9"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+subtle = "2.6.1"
+thiserror = "2.0.21"
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["limit"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
+ulid = "3.0.0"
+url = "2.5.9"
+webauthn-rs-core = "0.6.3"
+webauthn-rs-proto = "0.6.3"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+p256 = { version = "0.14", features = ["ecdsa"] }
+serde_cbor_2 = "0.13.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

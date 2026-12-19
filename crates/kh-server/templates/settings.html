@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="panel">
+  <h1>Settings</h1>
+  <h2>Your passkeys</h2>
+  <p class="muted">{{ name }}.
+    {% if require_uv %}Every tap needs a PIN or fingerprint.{% else %}<span class="warn">PIN and fingerprint checks are off (keyholder no-pin).</span>{% endif %}
+    Adding or removing a passkey needs a fresh tap.</p>
+  <table class="list" id="passkeys">
+    <thead><tr><th>Name</th><th>Added</th><th>Last used</th><th>PIN at setup</th><th></th></tr></thead>
+    <tbody>
+    {% for k in passkeys %}
+      <tr data-passkey="{{ k.id }}">
+        <td>{{ k.nickname }}</td>
+        <td>{{ k.created_at }}</td>
+        <td>{% if let Some(t) = k.last_used_at %}{{ t }}{% else %}never{% endif %}</td>
+        <td>{% if k.registered_with_uv %}yes{% else %}no{% endif %}</td>
+        <td>{% if passkeys.len() > 1 %}<button type="button" class="link remove-passkey" data-id="{{ k.id }}">Remove</button>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <form id="add-passkey" class="stack">
+    <label for="nickname">New passkey name</label>
+    <input id="nickname" name="nickname" required maxlength="64" placeholder="Phone">
+    <button type="submit">Add a passkey</button>
+  </form>
+  <h2>Recovery code</h2>
+  <p>Make a new recovery code. The old one stops working.</p>
+  <button type="button" id="rotate-recovery">Make a new recovery code</button>
+  <pre class="cmd" id="new-recovery-code" hidden></pre>
+  <div id="terms" class="terms" hidden>
+    <h3>You are approving</h3>
+    <dl id="terms-list"></dl>
+  </div>
+  <p class="error" role="alert" id="error" hidden></p>
+</section>
+{% endblock %}

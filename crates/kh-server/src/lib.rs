@@ -1,0 +1,52 @@
+//! The Keyholder server: web UI, setup wizard, passkeys and recovery commands.
+//!
+//! Spec: sections 4.1 and 6.2. Threat model: `docs/threat-model.md`.
+
+pub mod alerts;
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod events;
+pub mod home;
+pub mod recovery;
+pub mod setup;
+pub mod util;
+pub mod web;
+
+use std::net::SocketAddr;
+
+/// Opens the database, prepares the app and serves it until a shutdown signal.
+pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    let store = db::open(&cfg.database_path()).await?;
+    if !auth::people::owner_exists(store.pool()).await? {
+        tracing::warn!(
+            "Keyholder has no owner yet. Run `keyholder setup-code` inside the container to get a one-time \
+             setup code, then open {} in a browser.",
+            cfg.origin_str()
+        );
+    }
+    let bind = cfg.bind;
+    let app = web::App::new(cfg, store)?;
+    let purge = app.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            tick.tick().await;
+            if let Err(e) = auth::people::purge_expired(purge.store.pool()).await {
+                tracing::warn!(error = %e, "could not purge expired sessions");
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    tracing::info!(address = %bind, "listening");
+    axum::serve(
+        listener,
+        web::router(app).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
+    Ok(())
+}

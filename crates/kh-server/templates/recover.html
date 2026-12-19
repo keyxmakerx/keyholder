@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="panel narrow">
+  <h1>Recover access</h1>
+  {% if valid %}
+  <p>Create a new passkey for {{ name }}. This link works once.</p>
+  <button type="button" class="primary" id="recover" data-token="{{ token }}">Create a new passkey</button>
+  <p class="error" role="alert" id="error" hidden></p>
+  {% else %}
+  <p class="error" role="alert">This recovery link was used or has expired. Run <code>keyholder recover</code> again.</p>
+  {% endif %}
+</section>
+{% endblock %}
