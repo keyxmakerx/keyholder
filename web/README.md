@@ -29,6 +29,16 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
   a plain outline with a hollow ring, `--minted` a dashed outline with a half-filled ring, `--exposed` a solid ink
   badge with a filled disc.
 
+## Screens in mockups/
+
+`request.html` (phone one column, desktop two columns with the decision column in view), `now.html`, `setup.html`,
+`identity.html`, `keys.html`, `new-key.html` (a request for a key that doesn't exist yet, with a service guide) and
+`loan.html` (a loan the agent reported as not working, and the invitation to try again).
+
+Service guides are static data shipped with Keyholder; nothing is fetched. A guide gives the narrowest scopes for
+the access asked for, shows the agent's "access wanted" beside them as its claim, flags anything asked beyond the
+narrowest fit, and offers an issuer ahead of pasting a static value.
+
 ## Fonts
 
 Bricolage Grotesque (variable weight 200 to 800, width fixed at 100) and DM Mono (400 and 500) come from the
