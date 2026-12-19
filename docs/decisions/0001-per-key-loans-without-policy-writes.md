@@ -23,6 +23,12 @@ Run with [`probe.sh`](../../tests/vault-probe/probe.sh) against `bao server -dev
 | Uses counted on a token with `num_uses = 5` | a denied read, a read of a missing path, and a denied `lookup-self` each use one: **every request counts** |
 | Looking a token up by accessor with a different token | does not use any of the loan token's uses |
 | A token whose last use is spent | is revoked by the vault; its accessor becomes invalid |
+| A token role with no `token_type`, asked for `type=batch` | mints a batch token: no accessor, so it cannot be revoked by take-back or Shut it all down |
+| The same role with `token_type=service`, asked for `type=batch` | quietly mints a service token |
+| Entity alias names | are matched case-insensitively: a loan for `K_A` binds to the entity of `k_a` and reads `kv/data/kh/k_a` |
+| The KV v2 read path with `?version=1` | serves values from before a rotation, unless the policy denies the `version` parameter |
+| A policy attached to a key's entity in the identity store | is inherited by every loan token for that key |
+| `num_uses = 0` through the role | is accepted and means unlimited; the role caps TTL but not uses |
 
 ## Decision
 
@@ -31,16 +37,19 @@ The owner's setup script creates, once, with an admin token that Keyholder never
 ```hcl
 # Policy kh-loan-read: the only policy a loan token ever carries.
 path "kv/data/kh/{{identity.entity.aliases.<token auth accessor>.name}}" {
-  capabilities = ["read"]
+  capabilities      = ["read"]
+  denied_parameters = { "version" = [] }   # no reads of pre-rotation values
 }
 ```
 
 ```sh
 bao write auth/token/roles/kh-loan \
   allowed_policies=kh-loan-read disallowed_policies=root,default \
-  allowed_entity_aliases='k_*' orphan=true renewable=false \
+  allowed_entity_aliases='k_*' token_type=service orphan=true renewable=false \
   token_no_default_policy=true token_explicit_max_ttl=24h
 ```
+
+The `kv` mount keeps one version per key (`kv/config max_versions=1`).
 
 Keyholder's own policy can only write keys, mint loans through that role, and look up or revoke by accessor:
 
@@ -52,7 +61,11 @@ path "kv/data/kh/*"                { capabilities = ["create", "update"] }
 path "kv/metadata/kh/*"            { capabilities = ["delete", "list"] }
 ```
 
-A loan for key `k_01J…` is minted with `entity_alias = "k_01J…"`, the approved `num_uses` and `ttl`, and the
+Key ids are `k_` followed by a lower-case ULID, for example `k_01jfz3…`. Keyholder refuses any other id before it
+calls the vault, because alias names are case-insensitive and because the fail-closed handling of `*` and `/`
+below is observed behaviour, not documented.
+
+A loan for key `k_01jfz3…` is minted with `entity_alias = "k_01jfz3…"`, the approved `num_uses` and `ttl`, and the
 loan id in `meta`. The policy template resolves to that one key's path.
 
 Verified:
@@ -61,8 +74,20 @@ Verified:
   outside `k_*`.
 - The loan token reads its own key and gets 403 on any other.
 - An alias containing `*` or `/` gets a token, but OpenBao refuses to build its ACL, so every request with it is
-  forbidden. Keyholder must still validate key ids strictly (`k_` plus a ULID) and refuse anything else.
+  forbidden.
+- A request for a batch token gets a service token, and old versions are refused.
 - Revoke by accessor ends access at once.
+
+## Keyholder's other vault needs
+
+The lending policy above is not all Keyholder needs. These go in separate policies so the blast radius stays
+visible:
+
+| Need | Path | Note |
+| --- | --- | --- |
+| health and `/readyz` token TTL | `auth/token/lookup-self`, `auth/token/renew-self` | Keyholder's own token is periodic |
+| Shut it all down | `sys/seal` with `sudo` | acceptable only because the instance is dedicated |
+| drift check | read on `sys/policies/acl/kh-*`, `auth/token/roles/kh-loan`, `sys/mounts`, `sys/auth`, `sys/audit` (needs `sudo`), `identity/entity/id/*` | a separate read-only observer token, not Keyholder's lending token |
 
 ## Consequences
 
@@ -71,6 +96,19 @@ Verified:
 - Keyholder can still mint a loan for any key under `kv/data/kh/`. That is the bounded blast radius of a stolen
   Keyholder token, and the threat model says so. Nothing that must not be lent may live under that prefix, which
   includes issuer admin credentials.
-- Each key gets an entity in OpenBao's identity store the first time it is lent. Deleting a key should delete its
-  entity.
+- Every minted token must be checked by accessor right after minting: type `service`, the single policy
+  `kh-loan-read`, orphan, not renewable, the approved uses and TTL, and an entity with no policies or groups.
+  Any difference means revoke and mark the loan lost.
+- The role cannot cap uses, so a stolen Keyholder token can mint unlimited-use loans for up to 24 hours.
+  Detection is the control: the audit match flags every `auth/token/create/kh-loan` in the vault audit log that has
+  no matching approval in Keyholder, not only unmatched reads.
+- Each key gets an entity in OpenBao's identity store the first time it is lent. Keyholder gets no identity write
+  or delete rights. Leftover entities are harmless as long as key ids are never reused, and the drift check
+  confirms that no `k_` entity has policies or groups.
+- Keyholder can overwrite any value under `kv/data/kh/`, and `revoke-accessor` works on any token in the vault.
+  Both are reasons for the dedicated instance, and tampering is listed in the threat model.
+- The templated policy text contains the token auth mount's accessor, which differs per install. The setup script
+  and the drift check compute it.
+- `tests/vault-probe/probe.sh` runs in CI against every supported OpenBao version, so a change in any of the
+  behaviours above fails the build.
 - The drift check compares `kh-loan-read`, the `kh-loan` role and Keyholder's policy with these exact texts.

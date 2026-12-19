@@ -32,14 +32,19 @@ uses() { req "$ROOT" POST auth/token/lookup-accessor "{\"accessor\":\"$1\"}" >/d
 
 # --- layout (what the owner's setup script would do) ---
 req "$ROOT" POST sys/mounts/kv '{"type":"kv","options":{"version":"2"}}' >/dev/null
+# Keep one version only, so a loan cannot read a value from before a rotation.
+req "$ROOT" POST kv/config '{"max_versions":1}' >/dev/null
 req "$ROOT" GET sys/auth >/dev/null
 TOKEN_AUTH=$(json 'd["token/"]["accessor"]')
 policy() { python3 -c 'import json,sys; print(json.dumps({"policy": sys.stdin.read()}))'; }
 req "$ROOT" PUT sys/policies/acl/kh-loan-read "$(policy <<P
-path "kv/data/kh/{{identity.entity.aliases.$TOKEN_AUTH.name}}" { capabilities = ["read"] }
+path "kv/data/kh/{{identity.entity.aliases.$TOKEN_AUTH.name}}" {
+  capabilities      = ["read"]
+  denied_parameters = { "version" = [] }
+}
 P
 )" >/dev/null
-req "$ROOT" POST auth/token/roles/kh-loan '{"allowed_policies":["kh-loan-read"],"disallowed_policies":["root","default"],"allowed_entity_aliases":["k_*"],"orphan":true,"renewable":false,"token_no_default_policy":true,"token_explicit_max_ttl":"24h"}' >/dev/null
+req "$ROOT" POST auth/token/roles/kh-loan '{"allowed_policies":["kh-loan-read"],"disallowed_policies":["root","default"],"allowed_entity_aliases":["k_*"],"token_type":"service","orphan":true,"renewable":false,"token_no_default_policy":true,"token_explicit_max_ttl":"24h"}' >/dev/null
 req "$ROOT" PUT sys/policies/acl/keyholder "$(policy <<'P'
 path "auth/token/create/kh-loan"  { capabilities = ["update"] }
 path "auth/token/lookup-accessor" { capabilities = ["update"] }
@@ -69,6 +74,21 @@ expect "last use works"                  200 "$(req "$TOK" GET kv/data/kh/k_a)"
 expect "spent token is refused"          403 "$(req "$TOK" GET kv/data/kh/k_a)"
 expect "spent token's accessor is gone"  400 "$(req "$ROOT" POST auth/token/lookup-accessor "{\"accessor\":\"$ACC\"}")"
 
+echo "== Loan token shape"
+req "$ROOT" POST kv/data/kh/k_a '{"data":{"value":"A2"}}' >/dev/null
+mint "$KH" auth/token/create/kh-loan '{"entity_alias":"k_a","type":"batch","num_uses":3,"ttl":"10m"}'
+req "$ROOT" POST auth/token/lookup-accessor "{\"accessor\":\"$ACC\"}" >/dev/null
+expect "a request for a batch token gets a service token" service "$(json 'd["data"]["type"]')"
+expect "an old version is refused"       403 "$(req "$TOK" GET 'kv/data/kh/k_a?version=1')"
+expect "the current version is readable" 200 "$(req "$TOK" GET kv/data/kh/k_a)"
+mint "$KH" auth/token/create/kh-loan '{"entity_alias":"k_a","num_uses":0,"ttl":"48h"}'
+expect "TTL is capped at the role's 24h" 86400 "$(req "$ROOT" POST auth/token/lookup-accessor "{\"accessor\":\"$ACC\"}" >/dev/null; json 'd["data"]["creation_ttl"]')"
+expect "the role does not cap uses (0 = unlimited); detection must" 0 "$(uses "$ACC")"
+
+echo "== Alias names are case-insensitive (so key ids must be lower-case only)"
+mint "$KH" auth/token/create/kh-loan '{"entity_alias":"K_A","num_uses":3,"ttl":"5m"}'
+expect "alias K_A binds to k_a's entity and reads k_a" 200 "$(req "$TOK" GET kv/data/kh/k_a)"
+
 echo "== Take-back"
 mint "$KH" auth/token/create/kh-loan '{"entity_alias":"k_a","num_uses":5,"ttl":"10m"}'
 expect "revoke by accessor"              204 "$(req "$KH" POST auth/token/revoke-accessor "{\"accessor\":\"$ACC\"}")"
@@ -80,6 +100,14 @@ for alias in 'k_*' 'k_a/../k_b' 'k_a/x'; do
   got=$(req "$TOK" GET kv/data/kh/k_b)
   [[ "$got" == 200 ]] && expect "alias $alias cannot read k_b" "not 200" "$got" || echo "ok   alias $alias cannot read k_b ($got)"
 done
+
+echo "== A policy attached to a key's entity widens every loan of that key (the drift check must catch it)"
+mint "$KH" auth/token/create/kh-loan '{"entity_alias":"k_a","num_uses":3,"ttl":"5m"}'
+req "$ROOT" POST auth/token/lookup-accessor "{\"accessor\":\"$ACC\"}" >/dev/null; EID=$(json 'd["data"]["entity_id"]')
+req "$ROOT" POST "identity/entity/id/$EID" '{"policies":["keyholder"]}' >/dev/null
+mint "$KH" auth/token/create/kh-loan '{"entity_alias":"k_a","num_uses":3,"ttl":"5m"}'
+expect "loan token now writes k_b" 200 "$(req "$TOK" POST kv/data/kh/k_b '{"data":{"value":"X"}}')"
+req "$ROOT" POST "identity/entity/id/$EID" '{"policies":[]}' >/dev/null
 
 echo "== Name-scoped policy delegation is root (why Keyholder never writes policies)"
 req "$ROOT" PUT sys/policies/acl/kh-delegator "$(policy <<'P'
