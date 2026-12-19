@@ -240,7 +240,8 @@ async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
         anyhow::bail!("Nothing was changed.");
     }
     let lending = kh_server::lending::build(cfg, &store)?;
-    let s = kh_server::reset::reset_owner(&store, lending.as_deref()).await?;
+    let s =
+        kh_server::reset::reset_owner(&store, lending.as_ref().map(|b| b.lending.as_ref())).await?;
     alert(
         &store,
         "Keyholder: owner reset",

@@ -17,10 +17,10 @@ Font License, in `web/fonts/`) are compiled into the binary. Nothing is loaded f
 
 Each request goes through these checks, in order:
 
-1. **Host.** The `Host` header must equal the host of `KH_ORIGIN`. Anything else gets 421, which stops DNS
+1. **Host.** The `Host` header must equal the host of `KEYHOLDER_ORIGIN`. Anything else gets 421, which stops DNS
    rebinding.
 2. **Origin.** A request that changes something (anything but GET, HEAD and OPTIONS) must carry
-   `Origin: <KH_ORIGIN>`, and `Sec-Fetch-Site: same-origin` when the browser sends that header.
+   `Origin: <KEYHOLDER_ORIGIN>`, and `Sec-Fetch-Site: same-origin` when the browser sends that header.
 3. **Credentials apart.** `/api/` requests lose their `Cookie` header; every other request loses
    `Authorization`. The API ignores cookies and the UI ignores bearer tokens.
 4. **Body size.** At most 16 KiB.
@@ -30,7 +30,7 @@ Each request goes through these checks, in order:
 6. **CSRF.** Every session has a token. A changing request must send it as `X-CSRF-Token` (from scripts) or as
    the `_csrf` form field, and it is compared in constant time.
 
-`KH_ORIGIN` must be `https://…`. Plain `http://` is accepted only for `localhost`, because browsers allow
+`KEYHOLDER_ORIGIN` must be `https://…`. Plain `http://` is accepted only for `localhost`, because browsers allow
 passkeys nowhere else without TLS.
 
 ## Passkeys

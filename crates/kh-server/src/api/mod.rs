@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequestParts, Path, Query};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -578,12 +578,51 @@ async fn return_loan(a: Agent, Path(id): Path<String>) -> ApiResult {
     }
 }
 
-async fn client(_a: Agent) -> ApiResult {
-    // Publishing client builds comes with the packaging work; until then nothing is enforced.
+/// One `kh` build of this release.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientBuild {
+    pub version: String,
+    pub target: String,
+    pub sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientsFile {
+    clients: Vec<ClientBuild>,
+}
+
+/// Reads the release's `clients.json` (`{"clients":[{version,target,sha256}]}`).
+///
+/// # Errors
+///
+/// The file is missing, not that shape, or holds a hash that is not 64 lower-case hex digits.
+pub fn read_clients(path: &std::path::Path) -> anyhow::Result<Vec<ClientBuild>> {
+    use anyhow::Context as _;
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read KEYHOLDER_CLIENTS_FILE {}", path.display()))?;
+    let f: ClientsFile =
+        serde_json::from_str(&text).context("KEYHOLDER_CLIENTS_FILE is not a clients.json")?;
+    for c in &f.clients {
+        if c.sha256.len() != 64
+            || !c
+                .sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            anyhow::bail!("KEYHOLDER_CLIENTS_FILE has a hash that is not 64 lower-case hex digits");
+        }
+    }
+    Ok(f.clients)
+}
+
+async fn client(State(app): State<AppState>, _a: Agent) -> ApiResult {
+    // Enforcement is the owner's setting, which arrives with the settings screens; off until then.
     Ok(ok(json!({
         "server_version": env!("CARGO_PKG_VERSION"),
         "enforce": false,
-        "clients": [],
+        "clients": app.clients,
     })))
 }
 
@@ -594,4 +633,30 @@ async fn openapi() -> Response {
         OPENAPI_JSON,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clients_json() {
+        let dir = std::env::temp_dir().join(format!("kh-clients-{}", ulid::Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("clients.json");
+        let h = "ab".repeat(32);
+        std::fs::write(
+            &p,
+            format!(r#"{{"clients":[{{"version":"0.1.0","target":"x86_64-unknown-linux-musl","sha256":"{h}"}}]}}"#),
+        )
+        .unwrap();
+        assert_eq!(read_clients(&p).unwrap()[0].sha256, h);
+        std::fs::write(
+            &p,
+            r#"{"clients":[{"version":"0.1.0","target":"t","sha256":"AB"}]}"#,
+        )
+        .unwrap();
+        assert!(read_clients(&p).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

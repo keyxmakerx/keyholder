@@ -4,7 +4,7 @@
 
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, createWriteStream } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import http from "node:http";
@@ -14,7 +14,19 @@ const ORIGIN = `http://localhost:${PORT}`;
 const BIN = resolve(process.env.KH_BIN || "../../target/debug/keyholder");
 const DATA = mkdtempSync(join(tmpdir(), "kh-e2e-"));
 const LOG = join(DATA, "server.log");
-const ENV = { ...process.env, KH_ORIGIN: ORIGIN, KH_BIND: `127.0.0.1:${PORT}`, KH_DATA_DIR: DATA };
+// The server needs a vault to start. Nothing here lends, so an address nothing answers on is enough: lending
+// stays halted as vault_unreachable. The token file lives outside the data directory, as it must.
+const VAULT_DIR = mkdtempSync(join(tmpdir(), "kh-e2e-vault-"));
+const VAULT_TOKEN = join(VAULT_DIR, "token");
+writeFileSync(VAULT_TOKEN, "e2e-unused-vault-token\n", { mode: 0o600 });
+const ENV = {
+  ...process.env,
+  KEYHOLDER_ORIGIN: ORIGIN,
+  KEYHOLDER_BIND: `127.0.0.1:${PORT}`,
+  KEYHOLDER_DATA_DIR: DATA,
+  KEYHOLDER_VAULT_ADDR: "http://127.0.0.1:9",
+  KEYHOLDER_VAULT_TOKEN_FILE: VAULT_TOKEN,
+};
 
 const secrets = [];
 let server;

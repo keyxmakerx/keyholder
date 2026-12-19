@@ -37,6 +37,10 @@ pub struct App {
     pub host_header: String,
     /// The lending core. `None` when no vault is configured: every lending call is halted.
     pub lending: Option<Arc<dyn crate::lending::Lending>>,
+    /// The vault's seal state as the watcher last saw it. `None` when no vault is configured.
+    pub seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
+    /// The `kh` builds of this release, from `clients.json`.
+    pub clients: Vec<crate::api::ClientBuild>,
 }
 
 pub type AppState = Arc<App>;
@@ -52,6 +56,10 @@ impl App {
         lending: Option<Arc<dyn crate::lending::Lending>>,
     ) -> anyhow::Result<AppState> {
         let http = crate::alerts::http_client()?;
+        let clients = match &cfg.clients_file {
+            Some(p) => crate::api::read_clients(p)?,
+            None => Vec::new(),
+        };
         Ok(Arc::new(App {
             passkeys: Passkeys::new(&cfg),
             origin: cfg.origin_str(),
@@ -61,6 +69,8 @@ impl App {
             cfg,
             store,
             lending,
+            seal: None,
+            clients,
         }))
     }
 }

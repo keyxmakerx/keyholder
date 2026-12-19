@@ -161,28 +161,31 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(5);
 pub const SEAL_EVERY: Duration = Duration::from_secs(5);
 
 /// Builds the lending core over the real vault, recovers loans left issuing, and starts the
-/// sweep. Returns `None` (and logs why) when no vault is configured: the server still serves the
-/// UI, and every lending call answers `503 lending_halted`.
-pub async fn connect(
-    cfg: &crate::config::Config,
-    store: &Store,
-) -> anyhow::Result<Option<Arc<dyn Lending>>> {
+/// sweep. Returns `None` when no vault is configured; `serve()` then refuses to start. (Tests
+/// build an `App` without one, and every lending call then answers `503 lending_halted`.)
+pub async fn connect(cfg: &crate::config::Config, store: &Store) -> anyhow::Result<Option<Built>> {
     match build(cfg, store)? {
-        Some(l) => start(l).await.map(Some),
+        Some(b) => Ok(Some(Built {
+            lending: start(b.lending).await?,
+            seal: b.seal,
+        })),
         None => Ok(None),
     }
 }
 
+/// The lending core and the vault's seal state as the watcher last saw it.
+#[derive(Debug)]
+pub struct Built {
+    /// The lending core.
+    pub lending: Arc<dyn Lending>,
+    /// The seal watcher's latest state, for the UI.
+    pub seal: tokio::sync::watch::Receiver<kh_vault::health::SealState>,
+}
+
 /// Builds the lending core over the real vault without starting anything, for the host
 /// commands. `None` when no vault is configured.
-pub fn build(
-    cfg: &crate::config::Config,
-    store: &Store,
-) -> anyhow::Result<Option<Arc<dyn Lending>>> {
+pub fn build(cfg: &crate::config::Config, store: &Store) -> anyhow::Result<Option<Built>> {
     let Some(vc) = cfg.vault.as_ref() else {
-        tracing::warn!(
-            "No vault is configured (KH_VAULT_ADDR and KH_VAULT_TOKEN_FILE), so nothing can be lent."
-        );
         return Ok(None);
     };
     let client = Arc::new(kh_vault::VaultClient::new(vc)?);
@@ -191,7 +194,7 @@ pub fn build(
         client.token_file_key(),
     )?;
     let seal = kh_vault::health::watch_seal(client.clone(), SEAL_EVERY);
-    let backend = kh_lend::VaultBackend::new(client, files, seal);
+    let backend = kh_lend::VaultBackend::new(client, files, seal.clone());
     let lender = Lender::new(
         store.clone(),
         backend,
@@ -200,7 +203,10 @@ pub fn build(
         },
         kh_lend::Config::default(),
     );
-    Ok(Some(Arc::new(lender)))
+    Ok(Some(Built {
+        lending: Arc::new(lender),
+        seal,
+    }))
 }
 
 /// Recovers loans left issuing and starts the sweep.

@@ -7,13 +7,16 @@ How `kh-server` runs the lending core (`kh-lend`) and serves the agent API. The 
 
 | Variable | Meaning |
 | --- | --- |
-| `KH_VAULT_ADDR` | The vault, `https://…`, or `http://` to a loopback address only. |
-| `KH_VAULT_TOKEN_FILE` | Keyholder's own vault token. Must not be inside `KH_DATA_DIR`: the token is also the key for the loan token files there. |
-| `KH_VAULT_CA_FILE` | The CA that signed the vault's certificate. Required for `https`; the system roots are not trusted. |
-| `KH_UTC_OFFSET_MINUTES` | The owner's time zone, as minutes east of UTC, for a ceiling's hours. Default 0. |
+| `KEYHOLDER_VAULT_ADDR` | The vault, `https://…`, or `http://` to a loopback address only. |
+| `KEYHOLDER_VAULT_TOKEN_FILE` | Keyholder's own vault token. Must not be inside `KEYHOLDER_DATA_DIR`: the token is also the key for the loan token files there. |
+| `KEYHOLDER_VAULT_CA_FILE` | The CA that signed the vault's certificate. Required for `https`; the system roots are not trusted. |
+| `KEYHOLDER_CLIENTS_FILE` | The release's `clients.json`, served by `GET /api/v1/client`. The image sets it. |
+| `KEYHOLDER_UTC_OFFSET_MINUTES` | The owner's time zone, as minutes east of UTC, for a ceiling's hours. Default 0. |
 
-Set both of the first two, or neither. With neither, the web UI works and every lending call answers
-`503 lending_halted` (`vault_unreachable`). Loan token files live in `KH_DATA_DIR/loan-tokens`.
+The server refuses to start without the first two. The host commands (`setup-code`, `recover`, `verify`, …)
+work without them; `reset-owner` then ends loans in the database only. An unreachable or sealed vault doesn't
+stop the server: every lending call answers `503 lending_halted` until it is back. Loan token files live in
+`KEYHOLDER_DATA_DIR/loan-tokens`.
 
 At start the server ends every loan left `issuing` by a stop (as `lost`, revoking any token it had), then runs
 the sweep every 5 seconds: expiry of loans and requests, and the revocation queue.
