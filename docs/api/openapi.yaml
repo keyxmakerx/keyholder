@@ -291,8 +291,8 @@ paths:
 
         The use itself (loan, number, reason, time) is recorded before the vault is asked. The redacted
         command line can only be formed once the value is known, so it is stored beside the use after the
-        read has answered. If that write fails, the use still stands and its command line is stored as
-        `[unavailable]`; the value is still returned.
+        read has answered. If that write fails, the use still stands without a command line, an event says so,
+        and the value is still returned.
       requestBody:
         required: true
         content:
