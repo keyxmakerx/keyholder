@@ -108,3 +108,28 @@ jobs:
           for t in $(cargo +nightly fuzz list); do
             cargo +nightly fuzz run "$t" -- -max_total_time=30
           done
+
+  real-vault:
+    # Decision 0001 rests on observed vault behaviour. This job runs probe.sh and the kh-vault
+    # integration tests against every supported server, so a change in that behaviour fails CI.
+    name: real-vault (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [openbao, compose, vault-1.21, vault-2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p kh-vault --tests
+      - run: tests/vault-probe/run.sh ${{ matrix.target }}
+
+  web:
+    name: web (CSP and no-CDN)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: tests/web/check-static.sh
