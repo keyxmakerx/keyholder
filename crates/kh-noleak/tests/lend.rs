@@ -4,6 +4,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "../../kh-lend/tests/common/mod.rs"]
+mod proofs;
+
 use kh_core::ceiling::{Ceiling, Scope};
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, UseId};
 use kh_core::model::{ExposureTier, KeyKind, Terms};
@@ -158,18 +161,15 @@ async fn lending_and_reading_leave_no_marker_behind() {
         )
         .await
         .unwrap();
+    let input = ApprovalInput {
+        terms: Terms::new(600, 3).unwrap(),
+        new_key: None,
+    };
+    let person = PersonId::from_parts(1, [4; 10]).unwrap();
+    let p = proofs::proof(&lender, r.id, person, &input).await;
     let mut tx = store.begin_write().await.unwrap();
     let a = lender
-        .approve_in(
-            &mut tx,
-            r.id,
-            PersonId::from_parts(1, [4; 10]).unwrap(),
-            &ApprovalInput {
-                terms: Terms::new(600, 3).unwrap(),
-                new_key: None,
-            },
-            None,
-        )
+        .approve_in(&mut tx, r.id, person, &input, &p)
         .await
         .unwrap();
     tx.commit().await.unwrap();

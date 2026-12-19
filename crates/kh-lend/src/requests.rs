@@ -121,7 +121,7 @@ impl<B: Backend> Lender<B> {
                 reason: p.reason,
             });
         }
-        if let Some(h) = halted_in(tx.conn(), self.backend().state()).await? {
+        if let Some(h) = halted_in(tx.conn(), self.backend().state(), self.now()).await? {
             return Err(LendError::Halted(h));
         }
 
@@ -534,7 +534,7 @@ impl<B: Backend> Lender<B> {
                 });
             }
         }
-        let halted = halted_in(&mut conn, self.backend().state()).await?;
+        let halted = halted_in(&mut conn, self.backend().state(), self.now()).await?;
         Ok(WhoAmI {
             identity: Named {
                 id: identity,
@@ -595,7 +595,7 @@ impl<B: Backend> Lender<B> {
             .collect::<Result<_, _>>()?;
         Ok(Status {
             paused: who.paused,
-            halted: halted_in(&mut conn, self.backend().state()).await?,
+            halted: halted_in(&mut conn, self.backend().state(), self.now()).await?,
             requests,
             loans,
         })
