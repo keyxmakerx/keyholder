@@ -22,6 +22,7 @@ mod error;
 mod read;
 pub mod redact;
 mod requests;
+mod retry;
 mod takeback;
 mod vault;
 mod views;
@@ -33,11 +34,12 @@ pub use backend::{
 pub use error::{Halt, LendError};
 pub use read::ReadInput;
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
+pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};
 pub use takeback::{DrainReport, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
 pub use vault::VaultBackend;
 pub use views::{
-    CeilingView, LoanView, Named, NewKeyAsk, Paused, ReadOutput, RequestView, Revocation, Status,
-    WhoAmI, refusal_message,
+    CeilingView, LoanView, Named, NewKeyAsk, Paused, ReadOutput, RequestView, RetryView,
+    Revocation, Status, WhoAmI, refusal_message,
 };
 
 use kh_core::ceiling::{Ceiling, KeyFacts};

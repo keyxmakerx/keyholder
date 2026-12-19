@@ -212,6 +212,8 @@ impl<B: Backend> Lender<B> {
             out.push(("new_key_admin", nk.admin.to_string()));
             out.push(("value_source", nk.value_source.as_field()));
         }
+        // For an invited retry: the loan that did not work, and what changed since.
+        out.extend(crate::retry::retry_fields(conn, id, input.terms).await?);
         Ok(out)
     }
 

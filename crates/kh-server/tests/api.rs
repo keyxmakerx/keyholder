@@ -19,6 +19,7 @@ struct Server {
     vault: FakeVault,
     store: kh_store::Store,
     dir: std::path::PathBuf,
+    lending: Arc<dyn kh_server::lending::Lending>,
 }
 
 async fn server() -> Server {
@@ -37,7 +38,7 @@ async fn server() -> Server {
         kh_lend::Config::default(),
     );
     let lending = kh_server::lending::start(Arc::new(lender)).await.unwrap();
-    let app = App::with_lending(cfg, store.clone(), Some(lending), None).unwrap();
+    let app = App::with_lending(cfg, store.clone(), Some(lending.clone()), None).unwrap();
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -51,6 +52,7 @@ async fn server() -> Server {
         vault,
         store,
         dir,
+        lending,
     }
 }
 
@@ -405,6 +407,128 @@ async fn shut_it_all_down_halts_and_reset_owner_uses_it() {
     assert_eq!(who["lending"]["open"], false);
     assert_eq!(who["lending"]["halted"]["reason"], "shut_down");
     assert!(who["paused"]["reason"].is_string());
+    s.store.verify(&[]).await.unwrap();
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+#[tokio::test]
+async fn didnt_work_report_and_one_invited_retry() {
+    let s = server().await;
+    let (mut owner, agent, id) = owner_and_agent(&s).await;
+    owner
+        .set_ceiling(&id, open_ceiling(&[], &["api_key"]))
+        .await
+        .unwrap();
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body())
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let rid = r["id"].as_str().unwrap().to_owned();
+    let approved = owner
+        .approve_new_key(&rid, 600, 2, "grafana-reader", "exposed", VALUE)
+        .await
+        .unwrap();
+    let loan = approved["loan"].as_str().unwrap().to_owned();
+    let key_id = approved["key"].as_str().unwrap().to_owned();
+    owner
+        .set_ceiling(&id, open_ceiling(&[&key_id], &["api_key"]))
+        .await
+        .unwrap();
+    let report = |note: &str| json!({ "outcome": "failed", "note": note });
+
+    // The note follows the reason rules, and only "failed" is an outcome.
+    let r = agent
+        .post(&format!("/api/v1/loans/{loan}/report"), &report("401"))
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json().unwrap()["error"]["text"]["field"], "note");
+    let r = agent
+        .post(
+            &format!("/api/v1/loans/{loan}/report"),
+            &json!({ "outcome": "worked", "note": REASON }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    let note = "Grafana answered 401 to the export call";
+    let out = agent
+        .post(&format!("/api/v1/loans/{loan}/report"), &report(note))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(out["loan"]["end_reason"], "returned");
+    assert_eq!(out["revocation"], "revoked");
+    assert!(out["loan"]["reported_at"].is_string());
+    assert_eq!(out["loan"]["retry"], Value::Null);
+    assert_eq!(s.vault.revoked().len(), 1);
+    let again = agent
+        .post(&format!("/api/v1/loans/{loan}/report"), &report(note))
+        .await
+        .unwrap();
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(again.json().unwrap()["error"]["code"], "already_reported");
+
+    // No retry until a person invites one.
+    let retry = json!({
+        "key": "grafana-reader", "duration_secs": 600, "uses": 2, "reason": REASON, "retry_of": rid,
+    });
+    let r = agent.post("/api/v1/requests/key", &retry).await.unwrap();
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.json().unwrap()["error"]["code"], "retry_not_invited");
+
+    let person: String = sqlx::query_scalar("SELECT id FROM persons")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    let person = kh_core::PersonId::parse(&person).unwrap();
+    s.lending
+        .invite_retry(kh_core::id::LoanId::parse(&loan).unwrap(), person)
+        .await
+        .unwrap();
+    let status = agent
+        .get("/api/v1/status")
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let l = status["loans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == loan.as_str())
+        .unwrap();
+    assert!(l["retry"]["expires_at"].is_string());
+    assert_eq!(l["retry"]["request_id"], Value::Null);
+
+    let r = agent.post("/api/v1/requests/key", &retry).await.unwrap();
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let req = r.json().unwrap();
+    assert_eq!(req["retry_of"], rid.as_str());
+    let rid2 = req["id"].as_str().unwrap().to_owned();
+
+    // The passkey signs what failed and what changed since.
+    let (terms, fin) = owner
+        .step_up(
+            "request.approve",
+            Some(&rid2),
+            json!({ "duration_secs": 600, "uses": 1 }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let t: Vec<(String, String)> = serde_json::from_value(terms).unwrap();
+    let field = |k: &str| t.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(field("retry_of").as_deref(), Some(rid.as_str()));
+    assert_eq!(field("failed_note").as_deref(), Some(note));
+    assert_eq!(field("changed_since").as_deref(), Some("terms, ceiling"));
+    let r = agent.post("/api/v1/requests/key", &retry).await.unwrap();
+    assert_eq!(r.status, StatusCode::CONFLICT);
     s.store.verify(&[]).await.unwrap();
     let _ = std::fs::remove_dir_all(&s.dir);
 }

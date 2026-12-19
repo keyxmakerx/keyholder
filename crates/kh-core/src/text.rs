@@ -49,6 +49,8 @@ pub enum TextField {
     AccessWanted,
     /// A key as the agent names it in a request, before it is looked up.
     KeyRef,
+    /// What went wrong, in a "didn't work" report on a loan. The reason rules.
+    Note,
 }
 
 impl TextField {
@@ -56,7 +58,7 @@ impl TextField {
     #[must_use]
     pub const fn min_chars(self) -> usize {
         match self {
-            Self::Reason => 15,
+            Self::Reason | Self::Note => 15,
             Self::CommandLine | Self::ServiceName | Self::AccessWanted | Self::KeyRef => 1,
         }
     }
@@ -65,7 +67,7 @@ impl TextField {
     #[must_use]
     pub const fn max_chars(self) -> usize {
         match self {
-            Self::Reason => 500,
+            Self::Reason | Self::Note => 500,
             Self::CommandLine => 2000,
             Self::ServiceName | Self::KeyRef => 120,
             Self::AccessWanted => 300,
@@ -81,6 +83,7 @@ impl TextField {
             Self::ServiceName => "service name",
             Self::AccessWanted => "access wanted",
             Self::KeyRef => "key",
+            Self::Note => "note",
         }
     }
 }

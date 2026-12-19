@@ -320,6 +320,7 @@ fn ask(key: &str, secs: u32, uses: u32) -> KeyRequest {
         duration_secs: secs,
         uses,
         reason: "push the release tag to the forge".into(),
+        retry_of: None,
     }
 }
 
@@ -1420,4 +1421,401 @@ async fn a_revocation_past_any_ttl_is_marked_done() {
     assert_eq!((d.done, d.left), (1, 0));
     assert_eq!(events(&w.store, "revocation.expired_out").await.len(), 1);
     assert!(w.lender.halted().await.unwrap().is_none());
+}
+
+// ---- "didn't work" reports and invited retries (issue 17) ----
+
+const NOTE: &str = "the forge answered 401 unauthorized";
+
+fn retry(key: &str, of: kh_core::id::RequestId) -> KeyRequest {
+    KeyRequest {
+        retry_of: Some(of),
+        ..ask(key, 3600, 3)
+    }
+}
+
+async fn request_of(w: &World, loan: LoanId) -> kh_core::id::RequestId {
+    let id: String = sqlx::query_scalar("SELECT request_id FROM loans WHERE id = ?")
+        .bind(loan.to_string())
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    kh_core::id::RequestId::parse(&id).unwrap()
+}
+
+/// A loan that was read once, reported as not working, and invited to retry.
+async fn failed_and_invited(w: &World) -> (LoanId, kh_core::id::RequestId) {
+    let loan = lend(w, "forge-token", 3).await;
+    w.lender
+        .read(w.bot, read_input("forge-token"))
+        .await
+        .unwrap();
+    w.lender.report_failure(w.bot, loan, NOTE).await.unwrap();
+    w.lender.invite_retry(loan, w.person).await.unwrap();
+    (loan, request_of(w, loan).await)
+}
+
+#[tokio::test]
+async fn a_report_takes_the_loan_back_and_keeps_the_key_marked_used() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    w.lender
+        .read(w.bot, read_input("forge-token"))
+        .await
+        .unwrap();
+    // Only the loan's own identity may report it, with a note that follows the reason rules.
+    assert!(matches!(
+        w.lender.report_failure(w.other, loan, NOTE).await,
+        Err(LendError::NotFound)
+    ));
+    assert!(matches!(
+        w.lender.report_failure(w.bot, loan, "401").await,
+        Err(LendError::InvalidText { .. })
+    ));
+    assert!(matches!(
+        w.lender
+            .report_failure(w.bot, loan, "the forge said\n401 unauthorized")
+            .await,
+        Err(LendError::InvalidText { .. })
+    ));
+    let (l, rev) = w.lender.report_failure(w.bot, loan, NOTE).await.unwrap();
+    assert_eq!(l.state, LoanState::Ended);
+    assert_eq!(l.end_reason, Some(LoanEnd::Returned));
+    assert_eq!(l.reported_ms, Some(T0));
+    assert!(l.retry.is_none());
+    assert_eq!(rev, Revocation::Revoked);
+    assert_eq!(w.fake.s.lock().unwrap().revoked.len(), 1);
+    assert!(
+        !w.fake
+            .s
+            .lock()
+            .unwrap()
+            .files
+            .contains_key(&loan.to_string())
+    );
+    // One report per loan.
+    assert!(matches!(
+        w.lender.report_failure(w.bot, loan, NOTE).await,
+        Err(LendError::AlreadyReported)
+    ));
+    // The note is in the report row and nowhere in the event chain.
+    let note: String = sqlx::query_scalar("SELECT note FROM loan_reports WHERE loan_id = ?")
+        .bind(loan.to_string())
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(note, NOTE);
+    let ev = events(&w.store, "loan.reported").await;
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0]["outcome"], "failed");
+    assert_eq!(ev[0]["ended_loan"], true);
+    assert!(!all_text(&w.store).await.contains("401"));
+    // A failed use may still have shown the value.
+    let used: i64 = sqlx::query_scalar("SELECT used_since_rotation FROM keys WHERE id = ?")
+        .bind(w.key.to_string())
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(used, 1);
+    w.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_spent_loan_can_be_reported_for_an_hour() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 1).await;
+    w.lender
+        .read(w.bot, read_input("forge-token"))
+        .await
+        .unwrap();
+    let late = lend(&w, "db-login", 1).await;
+    w.lender.return_loan(w.bot, late).await.unwrap();
+    w.advance(1800);
+    let (l, rev) = w.lender.report_failure(w.bot, loan, NOTE).await.unwrap();
+    assert_eq!(l.end_reason, Some(LoanEnd::Spent));
+    assert_eq!(rev, Revocation::Revoked);
+    assert_eq!(
+        events(&w.store, "loan.reported").await[0]["ended_loan"],
+        false
+    );
+    w.advance(1801);
+    assert!(matches!(
+        w.lender.report_failure(w.bot, late, NOTE).await,
+        Err(LendError::LoanEnded)
+    ));
+}
+
+#[tokio::test]
+async fn a_report_works_while_paused_and_halted() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    w.lender
+        .pause_identity(w.bot, Actor::Person(w.person), "looking into it")
+        .await
+        .unwrap();
+    w.fake.fail_revoke.store(true, Ordering::SeqCst);
+    w.fake.state.store(1, Ordering::SeqCst);
+    let (l, rev) = w.lender.report_failure(w.bot, loan, NOTE).await.unwrap();
+    assert_eq!(l.state, LoanState::Ended);
+    assert_eq!(rev, Revocation::Queued);
+}
+
+#[tokio::test]
+async fn one_retry_is_invited_for_an_hour() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    let req = request_of(&w, loan).await;
+    // Only a reported loan can be invited, and a retry needs the invitation.
+    assert!(matches!(
+        w.lender.invite_retry(loan, w.person).await,
+        Err(LendError::BadInput(_))
+    ));
+    w.lender.report_failure(w.bot, loan, NOTE).await.unwrap();
+    assert!(matches!(
+        w.lender.request_key(w.bot, retry("forge-token", req)).await,
+        Err(LendError::RetryNotInvited)
+    ));
+    let inv = w.lender.invite_retry(loan, w.person).await.unwrap();
+    assert_eq!(inv.retry_of, req);
+    assert_eq!(inv.expires_ms, T0 + 3_600_000);
+    assert!(matches!(
+        w.lender.invite_retry(loan, w.person).await,
+        Err(LendError::BadInput(_))
+    ));
+    // Another identity cannot use it, and the retry is for the same key.
+    assert!(matches!(
+        w.lender
+            .request_key(w.other, retry("forge-token", req))
+            .await,
+        Err(LendError::RetryNotInvited)
+    ));
+    assert!(matches!(
+        w.lender.request_key(w.bot, retry("db-login", req)).await,
+        Err(LendError::BadInput(_))
+    ));
+    // Nothing was used by those, so the hour still counts from the tap.
+    w.advance(3601);
+    assert!(matches!(
+        w.lender.request_key(w.bot, retry("forge-token", req)).await,
+        Err(LendError::RetryNotInvited)
+    ));
+    assert_eq!(events(&w.store, "loan.retry_invited").await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_invited_retry_skips_the_flood_brake_once() {
+    let w = world().await;
+    let (loan, req) = failed_and_invited(&w).await;
+    // One request so far; nine more reach the flood limit.
+    for _ in 0..9 {
+        w.lender
+            .request_key(w.bot, ask("db-login", 600, 1))
+            .await
+            .unwrap();
+    }
+    let r = w
+        .lender
+        .request_key(w.bot, retry("forge-token", req))
+        .await
+        .unwrap();
+    assert_eq!(r.state, RequestState::Pending);
+    assert_eq!(r.retry_of, Some(req));
+    assert!(w.lender.whoami(w.bot).await.unwrap().paused.is_none());
+    let inv = w.lender.retry_invitation(loan).await.unwrap().unwrap();
+    assert_eq!(inv.used_by, Some(r.id));
+    let ev = events(&w.store, "request.created").await;
+    assert_eq!(ev.last().unwrap()["retry_of"], req.to_string());
+    // It is used up.
+    assert!(matches!(
+        w.lender.request_key(w.bot, retry("forge-token", req)).await,
+        Err(LendError::RetryNotInvited)
+    ));
+    // Anything else still trips the brake.
+    assert!(matches!(
+        w.lender.request_key(w.bot, ask("db-login", 600, 1)).await,
+        Err(LendError::IdentityPaused { .. })
+    ));
+}
+
+#[tokio::test]
+async fn an_invited_retry_is_left_out_of_the_decline_streak() {
+    let w = world().await;
+    let (_, req) = failed_and_invited(&w).await;
+    w.advance(1);
+    let a = w
+        .lender
+        .request_key(w.bot, ask("db-login", 600, 1))
+        .await
+        .unwrap();
+    let b = w
+        .lender
+        .request_key(w.bot, ask("db-login", 600, 1))
+        .await
+        .unwrap();
+    let r = w
+        .lender
+        .request_key(w.bot, retry("forge-token", req))
+        .await
+        .unwrap();
+    let c = w
+        .lender
+        .request_key(w.bot, ask("db-login", 600, 1))
+        .await
+        .unwrap();
+    // The first loan's approval came before these, so the streak starts here.
+    for id in [a.id, b.id, r.id] {
+        w.advance(1);
+        w.lender.decline(id, w.person, None).await.unwrap();
+    }
+    assert!(w.lender.whoami(w.bot).await.unwrap().paused.is_none());
+    // The retry neither counted nor broke the streak.
+    w.advance(1);
+    w.lender.decline(c.id, w.person, None).await.unwrap();
+    assert_eq!(
+        w.lender.whoami(w.bot).await.unwrap().paused.unwrap().reason,
+        kh_lend::DECLINE_PAUSE
+    );
+}
+
+#[tokio::test]
+async fn a_retry_still_needs_a_passkey_and_shows_what_changed() {
+    let w = world().await;
+    let (loan, req) = failed_and_invited(&w).await;
+    let r = w
+        .lender
+        .request_key(w.bot, retry("forge-token", req))
+        .await
+        .unwrap();
+    // The person sees the loan that failed, and what differs now.
+    let input = ApprovalInput {
+        terms: Terms::new(3600, 3).unwrap(),
+        new_key: None,
+    };
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    let fields: BTreeMap<_, _> = w
+        .lender
+        .approval_fields(&mut conn, r.id, &input)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(fields["retry_of"], req.to_string());
+    assert_eq!(fields["failed_loan"], loan.to_string());
+    assert_eq!(fields["failed_uses_made"], "1");
+    assert_eq!(fields["failed_note"], NOTE);
+    assert_eq!(fields["changed_since"], "nothing");
+    let lower = ApprovalInput {
+        terms: Terms::new(600, 1).unwrap(),
+        new_key: None,
+    };
+    sqlx::query("UPDATE keys SET rotated_at = ? WHERE id = ?")
+        .bind(T0 + 1)
+        .bind(w.key.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let fields: BTreeMap<_, _> = w
+        .lender
+        .approval_fields(&mut conn, r.id, &lower)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(fields["changed_since"], "terms, key rotated");
+    assert_eq!(fields["key_rotated_since"], "yes");
+    assert_eq!(fields["ceiling_changed_since"], "no");
+    drop(conn);
+    // Without a proof of those terms there is no approval.
+    let p = common::proof(&w.lender, r.id, w.person, &input).await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    assert!(matches!(
+        w.lender
+            .approve_in(&mut tx, r.id, w.person, &lower, &p)
+            .await,
+        Err(LendError::TermsChanged)
+    ));
+    drop(tx);
+    let p = common::proof(&w.lender, r.id, w.person, &lower).await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    let a = w
+        .lender
+        .approve_in(&mut tx, r.id, w.person, &lower, &p)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let l = w.lender.issue(a.loan, None).await.unwrap();
+    assert_eq!(l.state, LoanState::Active);
+    w.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn invitations_are_used_once_and_never_change() {
+    let w = world().await;
+    let (loan, req) = failed_and_invited(&w).await;
+    let r = w
+        .lender
+        .request_key(w.bot, retry("forge-token", req))
+        .await
+        .unwrap();
+    for sql in [
+        "UPDATE retry_invitations SET retry_request = NULL, used_at = NULL",
+        "UPDATE retry_invitations SET expires_at = expires_at + 1",
+        "DELETE FROM retry_invitations",
+        "UPDATE loan_reports SET note = 'something else entirely'",
+        "DELETE FROM loan_reports",
+    ] {
+        assert!(
+            sqlx::query(sql).execute(w.store.pool()).await.is_err(),
+            "{sql}"
+        );
+    }
+    let inv = w.lender.retry_invitation(loan).await.unwrap().unwrap();
+    assert_eq!(inv.used_by, Some(r.id));
+}
+
+#[tokio::test]
+async fn a_report_note_loses_secret_shapes() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    let note = format!("the forge refused Authorization: Bearer {SECRET} with 401");
+    w.lender.report_failure(w.bot, loan, &note).await.unwrap();
+    let stored: String = sqlx::query_scalar("SELECT note FROM loan_reports")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert!(!stored.contains(SECRET), "{stored}");
+    assert!(stored.starts_with("the forge refused"), "{stored}");
+}
+
+#[test]
+fn note_redaction_shapes() {
+    use kh_lend::redact::redact_note;
+    for (note, kept) in [
+        (
+            format!("got 401 with Authorization: Bearer {SECRET} today"),
+            "got 401 with Authorization: Bearer [redacted] today",
+        ),
+        (
+            format!("X-Api-Key: {SECRET} was refused"),
+            "X-Api-Key: [redacted] was refused",
+        ),
+        (
+            format!("ran mysql -p {SECRET} and it failed"),
+            "ran mysql -p [redacted] and it failed",
+        ),
+        (
+            format!("the url https://svc:{SECRET}@db.example/x gave 403"),
+            "the url https://svc:[redacted]@db.example/x gave 403",
+        ),
+        (
+            format!("env API_TOKEN={SECRET} was rejected"),
+            "env API_TOKEN=[redacted] was rejected",
+        ),
+        (
+            "the forge answered 401 unauthorized".to_owned(),
+            "the forge answered 401 unauthorized",
+        ),
+    ] {
+        assert_eq!(redact_note(&note), kept);
+    }
 }

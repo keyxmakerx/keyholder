@@ -75,7 +75,7 @@ pub async fn queue_revocation(
 }
 
 /// Ends one open loan in `tx` and queues its revocation. Returns false if it had ended.
-async fn end_in(
+pub(crate) async fn end_in(
     tx: &mut WriteTx,
     loan: LoanId,
     reason: LoanEnd,
@@ -126,22 +126,35 @@ impl<B: Backend> Lender<B> {
             return Err(LendError::LoanEnded);
         }
         tx.commit().await?;
+        self.after_end(loan, had_token.is_some()).await
+    }
+
+    /// After the transaction that ended `loan`: deletes its token file and revokes it.
+    pub(crate) async fn after_end(
+        &self,
+        loan: LoanId,
+        had_token: bool,
+    ) -> Result<Revocation, LendError> {
         self.inner.decided.notify_waiters();
         let _ = self.backend().delete_token(loan);
-        if had_token.is_none() {
+        if !had_token {
             return Ok(Revocation::NoToken);
         }
         self.drain_revocations().await?;
-        let done: Option<i64> =
+        self.revocation_of(loan).await
+    }
+
+    /// Whether an ended loan's token was revoked, or is still queued.
+    pub(crate) async fn revocation_of(&self, loan: LoanId) -> Result<Revocation, LendError> {
+        let done: Option<Option<i64>> =
             sqlx::query_scalar("SELECT done_at FROM revocations WHERE loan_id = ?")
                 .bind(loan.to_string())
                 .fetch_optional(self.store().pool())
-                .await?
-                .flatten();
-        Ok(if done.is_some() {
-            Revocation::Revoked
-        } else {
-            Revocation::Queued
+                .await?;
+        Ok(match done {
+            None => Revocation::NoToken,
+            Some(Some(_)) => Revocation::Revoked,
+            Some(None) => Revocation::Queued,
         })
     }
 
