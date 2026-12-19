@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Now · Keyholder</title>
+<link rel="stylesheet" href="../static/css/keyholder.css">
+<script src="../static/js/theme.js" defer></script>
+</head>
+<body>
+<a class="kh-skip" href="#main">Skip to content</a>
+<header class="kh-bar">
+  <div class="kh-bar__in">
+    <a class="kh-brand" href="now.html" aria-label="Keyholder, Now">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" d="M6 9h14l7 7-7 7H6z"/><circle cx="11" cy="16" r="2.4" fill="currentColor"/></svg>
+      Keyholder
+    </a>
+    <nav class="kh-nav" aria-label="Main">
+      <a href="now.html" aria-current="page">Now</a>
+      <a href="request.html">Requests <span class="kh-count" aria-label="1 waiting">1</span></a>
+      <a href="keys.html">Keys</a>
+      <a href="identity.html">Identities</a>
+      <a href="#">Activity</a>
+      <a href="#">Integrations</a>
+      <a href="#">Settings</a>
+    </nav>
+    <button class="kh-halt" type="button" aria-describedby="halt-hint"><span>Shut it all down</span></button>
+    <p id="halt-hint" class="kh-visually-hidden">Hold for a second to seal the vault and take back every loan.</p>
+  </div>
+</header>
+<main id="main" class="kh-page">
+
+  <a class="kh-ask" href="request.html">
+    <span class="kh-ask__dot" aria-hidden="true"></span>
+    <span class="kh-ask__t">
+      <b>Claude (build box) asks for <code>forgejo/deploy-token</code></b>
+      <span>2 hours, 10 reads · Exposed · first time for this key · waiting 2 min</span>
+    </span>
+    <span class="kh-btn">Answer</span>
+  </a>
+
+  <div class="kh-split">
+    <div class="kh-stack-l">
+      <section class="kh-hero" aria-labelledby="hero-l">
+        <span class="kh-hero__n" aria-hidden="true">3</span>
+        <h1 id="hero-l" class="kh-hero__l"><span class="kh-visually-hidden">3 </span>keys out</h1>
+        <p class="kh-hero__s">Two AI identities hold them. The next one comes back in 14 minutes.</p>
+      </section>
+
+      <section class="kh-stack" aria-labelledby="out-h">
+        <h2 id="out-h" class="kh-eyebrow">Out now</h2>
+        <ul class="kh-tags">
+          <li class="kh-keytag">
+            <div class="kh-ring kh-ring--low">
+              <svg viewBox="0 0 64 64" aria-hidden="true"><circle class="kh-ring__track" cx="32" cy="32" r="28" fill="none" stroke-width="6"/><circle class="kh-ring__left" cx="32" cy="32" r="28" fill="none" stroke-width="6" pathLength="100" stroke-dasharray="12 100"/></svg>
+              <span class="kh-ring__t">14m</span>
+            </div>
+            <div class="kh-keytag__body">
+              <span class="kh-keytag__key">db/app-readonly</span>
+              <span class="kh-keytag__who">CI bot · <span class="kh-tier kh-tier--minted">Minted</span></span>
+              <span class="kh-keytag__why">“Nightly report query against the replica.”</span>
+            </div>
+            <div class="kh-keytag__foot">
+              <span class="kh-uses">1 of 3 reads left</span>
+              <button class="kh-btn kh-btn--small" type="button">Take back</button>
+            </div>
+          </li>
+          <li class="kh-keytag">
+            <div class="kh-ring">
+              <svg viewBox="0 0 64 64" aria-hidden="true"><circle class="kh-ring__track" cx="32" cy="32" r="28" fill="none" stroke-width="6"/><circle class="kh-ring__left" cx="32" cy="32" r="28" fill="none" stroke-width="6" pathLength="100" stroke-dasharray="58 100"/></svg>
+              <span class="kh-ring__t">1h 10</span>
+            </div>
+            <div class="kh-keytag__body">
+              <span class="kh-keytag__key">mail/smtp-relay</span>
+              <span class="kh-keytag__who">Claude (build box) · <span class="kh-tier kh-tier--exposed">Exposed</span></span>
+              <span class="kh-keytag__why">“Send the release notes to the list.”</span>
+            </div>
+            <div class="kh-keytag__foot">
+              <span class="kh-uses">2 of 2 reads left</span>
+              <button class="kh-btn kh-btn--small" type="button">Take back</button>
+            </div>
+          </li>
+          <li class="kh-keytag">
+            <div class="kh-ring">
+              <svg viewBox="0 0 64 64" aria-hidden="true"><circle class="kh-ring__track" cx="32" cy="32" r="28" fill="none" stroke-width="6"/><circle class="kh-ring__left" cx="32" cy="32" r="28" fill="none" stroke-width="6" pathLength="100" stroke-dasharray="85 100"/></svg>
+              <span class="kh-ring__t">3h 25</span>
+            </div>
+            <div class="kh-keytag__body">
+              <span class="kh-keytag__key">ssh/backup-host</span>
+              <span class="kh-keytag__who">Claude (build box) · <span class="kh-tier kh-tier--minted">Minted</span></span>
+              <span class="kh-keytag__why">“Check why last night’s snapshot was small.”</span>
+            </div>
+            <div class="kh-keytag__foot">
+              <span class="kh-uses">4 of 5 reads left</span>
+              <button class="kh-btn kh-btn--small" type="button">Take back</button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="kh-stack" aria-labelledby="back-h">
+        <h2 id="back-h" class="kh-eyebrow">Came back today</h2>
+        <div class="kh-table-wrap">
+          <table class="kh-table">
+            <thead><tr><th scope="col">Key</th><th scope="col">Who</th><th scope="col">Reads</th><th scope="col">Ended</th><th scope="col"><span class="kh-visually-hidden">Action</span></th></tr></thead>
+            <tbody>
+              <tr class="kh-needs">
+                <th scope="row"><span class="kh-keyname"><code>cloud/dns-api</code><span>Exposed · used, consider rotating</span></span></th>
+                <td>Claude (build box)</td>
+                <td class="kh-num">2 of 3</td>
+                <td class="kh-date">11:02 expired</td>
+                <td><button class="kh-btn kh-btn--small" type="button">Mark rotated</button></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="kh-keyname"><code>db/app-readonly</code><span>Minted · destroyed at the vault</span></span></th>
+                <td>CI bot</td>
+                <td class="kh-num">3 of 3</td>
+                <td class="kh-date">04:00 used up</td>
+                <td></td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="kh-keyname"><code>forgejo/read-token</code><span>Exposed · not read</span></span></th>
+                <td>Claude (build box)</td>
+                <td class="kh-num">0 of 2</td>
+                <td class="kh-date">09:40 given back</td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <aside class="kh-panel" aria-labelledby="feed-h">
+      <div class="kh-panel__head">
+        <h2 id="feed-h" class="kh-eyebrow">What the AIs touched</h2>
+        <a class="kh-small kh-muted" href="#">All activity</a>
+      </div>
+      <ol class="kh-feed">
+        <li class="kh-needs"><time datetime="02:14">02:14</time><p>Claude (build box) asked for forgejo/deploy-token</p><p>outside its usual hours</p></li>
+        <li><time datetime="01:51">01:51</time><p>CI bot read db/app-readonly</p><p>“run nightly_report.sql”</p></li>
+        <li><time datetime="01:50">01:50</time><p>CI bot read db/app-readonly</p><p>“connect check before the report”</p></li>
+        <li><time datetime="23:20">23:20</time><p>You lent ssh/backup-host to Claude (build box)</p><p>4 h · 5 reads, lowered from 8</p></li>
+        <li><time datetime="23:21">23:21</time><p>Claude (build box) read ssh/backup-host</p><p>“ssh backup ls -la /snapshots”</p></li>
+        <li><time datetime="21:05">21:05</time><p>Vault audit matched every read</p><p>chain head 7f3a…c91e sent to email</p></li>
+      </ol>
+    </aside>
+  </div>
+</main>
+</body>
+</html>
