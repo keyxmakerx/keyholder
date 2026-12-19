@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Claude (build box) · Keyholder</title>
+<link rel="stylesheet" href="../static/css/keyholder.css">
+<script src="../static/js/theme.js" defer></script>
+</head>
+<body>
+<a class="kh-skip" href="#main">Skip to content</a>
+<header class="kh-bar">
+  <div class="kh-bar__in">
+    <a class="kh-brand" href="now.html" aria-label="Keyholder, Now">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" d="M6 9h14l7 7-7 7H6z"/><circle cx="11" cy="16" r="2.4" fill="currentColor"/></svg>
+      Keyholder
+    </a>
+    <nav class="kh-nav" aria-label="Main">
+      <a href="now.html">Now</a>
+      <a href="request.html">Requests <span class="kh-count" aria-label="1 waiting">1</span></a>
+      <a href="keys.html">Keys</a>
+      <a href="identity.html" aria-current="page">Identities</a>
+      <a href="#">Activity</a>
+      <a href="#">Integrations</a>
+      <a href="#">Settings</a>
+    </nav>
+    <button class="kh-halt" type="button" aria-describedby="halt-hint"><span>Shut it all down</span></button>
+    <p id="halt-hint" class="kh-visually-hidden">Hold for a second to seal the vault and take back every loan.</p>
+  </div>
+</header>
+<main id="main" class="kh-page">
+  <div class="kh-ident-head">
+    <div class="kh-stack">
+      <p class="kh-eyebrow"><a href="#">AI identities</a> / one identity</p>
+      <h1>Claude (build box)</h1>
+      <p class="kh-row"><span class="kh-status">Active</span><span class="kh-muted kh-small">Last seen 2 min ago · token <code>kh_…3f2a</code>, rotated 6 days ago</span></p>
+    </div>
+    <div class="kh-row">
+      <button class="kh-btn" type="button">Rotate token</button>
+      <button class="kh-btn" type="button">Pause</button>
+    </div>
+  </div>
+
+  <dl class="kh-stats">
+    <div><dt>Open loans</dt><dd>2 <small>of 2 allowed</small></dd></div>
+    <div><dt>Waiting requests</dt><dd>1</dd></div>
+    <div><dt>Loans this month</dt><dd>23</dd></div>
+    <div><dt>Declined in a row</dt><dd>0 <small>pauses at 3</small></dd></div>
+  </dl>
+
+  <form class="kh-panel" action="#" method="post" aria-labelledby="ceil-h">
+    <div class="kh-stack">
+      <h2 id="ceil-h">Ceiling</h2>
+      <p class="kh-muted">The most this identity may ever get. A request above it is refused before it reaches you, and nobody can approve above it.</p>
+    </div>
+
+    <div class="kh-form-grid">
+      <div class="kh-field">
+        <label for="c-ttl">Longest loan</label>
+        <span class="kh-inline"><input id="c-ttl" type="number" min="1" max="24" value="4"> <span>hours</span></span>
+        <p class="kh-hint">The vault refuses anything over 24 hours.</p>
+      </div>
+      <div class="kh-field">
+        <label for="c-uses">Most reads per loan</label>
+        <span class="kh-inline"><input id="c-uses" type="number" min="1" max="100" value="10"> <span>reads</span></span>
+        <p class="kh-hint">And at most 30 reads an hour, for every identity.</p>
+      </div>
+      <div class="kh-field">
+        <label for="c-open">Most open loans</label>
+        <span class="kh-inline"><input id="c-open" type="number" min="1" max="20" value="2"> <span>at once</span></span>
+      </div>
+      <div class="kh-field kh-field--wide">
+        <label for="c-from">May ask between</label>
+        <span class="kh-inline"><input id="c-from" type="time" value="08:00"> <span>and</span> <input id="c-to" type="time" value="23:00" aria-label="Until"></span>
+        <p class="kh-hint">Requests outside these hours are refused, not queued.</p>
+      </div>
+    </div>
+
+    <fieldset>
+      <legend>Most exposed tier</legend>
+      <div class="kh-choices">
+        <label class="kh-choice">
+          <span class="kh-choice__top"><input type="radio" name="tier" value="brokered"> <span class="kh-tier kh-tier--brokered">Brokered</span></span>
+          <small>Keyholder adds the key to the request. The agent never sees it.</small>
+        </label>
+        <label class="kh-choice">
+          <span class="kh-choice__top"><input type="radio" name="tier" value="minted" checked> <span class="kh-tier kh-tier--minted">Minted</span></span>
+          <small>A short-lived key made for one loan and destroyed after.</small>
+        </label>
+        <label class="kh-choice">
+          <span class="kh-choice__top"><input type="radio" name="tier" value="exposed"> <span class="kh-tier kh-tier--exposed">Exposed</span></span>
+          <small>A static value the agent sees. Rotate it after every use.</small>
+        </label>
+      </div>
+    </fieldset>
+
+    <div class="kh-form-grid">
+      <fieldset>
+        <legend>Keys it may ask for</legend>
+        <ul class="kh-tree">
+          <li><label class="kh-check"><input type="checkbox" checked><span><code>forgejo/</code><small>whole folder, 3 keys</small></span></label></li>
+          <li><label class="kh-check"><input type="checkbox" checked><span><code>ssh/backup-host</code><small>one key</small></span></label></li>
+          <li><label class="kh-check"><input type="checkbox" checked><span><code>mail/smtp-relay</code><small>one key</small></span></label></li>
+          <li><label class="kh-check"><input type="checkbox"><span><code>db/</code><small>whole folder, 2 keys</small></span></label></li>
+          <li><label class="kh-check"><input type="checkbox"><span><code>cloud/</code><small>whole folder, 4 keys</small></span></label></li>
+        </ul>
+        <p class="kh-hint">A key it may not ask for is refused the same way whether it exists or not.</p>
+      </fieldset>
+      <fieldset>
+        <legend>It may also</legend>
+        <label class="kh-check"><input type="checkbox" checked><span>Ask for keys that don't exist yet<small>API tokens and passwords only</small></span></label>
+        <label class="kh-check"><input type="checkbox"><span>Borrow SSH keys<small>Prefer signed short-lived certificates</small></span></label>
+        <label class="kh-check"><input type="checkbox"><span>Borrow admin credentials<small>Keys you marked as admin</small></span></label>
+      </fieldset>
+    </div>
+
+    <div class="kh-form-foot">
+      <p class="kh-small kh-muted">Lowering any limit applies at once. Raising one needs your passkey.</p>
+      <span class="kh-row">
+        <button class="kh-btn" type="reset">Undo changes</button>
+        <button class="kh-btn kh-btn--solid" type="submit">Save with passkey</button>
+      </span>
+    </div>
+  </form>
+</main>
+</body>
+</html>
