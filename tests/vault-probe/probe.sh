@@ -131,4 +131,40 @@ req "$DEL" PUT sys/policies/acl/kh-loan-evil "$(echo 'path "*" { capabilities = 
 mint "$DEL" auth/token/create/kh-delegated '{"policies":["kh-loan-evil"],"ttl":"5m"}'
 expect "delegated token reads any key (root)" 200 "$(req "$TOK" GET kv/data/kh/k_b)"
 
+echo "== A read-only observer sees each key entity's alias name (the drift check relies on it)"
+# Keyholder's lending token cannot read the identity store, so nothing on the lending side can
+# confirm which alias a loan's entity carries. The observer token's drift check lists the entities
+# and refuses any key entity whose alias is not exactly one canonical key id.
+req "$ROOT" PUT sys/policies/acl/kh-probe-observe "$(policy <<'P2'
+path "identity/entity/id"   { capabilities = ["list"] }
+path "identity/entity/id/*" { capabilities = ["read"] }
+P2
+)" >/dev/null
+mint "$ROOT" auth/token/create '{"policies":["kh-probe-observe"],"no_default_policy":true,"ttl":"5m"}'; OBS=$TOK
+STATUS_FILE=$(mktemp)
+req "$OBS" LIST identity/entity/id >"$STATUS_FILE" # not in a subshell: names() reads $BODY_FILE
+expect "observer lists entities" 200 "$(cat "$STATUS_FILE")"
+names() { python3 -c '
+import json,sys
+d=json.load(open(sys.argv[1]))["data"]["key_info"]
+for eid,info in d.items():
+    for a in info.get("aliases") or []:
+        if a["mount_accessor"]==sys.argv[2]: print(eid, a["name"])
+' "$BODY_FILE" "$TOKEN_AUTH"; }
+NAMES=$(names)
+
+for want in 'k_a' 'k_*' 'k_a/x'; do
+  if grep -qxF -- "$want" <(cut -d' ' -f2- <<<"$NAMES"); then echo "ok   observer sees alias $want"; else expect "observer sees alias $want" present missing; fi
+done
+expect "observer cannot read a key" 403 "$(req "$OBS" GET kv/data/kh/k_a)"
+
+# Leave no probe entities behind: their names are not canonical key ids, so the drift check would
+# (rightly) report every one of them.
+while read -r eid _; do
+  [[ -n "$eid" ]] && req "$ROOT" DELETE "identity/entity/id/$eid" >/dev/null
+done <<<"$NAMES"
+req "$ROOT" LIST identity/entity/id >"$STATUS_FILE"
+left=$( [[ "$(python3 -c 'import json,sys; print("data" in json.load(open(sys.argv[1])))' "$BODY_FILE")" == True ]] && names | wc -l || echo 0)
+expect "probe entities removed" 0 "$left"
+
 exit $FAIL
