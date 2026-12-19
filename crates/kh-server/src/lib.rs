@@ -12,6 +12,7 @@ pub mod home;
 pub mod lending;
 pub mod recovery;
 pub mod reset;
+pub mod screens;
 pub mod sealed;
 pub mod setup;
 pub mod util;

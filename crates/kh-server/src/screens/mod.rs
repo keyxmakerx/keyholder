@@ -1,0 +1,122 @@
+//! The person's screens: Now, the request card, Keys and Identities.
+//!
+//! Reads are plain SQL in [`query`]. Every change goes through the lending core
+//! ([`crate::lending::Lending`]) or a passkey step-up; the one exception is lowering a ceiling,
+//! which only ever takes access away and so needs no passkey ([`identities`]).
+
+pub mod ceiling;
+pub mod fmt;
+pub mod identities;
+pub mod keys;
+pub mod now;
+pub mod query;
+pub mod requests;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::response::Response;
+use axum::routing::{get, post};
+use kh_core::model::ExposureTier;
+use kh_lend::Halt;
+
+use crate::events::PersonId;
+use crate::lending::Lending;
+use crate::setup::Progress;
+use crate::web::error::{AppError, AppResult};
+use crate::web::session::Session;
+use crate::web::{AppState, Chrome, see_other};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/requests", get(requests::list))
+        .route("/requests/{id}", get(requests::card))
+        .route("/requests/{id}/decline", post(requests::decline))
+        .route("/loans/{id}/take-back", post(now::take_back))
+        .route("/shutdown", post(now::shut_down))
+        .route("/keys", get(keys::list))
+        .route("/identities", get(identities::list))
+        .route("/identities/{id}", get(identities::show))
+        .route("/identities/{id}/ceiling", post(identities::lower))
+}
+
+/// The signed-in person for a page, or where to send the browser instead: setup, login, or the
+/// next setup step.
+pub async fn person_or_redirect(
+    app: &AppState,
+    s: &Session,
+) -> AppResult<Result<PersonId, Response>> {
+    let p = Progress::load(app.store.pool()).await?;
+    if !p.owner {
+        return Ok(Err(see_other("/setup")));
+    }
+    let Some(person) = s.person() else {
+        return Ok(Err(see_other("/login")));
+    };
+    if !p.complete {
+        return Ok(Err(see_other(p.next_path())));
+    }
+    Ok(Ok(*person))
+}
+
+/// The page frame, with the count of requests waiting for the nav badge.
+pub async fn chrome(
+    app: &AppState,
+    title: impl Into<String>,
+    page: &'static str,
+    s: &Session,
+) -> AppResult<Chrome> {
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM requests WHERE state = 'pending'")
+        .fetch_one(app.store.pool())
+        .await?;
+    let mut c = Chrome::new(title, page, s);
+    c.waiting = waiting;
+    Ok(c)
+}
+
+/// The lending core, or a refusal when no vault is configured.
+pub fn lending(app: &AppState) -> AppResult<&Arc<dyn Lending>> {
+    app.lending
+        .as_ref()
+        .ok_or_else(|| AppError::Conflict("No vault is configured, so nothing can be lent.".into()))
+}
+
+/// Why lending is stopped, in words, for the halts this screen owns. A sealed or unreachable
+/// vault has its own banner (the vault's), so those give `None` here.
+pub async fn halt_note(app: &AppState) -> Option<&'static str> {
+    let l = app.lending.as_ref()?;
+    match l.halted().await {
+        Ok(Some(Halt::ShutDown)) => Some(
+            "Lending is shut down. Every loan was taken back and every identity paused. Nothing is lent until you reopen lending.",
+        ),
+        Ok(Some(Halt::RevocationsPending)) => Some(
+            "Take-backs are still waiting for the vault. Nothing new is lent until they finish.",
+        ),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read whether lending is halted");
+            None
+        }
+    }
+}
+
+/// A tier badge: its class modifier and its word.
+#[derive(Debug, Clone, Copy)]
+pub struct Tier {
+    pub class: &'static str,
+    pub word: &'static str,
+}
+
+impl From<ExposureTier> for Tier {
+    fn from(t: ExposureTier) -> Self {
+        let word = match t {
+            ExposureTier::Brokered => "Brokered",
+            ExposureTier::Minted => "Minted",
+            ExposureTier::Exposed => "Exposed",
+        };
+        Self {
+            class: t.as_str(),
+            word,
+        }
+    }
+}

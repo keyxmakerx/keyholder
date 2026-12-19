@@ -13,10 +13,13 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // A step-up: show the exact terms, then ask for a fresh passkey tap whose signature covers them.
-  async function stepUp(action, subject, input) {
+  // `opts.box` and `opts.list` name where the terms go (default "terms" and "terms-list");
+  // `opts.value` is a new key's value, sent only with the finish.
+  async function stepUp(action, subject, input, opts) {
+    const o = opts || {};
     const start = await KH.post("/auth/step-up/start", { action, subject, input: input || {} });
-    const box = $("terms");
-    const list = $("terms-list");
+    const box = $(o.box || "terms");
+    const list = $(o.list || "terms-list");
     if (box && list) {
       list.replaceChildren();
       for (const [k, v] of start.terms) {
@@ -31,7 +34,44 @@ document.addEventListener("DOMContentLoaded", () => {
       box.hidden = false;
     }
     const credential = await KH.get(start.options);
-    return KH.post("/auth/step-up/finish", { action, ceremony: start.ceremony, credential });
+    const finish = { action, ceremony: start.ceremony, credential };
+    if (o.value !== undefined) finish.value = o.value;
+    return KH.post("/auth/step-up/finish", finish);
+  }
+
+  // "Shut it all down": hold the button for two seconds, by pointer or by keyboard.
+  const halt = $("halt");
+  if (halt) {
+    const HOLD_MS = 2000;
+    let timer = null;
+    const cancel = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      halt.classList.remove("is-holding");
+    };
+    const begin = () => {
+      if (timer || halt.disabled) return;
+      halt.classList.add("is-holding");
+      timer = setTimeout(async () => {
+        timer = null;
+        halt.classList.remove("is-holding");
+        halt.disabled = true;
+        try {
+          const r = await KH.post("/shutdown");
+          window.location.assign(r.next || "/");
+        } catch (e) {
+          halt.disabled = false;
+          KH.showError(e);
+        }
+      }, HOLD_MS);
+    };
+    halt.addEventListener("pointerdown", begin);
+    for (const ev of ["pointerup", "pointerleave", "pointercancel"]) halt.addEventListener(ev, cancel);
+    halt.addEventListener("keydown", (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && !ev.repeat) { ev.preventDefault(); begin(); }
+    });
+    halt.addEventListener("keyup", (ev) => { if (ev.key === "Enter" || ev.key === " ") cancel(); });
+    halt.addEventListener("contextmenu", (ev) => ev.preventDefault());
   }
 
   if (page === "login") {
@@ -91,6 +131,109 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       });
     }
+  }
+
+  if (page === "request") {
+    const form = $("approve");
+    const valueField = $("nk-value-field");
+    const sources = document.querySelectorAll('input[name="value_source"]');
+    const source = () => {
+      const c = document.querySelector('input[name="value_source"]:checked');
+      return c ? c.value : null;
+    };
+    const syncValue = () => { if (valueField) valueField.hidden = source() !== "entered"; };
+    for (const r of sources) r.addEventListener("change", syncValue);
+    syncValue();
+    if (form) {
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        KH.clearError();
+        const btn = $("approve-btn");
+        const dur = $("t-for");
+        const input = {
+          duration_secs: Number(dur.value) * Number(dur.dataset.unit),
+          uses: Number($("t-uses").value),
+        };
+        const opts = { box: "card-terms", list: "card-terms-list" };
+        if ($("nk-name")) {
+          input.new_key = {
+            name: $("nk-name").value,
+            folder: $("nk-folder").value || null,
+            tier: "exposed",
+            admin: $("nk-admin").checked,
+            value_source: source(),
+          };
+          if (source() === "entered") {
+            if (!$("nk-value").value) {
+              KH.showError(new Error("Give the new key's value, or choose Generate one."));
+              return;
+            }
+            opts.value = $("nk-value").value;
+          }
+        }
+        busy(btn, true);
+        try {
+          await stepUp("request.approve", form.dataset.request, input, opts);
+          if ($("nk-value")) $("nk-value").value = "";
+          window.location.assign("/");
+        } catch (e) {
+          KH.showError(e);
+        } finally {
+          busy(btn, false);
+        }
+      });
+    }
+  }
+
+  if (page === "identity") {
+    const form = $("ceiling");
+    const minute = (t) => {
+      const [h, m] = (t || "00:00").split(":").map(Number);
+      return h * 60 + m;
+    };
+    const checked = (name) =>
+      Array.from(document.querySelectorAll(`#ceiling input[name="${name}"]:checked`), (i) => i.value);
+    const ceiling = () => {
+      const tier = document.querySelector('#ceiling input[name="tier"]:checked');
+      return {
+        max_terms: {
+          duration_secs: Number($("c-ttl").value) * Number($("c-ttl-unit").value),
+          uses: Number($("c-uses").value),
+        },
+        max_open_loans: Number($("c-open").value),
+        scope: { folders: checked("folder"), keys: checked("key") },
+        max_tier: tier ? tier.value : "brokered",
+        new_key_kinds: checked("kind"),
+        allow_ssh: $("c-ssh").checked,
+        allow_admin: $("c-admin").checked,
+        hours: $("c-any").checked ? null : { start: minute($("c-from").value), end: minute($("c-to").value) },
+      };
+    };
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      const saved = $("saved");
+      saved.hidden = true;
+      const btn = $("ceiling-save");
+      busy(btn, true);
+      try {
+        const c = ceiling();
+        const id = form.dataset.identity;
+        const r = await KH.post(`/identities/${encodeURIComponent(id)}/ceiling`, c);
+        if (r.needs_passkey) {
+          await stepUp("identity.ceiling", id, c, { box: "ceiling-terms", list: "ceiling-terms-list" });
+          window.location.reload();
+          return;
+        }
+        saved.textContent = r.saved ? "Saved. It applies now." : "Nothing changed.";
+        saved.hidden = false;
+        if (r.saved) window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
   }
 
   if (page === "settings") {

@@ -219,7 +219,7 @@ impl StepUpAction for RequestApprove {
 }
 
 /// The limits a ceiling may hold, the vault's own.
-fn check_ceiling(c: &Ceiling) -> AppResult<()> {
+pub(crate) fn check_ceiling(c: &Ceiling) -> AppResult<()> {
     let t = c.max_terms;
     if !(kh_lend::MIN_DURATION_SECS..=kh_lend::MAX_DURATION_SECS).contains(&t.duration_secs)
         || !(1..=kh_lend::MAX_USES).contains(&t.uses)

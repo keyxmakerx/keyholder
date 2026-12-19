@@ -1,0 +1,279 @@
+//! Now: what waits for you, what is out, what came back, and what the AIs touched. Also the two
+//! things you can do from any page: take a loan back, and "Shut it all down".
+
+use askama::Template;
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use kh_core::event::Actor;
+use kh_core::id::LoanId;
+use kh_core::model::ExposureTier;
+use serde_json::json;
+
+use super::query::{self, LoanRow, RequestRow};
+use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
+use crate::auth::lend_actions::app_error;
+use crate::auth::people;
+use crate::auth::routes::require_person;
+use crate::web::error::{AppError, AppResult};
+use crate::web::session::Session;
+use crate::web::{AppState, Chrome, page, see_other};
+
+/// A waiting request, as the orange bar on Now shows it.
+#[derive(Debug)]
+pub struct Ask {
+    pub href: String,
+    pub who: String,
+    pub what: String,
+    pub line: String,
+}
+
+impl Ask {
+    pub fn new(r: &RequestRow, now: i64) -> Self {
+        let what = match (&r.key, &r.key_ref, &r.service) {
+            (Some(k), _, _) => k.clone(),
+            (None, Some(k), _) => k.clone(),
+            (None, None, Some(s)) => format!("a new key for {s}"),
+            _ => "a key".into(),
+        };
+        let mut bits = vec![format!("{}, {}", fmt::duration(r.secs), fmt::reads(r.uses))];
+        if let Some(t) = r.key_tier {
+            bits.push(Tier::from(t).word.into());
+        }
+        if let Some(k) = r.new_kind {
+            bits.push(format!("new {}", fmt::kind(k).to_lowercase()));
+        }
+        bits.push(format!(
+            "waiting {}",
+            fmt::duration(((now - r.created_ms) / 60_000).max(1) * 60)
+        ));
+        Self {
+            href: format!("/requests/{}", r.id),
+            who: r.identity.clone(),
+            what,
+            line: bits.join(" · "),
+        }
+    }
+}
+
+/// A key out now.
+#[derive(Debug)]
+pub struct Out {
+    pub id: String,
+    pub key: String,
+    pub who: String,
+    pub tier: Tier,
+    /// The share of time left, 0 to 100, for the ring.
+    pub left_pct: i64,
+    pub low: bool,
+    pub left: String,
+    pub left_words: String,
+    pub why: String,
+    pub uses: String,
+    pub note: Option<String>,
+}
+
+impl Out {
+    fn new(l: &LoanRow, now: i64) -> Self {
+        let left_ms = (l.expires_ms - now).max(0);
+        let total = (l.expires_ms - l.created_ms).max(1);
+        let left_pct = (left_ms * 100 / total).clamp(0, 100);
+        let note = match l.state.as_str() {
+            "issuing" => Some("Issuing at the vault".to_string()),
+            "paused" => Some(format!(
+                "Paused: {}",
+                l.paused_reason.as_deref().unwrap_or("no reason given")
+            )),
+            _ => None,
+        };
+        Self {
+            id: l.id.clone(),
+            key: l.key.clone(),
+            who: l.identity.clone(),
+            tier: l.tier.into(),
+            left_pct,
+            low: left_pct <= 20,
+            left: fmt::countdown(left_ms / 1000),
+            left_words: format!("{} left", fmt::duration(left_ms / 1000)),
+            why: l.reason.clone(),
+            uses: format!(
+                "{} of {} left",
+                l.max_uses - l.uses_made,
+                fmt::reads(l.max_uses)
+            ),
+            note,
+        }
+    }
+}
+
+/// A loan that ended.
+#[derive(Debug)]
+pub struct Back {
+    pub key: String,
+    pub tier: Tier,
+    pub note: &'static str,
+    pub needs: bool,
+    pub who: String,
+    pub reads: String,
+    pub ended: String,
+}
+
+fn end_words(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("expired") => "expired",
+        Some("spent") => "used up",
+        Some("taken_back") => "taken back",
+        Some("returned") => "given back",
+        Some("shutdown") => "shut down",
+        Some("lost") => "lost",
+        _ => "ended",
+    }
+}
+
+impl Back {
+    fn new(l: &LoanRow, offset: i32) -> Self {
+        let (note, needs) = match l.tier {
+            ExposureTier::Exposed if l.uses_made > 0 => ("used, consider rotating", true),
+            ExposureTier::Exposed => ("not read", false),
+            ExposureTier::Minted => ("destroyed at the vault", false),
+            ExposureTier::Brokered => ("never left Keyholder", false),
+        };
+        Self {
+            key: l.key.clone(),
+            tier: l.tier.into(),
+            note,
+            needs,
+            who: l.identity.clone(),
+            reads: format!("{} of {}", l.uses_made, l.max_uses),
+            ended: format!(
+                "{} {}",
+                fmt::clock(l.ended_ms.unwrap_or(l.expires_ms), offset),
+                end_words(l.end_reason.as_deref())
+            ),
+        }
+    }
+}
+
+/// One line of the "what the AIs touched" rail.
+#[derive(Debug)]
+pub struct Feed {
+    pub at: String,
+    pub line: String,
+    pub claim: String,
+}
+
+#[derive(Template)]
+#[template(path = "home.html")]
+struct NowPage {
+    c: Chrome,
+    halt: Option<&'static str>,
+    asks: Vec<Ask>,
+    out: Vec<Out>,
+    hero_s: String,
+    back: Vec<Back>,
+    feed: Vec<Feed>,
+}
+
+/// `GET /`.
+pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+    let person = match person_or_redirect(&app, &s).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let me = people::get(app.store.pool(), &person)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let pool = app.store.pool();
+    let now = fmt::now_ms();
+    let offset = app.cfg.utc_offset_minutes;
+    let asks = query::pending_requests(pool)
+        .await?
+        .iter()
+        .map(|r| Ask::new(r, now))
+        .collect();
+    let loans = query::open_loans(pool).await?;
+    let out: Vec<Out> = loans.iter().map(|l| Out::new(l, now)).collect();
+    let hero_s = hero_line(&me.display_name, &loans, now);
+    let back = query::ended_loans(pool, now - 86_400_000)
+        .await?
+        .iter()
+        .map(|l| Back::new(l, offset))
+        .collect();
+    let feed = query::recent_uses(pool, 12)
+        .await?
+        .into_iter()
+        .map(|u| Feed {
+            at: fmt::clock(u.at_ms, offset),
+            line: format!("{} read {}", u.identity, u.key),
+            claim: u.reason,
+        })
+        .collect();
+    page(&NowPage {
+        c: chrome(&app, "Now", "home", &s).await?,
+        halt: halt_note(&app).await,
+        asks,
+        out,
+        hero_s,
+        back,
+        feed,
+    })
+}
+
+fn hero_line(name: &str, loans: &[LoanRow], now: i64) -> String {
+    if loans.is_empty() {
+        return format!("Hello, {name}. Nothing is lent right now.");
+    }
+    let mut who: Vec<&str> = loans.iter().map(|l| l.identity.as_str()).collect();
+    who.sort_unstable();
+    who.dedup();
+    let holders = match who.len() {
+        1 => format!(
+            "{} holds {}.",
+            who[0],
+            if loans.len() == 1 { "it" } else { "them" }
+        ),
+        n => format!("{n} AI identities hold them."),
+    };
+    let next = loans.iter().map(|l| l.expires_ms).min().unwrap_or(now);
+    format!(
+        "{holders} The next one comes back in {}.",
+        fmt::duration((next - now).max(0) / 1000)
+    )
+}
+
+/// `POST /loans/{id}/take-back`, from a plain form on Now. No passkey: taking access away is
+/// always allowed.
+pub async fn take_back(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let loan = LoanId::parse(&id).map_err(|_| AppError::NotFound)?;
+    let (_, rev) = lending(&app)?
+        .take_back(loan, person)
+        .await
+        .map_err(app_error)?;
+    if matches!(rev, kh_lend::Revocation::Queued) {
+        tracing::warn!(loan = %loan, "take-back queued; the vault has not revoked the token yet");
+    }
+    Ok(see_other("/"))
+}
+
+/// `POST /shutdown`, from the hold button in the bar. No passkey: stopping is always allowed.
+pub async fn shut_down(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let r = lending(&app)?
+        .shut_down(Actor::Person(person))
+        .await
+        .map_err(app_error)?;
+    Ok(Json(json!({
+        "loans": r.loans,
+        "requests": r.requests,
+        "identities": r.identities,
+        "revoked": r.revoked,
+        "sealed": r.sealed,
+        "next": "/",
+    }))
+    .into_response())
+}

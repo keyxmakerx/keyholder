@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+<div class="kh-ident-head">
+  <div class="kh-stack">
+    <h1>Keys</h1>
+    <p class="kh-muted">{{ summary }}</p>
+  </div>
+</div>
+
+<section class="kh-panel" aria-labelledby="tiers-h">
+  <h2 id="tiers-h" class="kh-eyebrow">What each tier gives away</h2>
+  <dl class="kh-facts">
+    <div><dt><span class="kh-tier kh-tier--brokered">Brokered</span></dt><dd>Keyholder adds the key to the agent's request. The agent never sees the value. <span class="kh-muted">Coming by 1.0.</span></dd></div>
+    <div><dt><span class="kh-tier kh-tier--minted">Minted</span></dt><dd>A short-lived key is made for one loan and destroyed when it ends.</dd></div>
+    <div><dt><span class="kh-tier kh-tier--exposed">Exposed</span></dt><dd>The agent sees the static value. Once read, rotate it.</dd></div>
+  </dl>
+</section>
+
+{% if !groups.is_empty() %}
+<div class="kh-table-wrap" tabindex="0" role="region" aria-label="All keys">
+  <table class="kh-table">
+    <thead>
+      <tr><th scope="col">Key</th><th scope="col">Tier</th><th scope="col">Kind</th><th scope="col">Last lent</th><th scope="col">Last rotated</th><th scope="col"><span class="kh-visually-hidden">Notes</span></th></tr>
+    </thead>
+    <tbody>
+      {% for g in groups %}
+      <tr class="kh-group"><th colspan="6" scope="colgroup">{{ g.name }}<span>{{ g.count }}</span></th></tr>
+      {% for k in g.keys %}
+      <tr>
+        <th scope="row"><span class="kh-keyname"><code>{{ k.name }}</code>{% if !k.description.is_empty() %}<span>{{ k.description }}</span>{% endif %}</span></th>
+        <td><span class="kh-tier kh-tier--{{ k.tier.class }}">{{ k.tier.word }}</span></td>
+        <td>{{ k.kind }}</td>
+        <td class="kh-date">{{ k.last_lent }}</td>
+        <td class="kh-date">{{ k.rotated }}</td>
+        <td>{% for (t, needs) in k.tags %}<span class="kh-tag{% if *needs %} kh-tag--needs{% endif %}">{{ t }}</span> {% endfor %}</td>
+      </tr>
+      {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

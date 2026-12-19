@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-ident-head">
+  <div class="kh-stack">
+    <p class="kh-eyebrow"><a href="/identities">AI identities</a> / one identity</p>
+    <h1>{{ i.name }}</h1>
+    <p class="kh-row"><span class="kh-status">{{ i.status }}</span><span class="kh-muted kh-small">Last seen {{ i.last_seen }}</span></p>
+  </div>
+</div>
+
+<dl class="kh-stats">
+  <div><dt>Open loans</dt><dd>{{ i.open }} <small>allowed</small></dd></div>
+  <div><dt>Waiting requests</dt><dd>{{ i.pending }}</dd></div>
+  <div><dt>Loans, 30 days</dt><dd>{{ i.loans_30d }}</dd></div>
+</dl>
+
+<form class="kh-panel" id="ceiling" data-identity="{{ id }}" aria-labelledby="ceil-h">
+  <div class="kh-stack">
+    <h2 id="ceil-h">Ceiling</h2>
+    <p class="kh-muted">The most this identity may ever get. A request above it is refused before it reaches you, and nobody can approve above it.</p>
+  </div>
+
+  <div class="kh-form-grid">
+    <div class="kh-field">
+      <label for="c-ttl">Longest loan</label>
+      <span class="kh-inline"><input id="c-ttl" type="number" min="1" max="1440" value="{{ dur_value }}" required>
+        <select id="c-ttl-unit" aria-label="Unit">
+          <option value="60"{% if !dur_hours %} selected{% endif %}>minutes</option>
+          <option value="3600"{% if dur_hours %} selected{% endif %}>hours</option>
+        </select></span>
+      <p class="kh-hint">1 minute to 24 hours.</p>
+    </div>
+    <div class="kh-field">
+      <label for="c-uses">Most reads per loan</label>
+      <span class="kh-inline"><input id="c-uses" type="number" min="1" max="1000" value="{{ uses }}" required> <span>reads</span></span>
+    </div>
+    <div class="kh-field">
+      <label for="c-open">Most open loans</label>
+      <span class="kh-inline"><input id="c-open" type="number" min="0" max="100" value="{{ max_open }}" required> <span>at once</span></span>
+      <p class="kh-hint">0 lends nothing.</p>
+    </div>
+    <div class="kh-field kh-field--wide">
+      <label class="kh-check"><input id="c-any" type="checkbox"{% if any_time %} checked{% endif %}><span>May ask at any time</span></label>
+      <span class="kh-inline"><span>Or only between</span> <input id="c-from" type="time" value="{{ from }}" aria-label="From"> <span>and</span> <input id="c-to" type="time" value="{{ to }}" aria-label="Until"></span>
+      <p class="kh-hint">In Keyholder's time zone. Requests outside these hours are refused, not queued.</p>
+    </div>
+  </div>
+
+  <fieldset>
+    <legend>Most exposed tier</legend>
+    <div class="kh-choices">
+      {% for t in tiers %}
+      <label class="kh-choice">
+        <span class="kh-choice__top"><input type="radio" name="tier" value="{{ t.tier.class }}"{% if t.checked %} checked{% endif %}> <span class="kh-tier kh-tier--{{ t.tier.class }}">{{ t.tier.word }}</span></span>
+        <small>{{ t.note }}</small>
+      </label>
+      {% endfor %}
+    </div>
+  </fieldset>
+
+  <div class="kh-form-grid">
+    <fieldset>
+      <legend>Keys it may ask for</legend>
+      {% if folders.is_empty() && keys.is_empty() %}
+      <p class="kh-muted kh-small">No keys yet.</p>
+      {% else %}
+      <ul class="kh-tree">
+        {% for f in folders %}
+        <li><label class="kh-check"><input type="checkbox" name="folder" value="{{ f.value }}"{% if f.checked %} checked{% endif %}><span><code>{{ f.label }}</code><small>{{ f.note }}</small></span></label></li>
+        {% endfor %}
+        {% for k in keys %}
+        <li><label class="kh-check"><input type="checkbox" name="key" value="{{ k.value }}"{% if k.checked %} checked{% endif %}><span><code>{{ k.label }}</code><small>{{ k.note }}</small></span></label></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <p class="kh-hint">A key it may not ask for is refused the same way whether it exists or not.</p>
+    </fieldset>
+    <fieldset>
+      <legend>New keys it may ask for</legend>
+      {% for k in kinds %}
+      <label class="kh-check"><input type="checkbox" name="kind" value="{{ k.value }}"{% if k.checked %} checked{% endif %}><span>{{ k.label }}</span></label>
+      {% endfor %}
+    </fieldset>
+    <fieldset>
+      <legend>It may also</legend>
+      <label class="kh-check"><input id="c-ssh" type="checkbox"{% if allow_ssh %} checked{% endif %}><span>Borrow SSH keys<small>Prefer signed short-lived certificates</small></span></label>
+      <label class="kh-check"><input id="c-admin" type="checkbox"{% if allow_admin %} checked{% endif %}><span>Borrow admin credentials<small>Keys you marked as admin</small></span></label>
+    </fieldset>
+  </div>
+
+  <section class="kh-panel" id="ceiling-terms" aria-labelledby="ceil-signs-h" hidden>
+    <h2 id="ceil-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+    <dl class="kh-facts kh-small" id="ceiling-terms-list"></dl>
+  </section>
+  <div class="kh-flag" role="alert" id="error" hidden></div>
+  <p class="kh-small" role="status" id="saved" hidden></p>
+
+  <div class="kh-form-foot">
+    <p class="kh-small kh-muted">Lowering any limit applies at once. Raising one needs your passkey.</p>
+    <span class="kh-row">
+      <button class="kh-btn" type="reset">Undo changes</button>
+      <button class="kh-btn kh-btn--solid" type="submit" id="ceiling-save">Save</button>
+    </span>
+  </div>
+</form>
+{% endblock %}
