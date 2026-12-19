@@ -26,7 +26,7 @@ mod takeback;
 mod vault;
 mod views;
 
-pub use approve::{ApprovalInput, Approved, NewKeyInput, ValueSource};
+pub use approve::{APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId, ValueSource};
 pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
 };
@@ -192,14 +192,19 @@ impl<B: Backend> Lender<B> {
     /// A database error.
     pub async fn halted(&self) -> Result<Option<Halt>, LendError> {
         let mut conn = self.store().pool().acquire().await?;
-        halted_in(&mut conn, self.backend().state()).await
+        halted_in(&mut conn, self.backend().state(), self.now()).await
     }
 }
 
 /// Why lending is stopped, read on `conn`.
+/// How long a fresh revocation may wait before it halts lending. A routine take-back queues
+/// its revocation and drains it at once; only one that failed, or is slow, halts everyone.
+pub const QUEUE_GRACE_MS: i64 = 5_000;
+
 pub(crate) async fn halted_in(
     conn: &mut SqliteConnection,
     vault: VaultState,
+    now: i64,
 ) -> Result<Option<Halt>, LendError> {
     let shut: Option<i64> =
         sqlx::query_scalar("SELECT shut_down_at FROM lending_state WHERE id = 1")
@@ -209,9 +214,13 @@ pub(crate) async fn halted_in(
     if shut.is_some() {
         return Ok(Some(Halt::ShutDown));
     }
-    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM revocations WHERE done_at IS NULL")
-        .fetch_one(&mut *conn)
-        .await?;
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM revocations
+         WHERE done_at IS NULL AND (attempts > 0 OR queued_at <= ?)",
+    )
+    .bind(now - QUEUE_GRACE_MS)
+    .fetch_one(&mut *conn)
+    .await?;
     if queued > 0 {
         return Ok(Some(Halt::RevocationsPending));
     }
