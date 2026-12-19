@@ -10,6 +10,9 @@ info:
     ## Rules that hold for every route
 
     - Every call except `GET /api/v1/openapi.json` takes `Authorization: Bearer kh_…`. Cookies are ignored.
+    - A `kh_` token is only ever sent in that header. A token in a query string, a body or a cookie is never
+      read, and a request carrying one in the query string is refused with `400 bad_request` without being
+      logged. The server stores only a SHA-256 of each token, never the token itself.
     - Request bodies are JSON, at most 16 KiB. Unknown fields are refused with `400 bad_request`, so a client
       typo never silently drops a limit.
     - Times are RFC 3339 in UTC with a `Z`, to the millisecond. Durations are whole seconds.
@@ -26,10 +29,15 @@ info:
 
     ## What the agent is told, and what it is not
 
-    A key the identity may not ask for, a key that does not exist and a canary all get the same
-    `403 refused` with the rule `key_not_allowed`. The answer never says whether a key exists. Asking for a
-    canary, or naming one in a read, also takes back every loan the identity holds, cancels its requests and
-    pauses it; the agent learns that only from its next call, which gets `403 identity_paused`.
+    A key the identity may not ask for, a key that does not exist and a canary are indistinguishable on the
+    wire. A request for any of them gets the same `403 refused` with the rule `key_not_allowed`, the same body
+    shape (including the id of the refused request, which is stored in all three cases) and the same headers.
+    A read naming any of them gets the same `409 no_usable_loan`. The answer never says whether a key exists.
+
+    Asking for a canary, or naming one in a read, also pauses the identity, takes back every loan it holds and
+    cancels its requests. The pause is written with the refusal; the take-backs are queued and run after the
+    answer is formed, so they do not change its timing. The agent learns of the trip only from its next call,
+    which gets `403 identity_paused`.
 
     ## Lending can stop
 
@@ -276,9 +284,15 @@ paths:
 
         `argv` is the command the value is for, as the client is about to run it. The server redacts it before
         storing: values of known secret flags and headers (`-p…`, `--password=…`, `Authorization: …`,
-        `token=…` and similar) are replaced with `[redacted]`, and so is any part that matches a value
-        currently lent, or its base64, hex or URL encoding. Only the redacted form and a SHA-256 of the full
-        command are kept.
+        `token=…` and similar) are replaced with `[redacted]`, and so is any part that matches the value
+        returned by this read, or its base64, hex or URL encoding. Keyholder's own vault token cannot read
+        values, so this read's value is the only one it can compare against. Only the redacted form and a
+        SHA-256 of the full command are kept.
+
+        The use itself (loan, number, reason, time) is recorded before the vault is asked. The redacted
+        command line can only be formed once the value is known, so it is stored beside the use after the
+        read has answered. If that write fails, the use still stands and its command line is stored as
+        `[unavailable]`; the value is still returned.
       requestBody:
         required: true
         content:
