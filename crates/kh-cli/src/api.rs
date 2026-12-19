@@ -43,6 +43,9 @@ pub struct KeyRequest<'a> {
     pub uses: u32,
     /// Why.
     pub reason: &'a str,
+    /// For an invited retry: the request whose loan did not work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
 }
 
 /// `POST /api/v1/requests/new`.
@@ -283,6 +286,19 @@ impl Api {
         Ok(self.json(Method::POST, &format!("api/v1/loans/{id}/return"), None)?)
     }
 
+    /// `POST /api/v1/loans/{id}/report`: the loan's key did not work.
+    ///
+    /// # Errors
+    /// Any refusal or transport failure.
+    pub fn report(&self, id: LoanId, note: &str) -> Result<Value, Error> {
+        let body = to_body(&serde_json::json!({ "outcome": "failed", "note": note }))?;
+        Ok(self.json(
+            Method::POST,
+            &format!("api/v1/loans/{id}/report"),
+            Some(body),
+        )?)
+    }
+
     /// `GET /api/v1/client`.
     ///
     /// # Errors
@@ -375,7 +391,16 @@ impl Api {
         }
         let refusal = match serde_json::from_slice::<ErrorEnvelope>(&buf) {
             Ok(ErrorEnvelope { error }) => {
-                let mut message = clean(&error.message, 400);
+                let mut message = match error.code.as_str() {
+                    "retry_not_invited" => "no person has invited a retry of that request, or the \
+                        invitation has expired or was already used. A person can invite one retry \
+                        from the loan's page within an hour of the report"
+                        .to_owned(),
+                    "already_reported" => "this loan was already reported as not working; a loan \
+                        can be reported once"
+                        .to_owned(),
+                    _ => clean(&error.message, 400),
+                };
                 if let Some(id) = error.request_id {
                     message.push_str(&format!(" (request {})", clean(&id, 40)));
                 }

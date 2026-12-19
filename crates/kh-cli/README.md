@@ -26,11 +26,17 @@ kh request --new --service "Grafana on the lab network" --kind api-key --access 
 kh wait r_…                    # exit 0 approved, 3 not approved, 4 still pending
 kh cancel r_…
 kh return l_…
+kh report l_… --note "The forge answered 401 unauthorized to the push"
+kh request forgejo-ci-token --for 1h --uses 5 --why "…" --retry-of r_…   # after a person invites a retry
 kh run forgejo-ci-token --why "Push the release tag for v0.4.1" -- git push origin v0.4.1
 kh get deploy-key --why "Copy the deploy key for the rsync job" --to-file ./deploy_key
 ```
 
 `--for` takes 1m to 24h: the vault refuses tokens shorter than a minute and caps loans at a day.
+
+`kh report` ends the loan and tells the person its key did not work; a person may then invite one retry,
+which `--retry-of` uses. The note is refused if it looks like it holds a secret: a known token prefix, a PEM
+block, `password=…`-style text, or a long run of letters and digits.
 
 Add `--json` to any command for one JSON object per result.
 
