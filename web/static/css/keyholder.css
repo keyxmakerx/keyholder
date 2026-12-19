@@ -247,8 +247,6 @@ pre {
 .kh-btn svg { width: 20px; height: 20px; flex: none; }
 .kh-btn--solid { background: var(--kh-solid); border-color: var(--kh-solid); color: var(--kh-on-solid); }
 .kh-btn--solid:hover { background: var(--kh-body); border-color: var(--kh-body); }
-.kh-btn--accent { background: var(--kh-accent); border-color: var(--kh-accent); color: var(--kh-on-accent); }
-.kh-btn--accent:hover { background: var(--kh-ink); border-color: var(--kh-ink); color: var(--kh-on-solid); }
 .kh-btn--quiet { border-color: transparent; background: transparent; }
 .kh-btn--big { min-height: 56px; font-size: var(--kh-t-lg); padding: 0 var(--kh-s5); border-radius: var(--kh-r2); }
 .kh-btn--block { width: 100%; }
@@ -269,7 +267,10 @@ pre {
   content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--kh-ink);
 }
 .kh-halt:hover { border-color: var(--kh-ink); }
-@media (max-width: 720px) { .kh-halt span { display: none; } }
+@media (max-width: 720px) {
+  /* keep the name for screen readers; only the square shows */
+  .kh-halt span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 
 /* ---------- Badges, counts, flags ---------- */
 
@@ -288,7 +289,7 @@ pre {
   color: var(--kh-body);
   white-space: nowrap;
 }
-.kh-tag--needs { border-color: var(--kh-accent-line); background: var(--kh-accent-soft); color: var(--kh-accent); }
+.kh-tag--needs { border-color: var(--kh-accent); background: var(--kh-accent-soft); color: var(--kh-ink); }
 
 /*
  * Exposure tier badge. The word is always there; the mark and the badge's
@@ -407,7 +408,7 @@ pre {
 }
 .kh-term__val input::-webkit-inner-spin-button,
 .kh-term__val input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.kh-term__val input[type="number"]:focus-visible { outline: 0; border-bottom-color: var(--kh-ink); }
+.kh-term__val input[type="number"]:focus-visible { outline-offset: 4px; border-bottom-color: var(--kh-ink); }
 .kh-term__val span { color: var(--kh-ink); font-weight: 600; }
 .kh-ceiling {
   display: flex; align-items: center; gap: var(--kh-s2);
@@ -547,7 +548,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-ask b, .kh-ask code { color: var(--kh-on-accent); }
 .kh-ask__dot { width: 12px; height: 12px; border-radius: 50%; background: var(--kh-on-accent); }
 .kh-ask__t { display: flex; flex-direction: column; gap: 2px; }
-.kh-ask__t span { font-size: var(--kh-t-sm); opacity: 0.88; }
+.kh-ask__t span { font-size: var(--kh-t-sm); }
 .kh-ask .kh-btn { background: var(--kh-on-accent); border-color: var(--kh-on-accent); color: var(--kh-accent); }
 .kh-ask .kh-btn:hover { background: transparent; color: var(--kh-on-accent); }
 @media (max-width: 560px) {
@@ -600,6 +601,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 
 /* ---------- Tables ---------- */
 
+.kh-table-wrap:focus-visible { outline-offset: 2px; }
 .kh-table-wrap { position: relative; overflow-x: auto; border: 1px solid var(--kh-line); border-radius: var(--kh-r2); background: var(--kh-surface); }
 .kh-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: var(--kh-t-sm); }
 .kh-table th, .kh-table td { text-align: left; padding: var(--kh-s3) var(--kh-s4); border-top: 1px solid var(--kh-line); vertical-align: middle; }
