@@ -1,0 +1,146 @@
+//! The axum application: state, router and the layers every request goes through.
+
+pub mod assets;
+pub mod error;
+pub mod ratelimit;
+pub mod security;
+pub mod session;
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::get;
+use tower_http::limit::RequestBodyLimitLayer;
+
+use crate::auth::passkey::Passkeys;
+use crate::config::Config;
+use crate::events::Store;
+
+/// Every request body is at most 16 KiB (spec 6.2).
+pub const BODY_LIMIT: usize = 16 * 1024;
+
+#[derive(Debug)]
+pub struct App {
+    pub cfg: Config,
+    pub store: Store,
+    pub passkeys: Passkeys,
+    pub limiter: ratelimit::RateLimiter,
+    pub http: reqwest::Client,
+    /// The exact `Origin` header value that unsafe requests must carry.
+    pub origin: String,
+    /// The exact `Host` header value every request must carry.
+    pub host_header: String,
+}
+
+pub type AppState = Arc<App>;
+
+impl App {
+    pub fn new(cfg: Config, store: Store) -> anyhow::Result<AppState> {
+        let http = crate::alerts::http_client()?;
+        Ok(Arc::new(App {
+            passkeys: Passkeys::new(&cfg),
+            origin: cfg.origin_str(),
+            host_header: cfg.host_header(),
+            limiter: ratelimit::RateLimiter::default(),
+            http,
+            cfg,
+            store,
+        }))
+    }
+}
+
+pub fn router(app: AppState) -> Router {
+    let pages = Router::new()
+        .route("/", get(crate::home::home))
+        .route("/healthz", get(healthz))
+        .route("/assets/{*path}", get(assets::serve))
+        .merge(crate::auth::routes::routes())
+        .merge(crate::setup::routes::routes())
+        .merge(crate::recovery::routes())
+        .fallback(not_found);
+    pages
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            session::layer,
+        ))
+        .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            security::origin_check,
+        ))
+        .layer(axum::middleware::from_fn(security::headers))
+        .with_state(app)
+}
+
+async fn healthz() -> &'static str {
+    "ok"
+}
+
+async fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "Not found.",
+    )
+        .into_response()
+}
+
+/// The client's address as the socket saw it. Behind a reverse proxy this is the proxy; trusted-proxy
+/// handling comes with the reverse-proxy documentation.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientIp(pub IpAddr);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip())
+            .unwrap_or(IpAddr::from([0, 0, 0, 0]));
+        Ok(ClientIp(ip))
+    }
+}
+
+/// Renders an askama template as a page.
+pub fn page<T: askama::Template>(t: &T) -> Result<Response, error::AppError> {
+    Ok(Html(t.render()?).into_response())
+}
+
+/// A 303 redirect, which turns a POST into a GET.
+pub fn see_other(to: &str) -> Response {
+    Redirect::to(to).into_response()
+}
+
+/// A redirect that also replaces the session cookie.
+pub fn see_other_with_cookie(to: &str, cookie: HeaderValue) -> Response {
+    let mut r = see_other(to);
+    r.headers_mut().insert(header::SET_COOKIE, cookie);
+    r
+}
+
+/// Shared fields for every page's frame.
+#[derive(Debug, Clone)]
+pub struct Chrome {
+    pub title: String,
+    pub csrf: String,
+    pub page: &'static str,
+    pub signed_in: bool,
+}
+
+impl Chrome {
+    pub fn new(title: impl Into<String>, page: &'static str, s: &session::Session) -> Self {
+        Self {
+            title: title.into(),
+            csrf: s.csrf.clone(),
+            page,
+            signed_in: s.person().is_some(),
+        }
+    }
+}

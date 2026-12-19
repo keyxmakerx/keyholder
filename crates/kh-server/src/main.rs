@@ -1,6 +1,317 @@
-//! The Keyholder server: web UI, `/api/v1`, setup wizard and recovery commands.
+//! `keyholder`: the server, and the commands an owner runs inside the container.
+//!
+//! The commands print to the terminal that ran them, not to the log. Nothing here ever prints a key, a token
+//! or a recovery code that already exists.
 
-fn main() {
-    // The server is built in wave 1. Until then the binary only reports its version.
-    eprintln!("keyholder {}", env!("CARGO_PKG_VERSION"));
+#![allow(clippy::print_stdout)]
+
+use std::io::{BufRead as _, Write as _};
+
+use clap::{Parser, Subcommand};
+use serde_json::json;
+
+use kh_server::auth::people;
+use kh_server::config::Config;
+use kh_server::db::{self, settings};
+use kh_server::events::{Actor, ev};
+use kh_server::{alerts, recovery, setup};
+
+#[derive(Parser)]
+#[command(
+    name = "keyholder",
+    version,
+    about = "Lend AI agents credentials, with a passkey tap."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server (the default).
+    Serve,
+    /// Print a one-time setup code, good for 15 minutes, to start the setup wizard.
+    SetupCode,
+    /// Get back in after losing every passkey. Asks for the recovery code and prints a single-use link.
+    Recover {
+        /// The person to recover, by name or id. Needed only when there is more than one person.
+        #[arg(long)]
+        person: Option<String>,
+    },
+    /// Stop asking for a PIN or fingerprint on every passkey tap, for authenticators that cannot do it.
+    NoPin {
+        /// Turn the requirement back on.
+        #[arg(long)]
+        restore: bool,
+    },
+    /// Walk the event chain and re-verify every signed step-up.
+    Verify,
+    /// Start over when every passkey and the recovery sheet are lost. Takes back every loan, pauses every
+    /// identity, removes every person, passkey and recovery code, and prints a fresh setup code.
+    ResetOwner,
+}
+
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(run(cli))
+}
+
+fn init_logging() {
+    // JSON lines on stdout, for the log stack.
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,sqlx=warn".into()),
+        )
+        .with_writer(std::io::stdout)
+        .init();
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
+    let cfg = Config::from_env()?;
+    match cli.command.unwrap_or(Command::Serve) {
+        Command::Serve => {
+            init_logging();
+            kh_server::serve(cfg).await
+        }
+        Command::SetupCode => setup_code(&cfg).await,
+        Command::Recover { person } => recover(&cfg, person).await,
+        Command::NoPin { restore } => no_pin(&cfg, restore).await,
+        Command::Verify => verify(&cfg).await,
+        Command::ResetOwner => reset_owner(&cfg).await,
+    }
+}
+
+async fn open(cfg: &Config) -> anyhow::Result<kh_server::events::Store> {
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    db::open(&cfg.database_path()).await
+}
+
+async fn setup_code(cfg: &Config) -> anyhow::Result<()> {
+    let store = open(cfg).await?;
+    let code = setup::issue_code(store.pool()).await?;
+    store
+        .append_event(ev("setup.code_issued", Actor::System, None, json!({})))
+        .await?;
+    println!("Setup code: {code}");
+    println!(
+        "It works once and expires in 15 minutes. Open {} and enter it.",
+        cfg.origin_str()
+    );
+    Ok(())
+}
+
+fn prompt(question: &str) -> anyhow::Result<String> {
+    print!("{question}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+async fn alert(store: &kh_server::events::Store, title: &str, message: &str) {
+    match alerts::http_client() {
+        Ok(http) => {
+            let (ok, failed) = alerts::notify_all(store.pool(), &http, title, message).await;
+            println!(
+                "Alert sent to {ok} channel(s){}.",
+                if failed > 0 {
+                    format!(", {failed} failed")
+                } else {
+                    String::new()
+                }
+            );
+        }
+        Err(e) => println!("Could not send alerts: {e}"),
+    }
+}
+
+async fn recover(cfg: &Config, who: Option<String>) -> anyhow::Result<()> {
+    let store = open(cfg).await?;
+    let all = people::all(store.pool()).await?;
+    let person = match (&who, all.as_slice()) {
+        (_, []) => anyhow::bail!("Nobody has been set up yet. Use keyholder setup-code instead."),
+        (None, [only]) => only.clone(),
+        (None, _) => {
+            anyhow::bail!("There is more than one person. Pass --person with a name or id.")
+        }
+        (Some(w), list) => list
+            .iter()
+            .find(|p| p.id.to_string() == *w || p.display_name == *w)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("No person called {w}."))?,
+    };
+    // The recovery code is read from the terminal, never from the command line, so it stays out of shell history.
+    let typed = prompt("Recovery code from the recovery sheet: ")?;
+    if !recovery::use_code(store.pool(), &typed).await? {
+        store
+            .append_event(ev(
+                "recovery.refused",
+                Actor::Recovery,
+                Some(person.id.to_string()),
+                json!({ "reason": "wrong recovery code" }),
+            ))
+            .await?;
+        alert(
+            &store,
+            "Keyholder: recovery refused",
+            "Someone ran keyholder recover with a wrong recovery code.",
+        )
+        .await;
+        anyhow::bail!("That recovery code is wrong or was already used.");
+    }
+    let mut tx = store.begin_write().await?;
+    let token = recovery::issue_link(tx.conn(), &person.id).await?;
+    tx.append_event(ev(
+        "recovery.used",
+        Actor::Recovery,
+        Some(person.id.to_string()),
+        json!({ "link_minutes": recovery::LINK_TTL.whole_minutes() }),
+    ))
+    .await?;
+    tx.commit().await?;
+    alert(
+        &store,
+        "Keyholder: recovery started",
+        &format!(
+            "A recovery link was issued for {}. If this was not you, shut Keyholder down now.",
+            person.display_name
+        ),
+    )
+    .await;
+    println!(
+        "Open this link within 15 minutes to add a new passkey for {}:",
+        person.display_name
+    );
+    println!("{}/recover/{token}", cfg.origin_str());
+    println!("The recovery code is now used up. Make a new one in Settings afterwards.");
+    Ok(())
+}
+
+async fn no_pin(cfg: &Config, restore: bool) -> anyhow::Result<()> {
+    let store = open(cfg).await?;
+    let (value, kind, title, msg) = if restore {
+        (
+            "true",
+            "auth.pin_required",
+            "Keyholder: PIN required again",
+            "Every passkey tap needs a PIN or fingerprint again.",
+        )
+    } else {
+        let answer = prompt(
+            "Passkey taps will no longer need a PIN or fingerprint. Anyone holding your authenticator could approve.\nType no-pin to confirm: ",
+        )?;
+        if answer != "no-pin" {
+            anyhow::bail!("Not changed.");
+        }
+        (
+            "false",
+            "auth.pin_not_required",
+            "Keyholder: PIN no longer required",
+            "keyholder no-pin was run: passkey taps no longer need a PIN or fingerprint.",
+        )
+    };
+    let mut tx = store.begin_write().await?;
+    settings::set(tx.conn(), settings::REQUIRE_UV, value).await?;
+    tx.append_event(ev(kind, Actor::Recovery, None, json!({})))
+        .await?;
+    tx.commit().await?;
+    alert(&store, title, msg).await;
+    println!("{msg}");
+    Ok(())
+}
+
+async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
+    let store = open(cfg).await?;
+    println!("This removes every person, passkey, session and recovery code.");
+    println!(
+        "Every loan is taken back, every pending request expires and every AI identity is paused."
+    );
+    println!(
+        "Alert channels and the event history are kept. Setup starts again from a new setup code."
+    );
+    let answer = prompt("Type reset-owner to confirm: ")?;
+    if answer != "reset-owner" {
+        anyhow::bail!("Nothing was changed.");
+    }
+    let s = kh_server::reset::reset_owner(&store).await?;
+    alert(
+        &store,
+        "Keyholder: owner reset",
+        &format!(
+            "keyholder reset-owner was run on the host. {} loan(s) taken back, {} identity(ies) paused, \
+             {} person(s) removed. If this was not you, the host is compromised: shut Keyholder down now.",
+            s.loans_ended, s.identities_paused, s.people_removed
+        ),
+    )
+    .await;
+    println!(
+        "Done: {} loan(s) ended, {} request(s) expired, {} identity(ies) paused, {} person(s) and {} passkey(s) removed.",
+        s.loans_ended,
+        s.requests_expired,
+        s.identities_paused,
+        s.people_removed,
+        s.passkeys_removed
+    );
+    if s.loans_ended > 0 {
+        println!(
+            "Note: this version ends loans in Keyholder's records only. Vault tokens are not revoked yet: revoke them in the vault by hand."
+        );
+    }
+    let code = setup::issue_code(store.pool()).await?;
+    store
+        .append_event(ev("setup.code_issued", Actor::Recovery, None, json!({})))
+        .await?;
+    println!("Setup code: {code}");
+    println!(
+        "It works once and expires in 15 minutes. Open {} and enter it.",
+        cfg.origin_str()
+    );
+    println!("AI identities stay paused until an owner resumes them.");
+    Ok(())
+}
+
+async fn verify(cfg: &Config) -> anyhow::Result<()> {
+    let store = open(cfg).await?;
+    // Outside anchors (alert channels, the log stack) are checked by the event chain's own tooling.
+    match store.verify(&[]).await {
+        Ok(head) => println!(
+            "Event chain: {} events, all links intact. Head hash {}",
+            head.seq, head.hash
+        ),
+        Err(e) => anyhow::bail!("Event chain did not verify: {e}"),
+    }
+    let passkeys = kh_server::auth::passkey::Passkeys::new(cfg);
+    type Row = (String, String, String, Vec<u8>, Vec<u8>, String);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, credential_json, terms_text, terms_hash, nonce, assertion_json FROM step_up_proofs ORDER BY created_at",
+    )
+    .fetch_all(store.pool())
+    .await?;
+    let mut bad = 0;
+    for (id, cred, terms_text, terms_hash, nonce, assertion) in &rows {
+        let result = match (
+            serde_json::from_str(cred),
+            <[u8; 32]>::try_from(nonce.as_slice()),
+        ) {
+            (Ok(cred), Ok(nonce)) => kh_server::auth::stepup::verify_proof(
+                &passkeys, terms_text, terms_hash, &nonce, assertion, &cred,
+            ),
+            _ => Err(kh_server::auth::stepup::ProofError::Parse),
+        };
+        if let Err(e) = result {
+            println!("Step-up {id}: {e}");
+            bad += 1;
+        }
+    }
+    println!("Step-ups: {} checked, {bad} failed.", rows.len());
+    if bad > 0 {
+        anyhow::bail!("Some step-up proofs did not verify.");
+    }
+    Ok(())
 }

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "steps.html" %}
+<section class="panel narrow">
+  <h1>Step 6: add an AI identity</h1>
+  {% if let Some((name, token)) = created %}
+  <p class="ok" role="status">{{ name }} was added. Give it this enrollment token. It is shown only once.</p>
+  <pre class="cmd" id="enrollment-token">{{ token }}</pre>
+  <p class="muted">It can't ask for anything yet: limits and requests arrive in the next release.</p>
+  {% else %}
+  <p>An AI identity is one agent, such as "Claude (server)" or "CI bot". This is optional; you can add identities later.</p>
+  {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+  <form method="post" action="/setup/identity" class="stack">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <label for="id-name">Name</label>
+    <input id="id-name" name="name" maxlength="64" required placeholder="CI bot">
+    <button type="submit">Add identity</button>
+  </form>
+  {% endif %}
+  <form method="post" action="/setup/finish" class="next">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <button type="submit" class="primary">{% if created.is_some() %}Finish setup{% else %}Skip and finish setup{% endif %}</button>
+  </form>
+</section>
+{% endblock %}

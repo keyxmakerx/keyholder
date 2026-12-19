@@ -1,0 +1,192 @@
+// The whole first run in Chromium with a CDP virtual authenticator: setup code, owner passkey, alerts with a
+// real test delivery, recovery sheet, an AI identity, logout and passkey login, a step-up, the recovery CLI,
+// and `keyholder verify`. Afterwards the server log is checked for every secret the run produced.
+
+import { test, expect } from "@playwright/test";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, createWriteStream } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import http from "node:http";
+
+const PORT = 18080 + Math.floor(Math.random() * 1000);
+const ORIGIN = `http://localhost:${PORT}`;
+const BIN = resolve(process.env.KH_BIN || "../../target/debug/keyholder");
+const DATA = mkdtempSync(join(tmpdir(), "kh-e2e-"));
+const LOG = join(DATA, "server.log");
+const ENV = { ...process.env, KH_ORIGIN: ORIGIN, KH_BIND: `127.0.0.1:${PORT}`, KH_DATA_DIR: DATA };
+
+const secrets = [];
+let server;
+let hook;
+const delivered = [];
+
+const cli = (args, input) => execFileSync(BIN, args, { env: ENV, input, encoding: "utf8" });
+
+async function waitForServer() {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const r = await fetch(`${ORIGIN}/healthz`);
+      if (r.ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("server did not start");
+}
+
+async function addAuthenticator(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  return { cdp, authenticatorId };
+}
+
+// Every request the page makes must stay on Keyholder's own origin, and the CSP must never fire.
+function watch(page) {
+  const problems = [];
+  page.on("request", (r) => {
+    if (!r.url().startsWith(ORIGIN)) problems.push(`off-origin request: ${r.url()}`);
+  });
+  page.on("console", (m) => {
+    if (/Content Security Policy|Refused to/i.test(m.text())) problems.push(`CSP: ${m.text()}`);
+  });
+  return problems;
+}
+
+test.beforeAll(async () => {
+  const out = createWriteStream(LOG);
+  server = spawn(BIN, ["serve"], { env: ENV, stdio: ["ignore", "pipe", "pipe"] });
+  server.stdout.pipe(out);
+  server.stderr.pipe(out);
+  await waitForServer();
+  hook = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      delivered.push({ url: req.url, body });
+      res.end("ok");
+    });
+  });
+  await new Promise((r) => hook.listen(0, "127.0.0.1", r));
+});
+
+test.afterAll(async () => {
+  server?.kill();
+  hook?.close();
+});
+
+test("first run, login, step-up and recovery", async ({ browser }) => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const problems = watch(page);
+  await addAuthenticator(page);
+
+  // The setup code page; a wrong code is refused.
+  await page.goto(ORIGIN);
+  await expect(page).toHaveURL(`${ORIGIN}/setup`);
+  await expect(page.getByRole("heading", { name: "Set up Keyholder" })).toBeVisible();
+  await page.getByLabel("Setup code").fill("AAAA-BBBB-CCCC-DDDD");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("alert")).toContainText("no live setup code");
+
+  const code = cli(["setup-code"]).match(/Setup code: (\S+)/)[1];
+  secrets.push(code);
+  await page.getByLabel("Setup code").fill(code);
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  // Step 1: the owner, with a discoverable passkey and user verification.
+  await expect(page).toHaveURL(`${ORIGIN}/setup/owner`);
+  await page.getByLabel("Your name").fill("Sam Owner");
+  await page.getByRole("button", { name: "Create a passkey" }).click();
+
+  // Step 4: an alert channel, with a test that really arrives.
+  await expect(page).toHaveURL(`${ORIGIN}/setup/alerts`);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Continue" })).toHaveCount(0);
+  const hookPath = "/hook/super-secret-webhook-token";
+  secrets.push("super-secret-webhook-token");
+  await page.getByLabel("Name", { exact: true }).fill("Test receiver");
+  await page.getByLabel("URL").fill(`http://127.0.0.1:${hook.address().port}${hookPath}`);
+  await page.getByRole("button", { name: "Add channel" }).click();
+  await expect(page.getByText("super-secret-webhook-token")).toHaveCount(0);
+  await page.getByRole("button", { name: "Send a test" }).click();
+  await expect(page.getByRole("status")).toContainText("Sent a test");
+  expect(delivered.some((d) => d.url === hookPath && d.body.includes("Keyholder test alert"))).toBe(true);
+  await page.getByRole("link", { name: "Continue" }).click();
+
+  // Step 5: the recovery sheet.
+  await expect(page).toHaveURL(`${ORIGIN}/setup/recovery`);
+  const recoveryCode = (await page.locator("#recovery-code").textContent()).trim();
+  expect(recoveryCode).toMatch(/^([0-9A-Z]{4}-){5}[0-9A-Z]{4}$/);
+  secrets.push(recoveryCode);
+  await page.getByLabel("I printed or saved this sheet").check();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  // Step 6: an AI identity, whose token is shown once.
+  await expect(page).toHaveURL(`${ORIGIN}/setup/identity`);
+  await page.getByLabel("Name").fill("CI bot");
+  await page.getByRole("button", { name: "Add identity" }).click();
+  const token = (await page.locator("#enrollment-token").textContent()).trim();
+  expect(token).toMatch(/^kh_/);
+  secrets.push(token);
+  await page.getByRole("button", { name: "Finish setup" }).click();
+  await expect(page.getByText("Keys out")).toBeVisible();
+
+  // Log out, and back in with the passkey and no username.
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/login`);
+  await page.getByRole("button", { name: "Log in with a passkey" }).click();
+  await expect(page.getByText("Keys out")).toBeVisible();
+
+  // A step-up: the exact terms are shown, and a fresh tap replaces the recovery code.
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Make a new recovery code" }).click();
+  await expect(page.locator("#terms")).toContainText("recovery.rotate");
+  await expect(page.locator("#new-recovery-code")).toContainText("New recovery code");
+  const rotated = (await page.locator("#new-recovery-code").textContent()).match(/New recovery code: (\S+)/)[1];
+  secrets.push(rotated);
+  await expect(page.locator("#terms-list")).toContainText("Sam Owner");
+
+  // The old recovery code no longer works; the new one does, once, from inside the container.
+  expect(() => cli(["recover"], `${recoveryCode}\n`)).toThrow();
+  const out = cli(["recover"], `${rotated}\n`);
+  const link = out.match(/(http:\/\/\S+\/recover\/\S+)/)[1];
+  secrets.push(link.split("/recover/")[1]);
+  expect(() => cli(["recover"], `${rotated}\n`)).toThrow();
+
+  // Recovery in a fresh browser with a new authenticator, as if every old passkey were lost.
+  const lost = await browser.newContext();
+  const page2 = await lost.newPage();
+  const problems2 = watch(page2);
+  await addAuthenticator(page2);
+  await page2.goto(link);
+  await page2.getByRole("button", { name: "Create a new passkey" }).click();
+  await expect(page2).toHaveURL(`${ORIGIN}/settings`);
+  await expect(page2.locator("#passkeys")).toContainText("Added by recovery");
+  // The link worked once.
+  await page2.goto(link);
+  await expect(page2.getByRole("alert")).toContainText("used or has expired");
+  expect(delivered.some((d) => d.body.includes("passkey added through recovery"))).toBe(true);
+
+  expect(problems).toEqual([]);
+  expect(problems2).toEqual([]);
+
+  // The chain is intact and the step-up signature re-verifies from the database alone.
+  const verify = cli(["verify"]);
+  expect(verify).toContain("all links intact");
+  expect(verify).toContain("Step-ups: 1 checked, 0 failed.");
+
+  // Nothing secret reached the server log.
+  const log = readFileSync(LOG, "utf8");
+  expect(log.length).toBeGreaterThan(0);
+  for (const s of secrets) expect(log).not.toContain(s);
+});

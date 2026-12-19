@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "steps.html" %}
+<section class="panel">
+  <h1>Step 4: set up alerts</h1>
+  <p>Keyholder tells you when something needs you or goes wrong. Add at least one channel and send a test.</p>
+  {% if let Some(m) = message %}<p class="ok" role="status">{{ m }}</p>{% endif %}
+  {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+  {% if !channels.is_empty() %}
+  <table class="list">
+    <thead><tr><th>Name</th><th>Kind</th><th>Where</th><th>Test</th><th></th></tr></thead>
+    <tbody>
+    {% for ch in channels %}
+      <tr>
+        <td>{{ ch.name }}</td>
+        <td>{{ ch.kind }}</td>
+        <td class="mono">{{ ch.url }}</td>
+        <td><span class="badge badge-{{ ch.status }}">{% if ch.status == "ok" %}Arrived{% elif ch.status == "failed" %}Failed{% else %}Not sent{% endif %}</span></td>
+        <td class="actions">
+          <form method="post" action="/setup/alerts/test" class="inline">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+            <button type="submit">Send a test</button>
+          </form>
+          <form method="post" action="/setup/alerts/remove" class="inline">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+            <button type="submit" class="link">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <form method="post" action="/setup/alerts/add" class="stack">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <fieldset>
+      <legend>Kind</legend>
+      <label class="choice"><input type="radio" name="kind" value="webhook" checked> Webhook (Discord, Slack or any JSON receiver)</label>
+      <label class="choice"><input type="radio" name="kind" value="ntfy"> ntfy topic</label>
+    </fieldset>
+    <label for="ch-name">Name</label>
+    <input id="ch-name" name="name" required maxlength="64" placeholder="My phone">
+    <label for="ch-url">URL</label>
+    <input id="ch-url" name="url" required maxlength="2000" class="mono" spellcheck="false" inputmode="url"
+           placeholder="https://ntfy.example.internal/keyholder">
+    <p class="muted">Use https. Plain http is accepted only to a private IP address. The URL is never shown again in full.</p>
+    <button type="submit">Add channel</button>
+  </form>
+  <div class="next">
+    {% if can_continue %}
+    <a class="button primary" href="/setup/recovery">Continue</a>
+    {% else %}
+    <button type="button" class="primary" disabled>Continue</button>
+    <span class="muted">Send a test that arrives to continue.</span>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

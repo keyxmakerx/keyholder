@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "steps.html" %}
+<section class="panel narrow">
+  <h1>Step 1: create the owner</h1>
+  <p>The owner sets limits and settings, and approves requests. You log in with a passkey, not a password.</p>
+  {% if require_uv %}
+  <p class="muted">Your authenticator will ask for a PIN, fingerprint or face, every time. That is on by default.</p>
+  {% else %}
+  <p class="warn">PIN and fingerprint checks are switched off on this instance (keyholder no-pin).</p>
+  {% endif %}
+  <form id="owner-form" class="stack">
+    <label for="name">Your name</label>
+    <input id="name" name="name" required maxlength="64" autocomplete="name">
+    <button type="submit" class="primary" id="create-passkey">Create a passkey</button>
+  </form>
+  <p class="error" role="alert" id="error" hidden></p>
+</section>
+{% endblock %}
