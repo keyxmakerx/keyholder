@@ -64,3 +64,19 @@ jobs:
           persist-credentials: false
       - run: cargo install cargo-audit --locked
       - run: cargo audit --deny warnings
+
+  fuzz:
+    name: fuzz (smoke)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - name: Run each target for 30 seconds
+        working-directory: fuzz
+        run: |
+          for t in $(cargo +nightly fuzz list); do
+            cargo +nightly fuzz run "$t" -- -max_total_time=30
+          done
