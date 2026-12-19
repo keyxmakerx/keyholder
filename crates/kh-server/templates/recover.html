@@ -1,13 +1,16 @@
 {% extends "base.html" %}
+{% block page_mod %} kh-page--narrow{% endblock %}
 {% block content %}
-<section class="panel narrow">
+<div class="kh-stack">
   <h1>Recover access</h1>
   {% if valid %}
   <p>Create a new passkey for {{ name }}. This link works once.</p>
-  <button type="button" class="primary" id="recover" data-token="{{ token }}">Create a new passkey</button>
-  <p class="error" role="alert" id="error" hidden></p>
-  {% else %}
-  <p class="error" role="alert">This recovery link was used or has expired. Run <code>keyholder recover</code> again.</p>
   {% endif %}
-</section>
+</div>
+{% if valid %}
+<div class="kh-row"><button type="button" class="kh-btn kh-btn--solid" id="recover" data-token="{{ token }}">Create a new passkey</button></div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
+{% else %}
+<div class="kh-flag" role="alert"><p>This recovery link was used or has expired.</p><p>Run <code>keyholder recover</code> again on the Keyholder host.</p></div>
+{% endif %}
 {% endblock %}

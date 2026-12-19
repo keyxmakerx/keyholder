@@ -1,38 +1,58 @@
 {% extends "base.html" %}
 {% block content %}
-<section class="panel">
+<div class="kh-stack">
   <h1>Settings</h1>
-  <h2>Your passkeys</h2>
-  <p class="muted">{{ name }}.
-    {% if require_uv %}Every tap needs a PIN or fingerprint.{% else %}<span class="warn">PIN and fingerprint checks are off (keyholder no-pin).</span>{% endif %}
-    Adding or removing a passkey needs a fresh tap.</p>
-  <table class="list" id="passkeys">
-    <thead><tr><th>Name</th><th>Added</th><th>Last used</th><th>PIN at setup</th><th></th></tr></thead>
-    <tbody>
-    {% for k in passkeys %}
-      <tr data-passkey="{{ k.id }}">
-        <td>{{ k.nickname }}</td>
-        <td>{{ k.created_at }}</td>
-        <td>{% if let Some(t) = k.last_used_at %}{{ t }}{% else %}never{% endif %}</td>
-        <td>{% if k.registered_with_uv %}yes{% else %}no{% endif %}</td>
-        <td>{% if passkeys.len() > 1 %}<button type="button" class="link remove-passkey" data-id="{{ k.id }}">Remove</button>{% endif %}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  <form id="add-passkey" class="stack">
-    <label for="nickname">New passkey name</label>
-    <input id="nickname" name="nickname" required maxlength="64" placeholder="Phone">
-    <button type="submit">Add a passkey</button>
-  </form>
-  <h2>Recovery code</h2>
-  <p>Make a new recovery code. The old one stops working.</p>
-  <button type="button" id="rotate-recovery">Make a new recovery code</button>
-  <pre class="cmd" id="new-recovery-code" hidden></pre>
-  <div id="terms" class="terms" hidden>
-    <h3>You are approving</h3>
-    <dl id="terms-list"></dl>
+  <p class="kh-muted">Signed in as {{ name }}.</p>
+</div>
+
+<section class="kh-stack" aria-labelledby="pk-h">
+  <div class="kh-panel__head">
+    <h2 id="pk-h">Your passkeys</h2>
+    <span class="kh-small kh-muted">Adding or removing a passkey needs a fresh tap.</span>
   </div>
-  <p class="error" role="alert" id="error" hidden></p>
+  {% if require_uv %}
+  <p class="kh-small kh-muted">Every tap needs a PIN or fingerprint.</p>
+  {% else %}
+  <div class="kh-flag"><p>PIN and fingerprint checks are off on this instance (keyholder no-pin).</p></div>
+  {% endif %}
+  <div class="kh-table-wrap">
+    <table class="kh-table" id="passkeys">
+      <thead><tr><th scope="col">Name</th><th scope="col">Added</th><th scope="col">Last used</th><th scope="col">PIN at setup</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
+      <tbody>
+      {% for k in passkeys %}
+        <tr data-passkey="{{ k.id }}">
+          <th scope="row">{{ k.nickname }}</th>
+          <td class="kh-date">{{ k.created_at }}</td>
+          <td class="kh-date">{% if let Some(t) = k.last_used_at %}{{ t }}{% else %}never{% endif %}</td>
+          <td>{% if k.registered_with_uv %}yes{% else %}no{% endif %}</td>
+          <td>{% if passkeys.len() > 1 %}<button type="button" class="kh-btn kh-btn--small kh-btn--quiet remove-passkey" data-id="{{ k.id }}">Remove</button>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form id="add-passkey" class="kh-row">
+    <div class="kh-field">
+      <label for="nickname">New passkey name</label>
+      <span class="kh-inline">
+        <input type="text" id="nickname" name="nickname" required maxlength="64" placeholder="Phone">
+        <button type="submit" class="kh-btn">Add a passkey</button>
+      </span>
+    </div>
+  </form>
 </section>
+
+<section class="kh-stack" aria-labelledby="rc-h">
+  <h2 id="rc-h">Recovery code</h2>
+  <p>Make a new recovery code. The old one stops working.</p>
+  <div class="kh-row"><button type="button" class="kh-btn" id="rotate-recovery">Make a new recovery code</button></div>
+  <pre id="new-recovery-code" class="kh-secret" hidden></pre>
+</section>
+
+<section id="terms" class="kh-panel kh-panel--needs kh-stack" aria-labelledby="terms-h" hidden>
+  <h2 id="terms-h" class="kh-h3">You are approving</h2>
+  <p class="kh-small kh-muted">Your passkey signs exactly these terms. Keyholder checks them again before it makes the change.</p>
+  <dl class="kh-facts" id="terms-list"></dl>
+</section>
+<div class="kh-flag" role="alert" id="error" hidden></div>
 {% endblock %}

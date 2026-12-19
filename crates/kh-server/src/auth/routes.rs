@@ -302,7 +302,14 @@ async fn step_up_finish(
             "The passkey signed something other than these terms.",
         ));
     }
+    let uv_required =
+        crate::auth::passkey::Passkeys::state_requires_uv(&c.state_json).ok_or_else(bad_state)?;
     let (key, uv) = verify_assertion(&app, &person, &c.state_json, &body.credential).await?;
+    if uv_required && !uv {
+        return Err(AppError::forbidden(
+            "This approval needs your PIN or fingerprint on the passkey.",
+        ));
+    }
 
     // From here on, one write transaction: rebuild the terms, compare, record the proof, apply. Nothing can
     // change what the terms describe between the comparison and the change.
@@ -334,8 +341,8 @@ async fn step_up_finish(
     let proof_id = crate::util::new_id("su");
     sqlx::query(
         "INSERT INTO step_up_proofs (id, person_id, passkey_id, credential_json, action, subject, terms_text,
-           terms_hash, nonce, assertion_json, assertion_hash, user_verified, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           terms_hash, nonce, assertion_json, assertion_hash, user_verified, uv_required, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&proof_id)
     .bind(person.to_string())
@@ -349,6 +356,7 @@ async fn step_up_finish(
     .bind(&assertion_json)
     .bind(assertion_hash.as_slice())
     .bind(i64::from(uv))
+    .bind(i64::from(uv_required))
     .bind(crate::util::now_rfc3339())
     .execute(tx.conn())
     .await?;

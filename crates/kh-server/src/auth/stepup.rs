@@ -169,9 +169,12 @@ pub enum ProofError {
     Parse,
     #[error("the signature does not verify with the passkey's public key")]
     Signature,
+    #[error("user verification was required but the authenticator data does not show it")]
+    UserVerification,
 }
 
-/// Re-verifies a stored step-up: the terms hash, the challenge derivation, and the signature itself.
+/// Re-verifies a stored step-up: the terms hash, the challenge derivation, user verification when the
+/// ceremony required it, and the signature itself.
 pub fn verify_proof(
     passkeys: &Passkeys,
     terms_text: &str,
@@ -179,6 +182,7 @@ pub fn verify_proof(
     nonce: &[u8; 32],
     assertion_json: &str,
     credential: &Credential,
+    uv_required: bool,
 ) -> Result<(), ProofError> {
     let th = terms_hash(terms_text);
     if th.as_slice() != stored_terms_hash {
@@ -190,11 +194,23 @@ pub fn verify_proof(
     if signed_challenge(&rsp).as_deref() != Some(b64url(&ch).as_str()) {
         return Err(ProofError::Challenge);
     }
+    // When the ceremony demanded user verification, the signed authenticator data must say it happened
+    // (flags byte, bit 2). webauthn-rs checks this too under a Required policy; checking it here keeps the
+    // rule visible.
+    if uv_required
+        && rsp
+            .response
+            .authenticator_data
+            .get(32)
+            .is_none_or(|flags| flags & 0x04 == 0)
+    {
+        return Err(ProofError::UserVerification);
+    }
     // The counter has moved on since; check the signature against a copy with no counter history.
     let mut cred = credential.clone();
     cred.counter = 0;
     let (_, state) = passkeys
-        .start_bound(vec![cred.clone()], false, ch)
+        .start_bound(vec![cred.clone()], uv_required, ch)
         .map_err(|_| ProofError::Signature)?;
     passkeys
         .finish(&rsp, &state, &cred)
