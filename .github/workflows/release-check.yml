@@ -56,4 +56,4 @@ jobs:
       - name: The image runs as non-root on a read-only filesystem
         run: |
           [ "$(docker image inspect keyholder:check --format '{{.Config.User}}')" = "65532:65532" ]
-          docker run --rm --read-only --cap-drop ALL --network none keyholder:check
+          docker run --rm --read-only --cap-drop ALL --network none keyholder:check --version | grep -q '^keyholder '
