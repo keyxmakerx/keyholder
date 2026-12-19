@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Probes the OpenBao behaviour that decision 0001 relies on.
+#
+# Run against a throwaway dev server only:
+#   bao server -dev -dev-root-token-id=root -dev-listen-address=127.0.0.1:8200
+#   BAO_ADDR=http://127.0.0.1:8200 tests/vault-probe/probe.sh
+#
+# Exits non-zero if any expectation fails.
+set -euo pipefail
+
+: "${BAO_ADDR:=http://127.0.0.1:8200}"
+ROOT="${BAO_ROOT_TOKEN:-root}"
+API="$BAO_ADDR/v1"
+FAIL=0
+
+req() { # req TOKEN METHOD PATH [JSON] -> prints HTTP status, body to $BODY_FILE
+  local token=$1 method=$2 path=$3 data=${4:-}
+  BODY_FILE=$(mktemp)
+  curl -sS -o "$BODY_FILE" -w '%{http_code}' -H "X-Vault-Token: $token" -X "$method" \
+    ${data:+-d "$data"} "$API/$path"
+}
+body() { cat "$BODY_FILE"; }
+json() { python3 -c "import json,sys; d=json.load(open('$BODY_FILE')); print($1)"; }
+expect() { # expect NAME WANT GOT
+  if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: want $2, got $3"; FAIL=1; fi
+}
+mint() { # mint TOKEN PATH JSON -> sets TOK and ACC
+  req "$1" POST "$2" "$3" >/dev/null
+  TOK=$(json 'd["auth"]["client_token"]'); ACC=$(json 'd["auth"]["accessor"]')
+}
+uses() { req "$ROOT" POST auth/token/lookup-accessor "{\"accessor\":\"$1\"}" >/dev/null; json 'd["data"]["num_uses"]'; }
+
+# --- layout (what the owner's setup script would do) ---
+req "$ROOT" POST sys/mounts/kv '{"type":"kv","options":{"version":"2"}}' >/dev/null
+req "$ROOT" GET sys/auth >/dev/null
+TOKEN_AUTH=$(json 'd["token/"]["accessor"]')
+policy() { python3 -c 'import json,sys; print(json.dumps({"policy": sys.stdin.read()}))'; }
+req "$ROOT" PUT sys/policies/acl/kh-loan-read "$(policy <<P
+path "kv/data/kh/{{identity.entity.aliases.$TOKEN_AUTH.name}}" { capabilities = ["read"] }
+P
+)" >/dev/null
+req "$ROOT" POST auth/token/roles/kh-loan '{"allowed_policies":["kh-loan-read"],"disallowed_policies":["root","default"],"allowed_entity_aliases":["k_*"],"orphan":true,"renewable":false,"token_no_default_policy":true,"token_explicit_max_ttl":"24h"}' >/dev/null
+req "$ROOT" PUT sys/policies/acl/keyholder "$(policy <<'P'
+path "auth/token/create/kh-loan"  { capabilities = ["update"] }
+path "auth/token/lookup-accessor" { capabilities = ["update"] }
+path "auth/token/revoke-accessor" { capabilities = ["update"] }
+path "kv/data/kh/*"               { capabilities = ["create", "update"] }
+path "kv/metadata/kh/*"           { capabilities = ["delete", "list"] }
+P
+)" >/dev/null
+mint "$ROOT" auth/token/create '{"policies":["keyholder"],"no_default_policy":true,"ttl":"1h"}'; KH=$TOK
+
+echo "== Keyholder's own token"
+expect "writes a key"                    200 "$(req "$KH" POST kv/data/kh/k_a '{"data":{"value":"A"}}')"
+req "$KH" POST kv/data/kh/k_b '{"data":{"value":"B"}}' >/dev/null
+expect "cannot read a key"               403 "$(req "$KH" GET kv/data/kh/k_a)"
+expect "cannot write a policy"           403 "$(req "$KH" PUT sys/policies/acl/kh-loan-x "$(echo 'path "*" {capabilities=["read"]}' | policy)")"
+expect "cannot ask the role for root"    400 "$(req "$KH" POST auth/token/create/kh-loan '{"policies":["root"],"entity_alias":"k_a"}')"
+expect "cannot use an alias outside k_*" 400 "$(req "$KH" POST auth/token/create/kh-loan '{"entity_alias":"admin"}')"
+
+echo "== A loan token for k_a"
+mint "$KH" auth/token/create/kh-loan '{"entity_alias":"k_a","num_uses":3,"ttl":"10m","meta":{"loan":"L1"}}'
+expect "starts with 3 uses"              3   "$(uses "$ACC")"
+expect "lookup by accessor uses none"    3   "$(uses "$ACC")"
+expect "reads k_a"                       200 "$(req "$TOK" GET kv/data/kh/k_a)"
+expect "cannot read k_b"                 403 "$(req "$TOK" GET kv/data/kh/k_b)"
+expect "the denied read used one"        1   "$(uses "$ACC")"
+expect "last use works"                  200 "$(req "$TOK" GET kv/data/kh/k_a)"
+expect "spent token is refused"          403 "$(req "$TOK" GET kv/data/kh/k_a)"
+expect "spent token's accessor is gone"  400 "$(req "$ROOT" POST auth/token/lookup-accessor "{\"accessor\":\"$ACC\"}")"
+
+echo "== Take-back"
+mint "$KH" auth/token/create/kh-loan '{"entity_alias":"k_a","num_uses":5,"ttl":"10m"}'
+expect "revoke by accessor"              204 "$(req "$KH" POST auth/token/revoke-accessor "{\"accessor\":\"$ACC\"}")"
+expect "revoked token is refused"        403 "$(req "$TOK" GET kv/data/kh/k_a)"
+
+echo "== Hostile alias names fail closed"
+for alias in 'k_*' 'k_a/../k_b' 'k_a/x'; do
+  mint "$KH" auth/token/create/kh-loan "{\"entity_alias\":\"$alias\",\"num_uses\":3,\"ttl\":\"5m\"}"
+  got=$(req "$TOK" GET kv/data/kh/k_b)
+  [[ "$got" == 200 ]] && expect "alias $alias cannot read k_b" "not 200" "$got" || echo "ok   alias $alias cannot read k_b ($got)"
+done
+
+echo "== Name-scoped policy delegation is root (why Keyholder never writes policies)"
+req "$ROOT" PUT sys/policies/acl/kh-delegator "$(policy <<'P'
+path "sys/policies/acl/kh-loan-*"     { capabilities = ["create", "update"] }
+path "auth/token/create/kh-delegated" { capabilities = ["update"] }
+P
+)" >/dev/null
+req "$ROOT" POST auth/token/roles/kh-delegated '{"allowed_policies_glob":["kh-loan-*"],"orphan":true}' >/dev/null
+mint "$ROOT" auth/token/create '{"policies":["kh-delegator"],"no_default_policy":true,"ttl":"1h"}'; DEL=$TOK
+req "$DEL" PUT sys/policies/acl/kh-loan-evil "$(echo 'path "*" { capabilities = ["create","read","update","delete","list","sudo"] }' | policy)" >/dev/null
+mint "$DEL" auth/token/create/kh-delegated '{"policies":["kh-loan-evil"],"ttl":"5m"}'
+expect "delegated token reads any key (root)" 200 "$(req "$TOK" GET kv/data/kh/k_b)"
+
+exit $FAIL

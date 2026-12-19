@@ -1,0 +1,17 @@
+[package]
+name = "kh-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "kh"
+path = "src/main.rs"
+
+[dependencies]
