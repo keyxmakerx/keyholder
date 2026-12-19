@@ -67,6 +67,10 @@ pub const KINDS: &[&str] = &[
     "setup.code_used",
     "setup.completed",
     "setup.owner_created",
+    "vault.sealed",
+    "vault.uninitialized",
+    "vault.unreachable",
+    "vault.unsealed",
 ];
 
 #[cfg(test)]

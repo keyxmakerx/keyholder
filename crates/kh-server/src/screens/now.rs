@@ -166,6 +166,8 @@ pub struct Feed {
 #[template(path = "home.html")]
 struct NowPage {
     c: Chrome,
+    /// Why nothing can be lent right now, when the vault is not ready (the seal watcher's banner).
+    vault: Option<&'static str>,
     halt: Option<&'static str>,
     asks: Vec<Ask>,
     out: Vec<Out>,
@@ -210,6 +212,10 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         .collect();
     page(&NowPage {
         c: chrome(&app, "Now", "home", &s).await?,
+        vault: app
+            .seal
+            .as_ref()
+            .and_then(|rx| crate::seal::banner(*rx.borrow())),
         halt: halt_note(&app).await,
         asks,
         out,
@@ -276,4 +282,40 @@ pub async fn shut_down(State(app): State<AppState>, s: Session) -> AppResult<Res
         "next": "/",
     }))
     .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kh_vault::health::SealState;
+
+    fn render(vault: Option<&'static str>) -> String {
+        let c = Chrome {
+            title: "Now".into(),
+            csrf: String::new(),
+            page: "home",
+            signed_in: true,
+            waiting: 0,
+        };
+        NowPage {
+            c,
+            vault,
+            halt: None,
+            asks: Vec::new(),
+            out: Vec::new(),
+            hero_s: String::new(),
+            back: Vec::new(),
+            feed: Vec::new(),
+        }
+        .render()
+        .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_banner_shows_only_when_the_vault_is_not_ready() {
+        assert!(!render(crate::seal::banner(SealState::Unsealed)).contains(r#"data-vault="down""#));
+        let sealed = render(crate::seal::banner(SealState::Sealed));
+        assert!(sealed.contains(r#"data-vault="down""#));
+        assert!(sealed.contains("The vault is sealed."));
+    }
 }
