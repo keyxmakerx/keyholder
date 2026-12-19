@@ -1,0 +1,440 @@
+//! Taking back: take-back by a person, return by the identity, expiry, the revocation queue,
+//! taking everything from one identity, and "Shut it all down". Spec 4.5.
+//!
+//! The database is updated first, then the token file is deleted, then the vault revokes by
+//! accessor. The revocation is queued in the same transaction that ends the loan; draining the
+//! queue marks each row done once the vault has revoked the token or no longer knows it. While
+//! anything is queued, nothing is lent or read.
+
+use kh_core::event::Actor;
+use kh_core::id::{IdentityId, LoanId, PersonId, RequestId};
+use kh_core::model::{LoanEnd, LoanState};
+use kh_store::WriteTx;
+use kh_store::rows::{self, RequestEnd};
+use sqlx::Row;
+
+use crate::error::LendError;
+use crate::views::{self, LoanView, Revocation};
+use crate::{Backend, Lender, event, pause_identity_in};
+
+/// What a drain of the revocation queue did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    /// Revoked, or already gone at the vault.
+    pub done: u32,
+    /// Still queued.
+    pub left: u32,
+}
+
+/// What "Shut it all down" did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShutdownReport {
+    /// Loans taken back.
+    pub loans: u32,
+    /// Requests swept.
+    pub requests: u32,
+    /// Identities paused.
+    pub identities: u32,
+    /// Whether the vault confirmed it is sealed.
+    pub sealed: bool,
+}
+
+/// The reason written on every identity paused by "Shut it all down".
+pub const SHUTDOWN_PAUSE: &str = "Shut it all down";
+
+/// Queues the revocation of an ended loan's token, in `tx`. Lending halts until the queue drains.
+///
+/// # Errors
+///
+/// Fails unless the loan has ended and `accessor` is its accessor.
+pub async fn queue_revocation(
+    tx: &mut WriteTx,
+    loan: LoanId,
+    accessor: &str,
+    now: i64,
+) -> Result<(), LendError> {
+    sqlx::query(
+        "INSERT INTO revocations (loan_id, accessor, queued_at) VALUES (?, ?, ?)
+         ON CONFLICT (loan_id) DO NOTHING",
+    )
+    .bind(loan.to_string())
+    .bind(accessor)
+    .bind(now)
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Ends one open loan in `tx` and queues its revocation. Returns false if it had ended.
+async fn end_in(
+    tx: &mut WriteTx,
+    loan: LoanId,
+    reason: LoanEnd,
+    by: Actor,
+    now: i64,
+) -> Result<bool, LendError> {
+    let accessor: Option<String> =
+        sqlx::query_scalar("SELECT token_accessor FROM loans WHERE id = ? AND state <> 'ended'")
+            .bind(loan.to_string())
+            .fetch_optional(tx.conn())
+            .await?
+            .flatten();
+    if rows::end_loan(tx.conn(), loan, reason, by, now)
+        .await
+        .is_err()
+    {
+        return Ok(false);
+    }
+    tx.append_event(
+        event("loan.ended", by)
+            .subject(loan)
+            .with("reason", reason.as_str()),
+    )
+    .await?;
+    if let Some(a) = accessor {
+        queue_revocation(tx, loan, &a, now).await?;
+    }
+    Ok(true)
+}
+
+impl<B: Backend> Lender<B> {
+    /// Ends a loan, deletes its token file and revokes it, queuing the revocation if the vault
+    /// cannot be reached.
+    pub(crate) async fn end_loan(
+        &self,
+        loan: LoanId,
+        reason: LoanEnd,
+        by: Actor,
+    ) -> Result<Revocation, LendError> {
+        let now = self.now();
+        let mut tx = self.store().begin_write().await?;
+        let had_token: Option<String> =
+            sqlx::query_scalar("SELECT token_accessor FROM loans WHERE id = ?")
+                .bind(loan.to_string())
+                .fetch_optional(tx.conn())
+                .await?
+                .flatten();
+        if !end_in(&mut tx, loan, reason, by, now).await? {
+            return Err(LendError::LoanEnded);
+        }
+        tx.commit().await?;
+        self.inner.decided.notify_waiters();
+        let _ = self.backend().delete_token(loan);
+        if had_token.is_none() {
+            return Ok(Revocation::NoToken);
+        }
+        self.drain_revocations().await?;
+        let done: Option<i64> =
+            sqlx::query_scalar("SELECT done_at FROM revocations WHERE loan_id = ?")
+                .bind(loan.to_string())
+                .fetch_optional(self.store().pool())
+                .await?
+                .flatten();
+        Ok(if done.is_some() {
+            Revocation::Revoked
+        } else {
+            Revocation::Queued
+        })
+    }
+
+    /// A person takes a loan back. Needs no step-up.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::NotFound`]; [`LendError::LoanEnded`].
+    pub async fn take_back(
+        &self,
+        loan: LoanId,
+        by: PersonId,
+    ) -> Result<(LoanView, Revocation), LendError> {
+        self.loan_exists(loan, None).await?;
+        let r = self
+            .end_loan(loan, LoanEnd::TakenBack, Actor::Person(by))
+            .await?;
+        Ok((self.loan_view(loan).await?, r))
+    }
+
+    /// The identity gives its own loan back early. Works while paused or halted.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::NotFound`] for another identity's loan or none; [`LendError::LoanEnded`].
+    pub async fn return_loan(
+        &self,
+        identity: IdentityId,
+        loan: LoanId,
+    ) -> Result<(LoanView, Revocation), LendError> {
+        self.loan_exists(loan, Some(identity)).await?;
+        let r = self
+            .end_loan(loan, LoanEnd::Returned, Actor::Identity(identity))
+            .await?;
+        Ok((self.loan_view(loan).await?, r))
+    }
+
+    async fn loan_exists(
+        &self,
+        loan: LoanId,
+        identity: Option<IdentityId>,
+    ) -> Result<LoanView, LendError> {
+        let l = self.loan_view(loan).await?;
+        if identity.is_some_and(|i| i != l.identity) {
+            return Err(LendError::NotFound);
+        }
+        if l.state == LoanState::Ended {
+            return Err(LendError::LoanEnded);
+        }
+        Ok(l)
+    }
+
+    async fn loan_view(&self, loan: LoanId) -> Result<LoanView, LendError> {
+        let mut conn = self.store().pool().acquire().await?;
+        views::loan(&mut conn, loan)
+            .await?
+            .ok_or(LendError::NotFound)
+    }
+
+    /// Tries every queued revocation once. Lending stays halted while any is left.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn drain_revocations(&self) -> Result<DrainReport, LendError> {
+        let _one = self.inner.draining.lock().await;
+        // While the vault is sealed or away, nothing is tried; the next sweep tries again.
+        if self.backend().state() != crate::VaultState::Ready {
+            let left: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM revocations WHERE done_at IS NULL")
+                    .fetch_one(self.store().pool())
+                    .await?;
+            return Ok(DrainReport {
+                done: 0,
+                left: u32::try_from(left).unwrap_or(u32::MAX),
+            });
+        }
+        let rows = sqlx::query(
+            "SELECT loan_id, accessor FROM revocations WHERE done_at IS NULL ORDER BY queued_at",
+        )
+        .fetch_all(self.store().pool())
+        .await?;
+        let mut report = DrainReport::default();
+        for r in rows {
+            let loan: String = r.try_get("loan_id")?;
+            let accessor: String = r.try_get("accessor")?;
+            match self.backend().revoke(&accessor).await {
+                Ok(()) => {
+                    let mut tx = self.store().begin_write().await?;
+                    sqlx::query(
+                        "UPDATE revocations SET done_at = ?, attempts = attempts + 1, last_error = NULL
+                         WHERE loan_id = ? AND done_at IS NULL",
+                    )
+                    .bind(self.now())
+                    .bind(&loan)
+                    .execute(tx.conn())
+                    .await?;
+                    tx.append_event(event("loan.revoked", Actor::System).subject(&loan))
+                        .await?;
+                    tx.commit().await?;
+                    report.done += 1;
+                }
+                Err(e) => {
+                    let msg: String = e.message.chars().take(200).collect();
+                    sqlx::query(
+                        "UPDATE revocations SET attempts = attempts + 1, last_error = ?
+                         WHERE loan_id = ? AND done_at IS NULL",
+                    )
+                    .bind(msg)
+                    .bind(&loan)
+                    .execute(self.store().pool())
+                    .await?;
+                    report.left += 1;
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// Ends loans that ran out and requests nobody answered, then drains the revocation queue.
+    /// The server runs this every few seconds.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn sweep(&self) -> Result<DrainReport, LendError> {
+        let now = self.now();
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM loans WHERE state <> 'ended' AND expires_at <= ?")
+                .bind(now)
+                .fetch_all(self.store().pool())
+                .await?;
+        if !ids.is_empty() {
+            let mut tx = self.store().begin_write().await?;
+            for id in &ids {
+                if let Ok(l) = LoanId::parse(id) {
+                    end_in(&mut tx, l, LoanEnd::Expired, Actor::System, now).await?;
+                }
+            }
+            tx.commit().await?;
+            for id in &ids {
+                if let Ok(l) = LoanId::parse(id) {
+                    let _ = self.backend().delete_token(l);
+                }
+            }
+            self.inner.decided.notify_waiters();
+        }
+        self.expire_requests(now).await?;
+        self.drain_revocations().await
+    }
+
+    /// Takes back every loan an identity holds and expires its pending requests, after a canary
+    /// trip or a person's choice. The identity must already be paused. Safe to run twice.
+    ///
+    /// # Errors
+    ///
+    /// A database error. Revocations that fail stay queued.
+    pub async fn take_everything(
+        &self,
+        identity: IdentityId,
+        by: Actor,
+    ) -> Result<DrainReport, LendError> {
+        let now = self.now();
+        let mut tx = self.store().begin_write().await?;
+        let (loans, requests) = sweep_identity(&mut tx, Some(identity), by, now).await?;
+        tx.commit().await?;
+        for l in &loans {
+            let _ = self.backend().delete_token(*l);
+        }
+        if !loans.is_empty() || requests > 0 {
+            self.inner.decided.notify_waiters();
+        }
+        self.drain_revocations().await
+    }
+
+    /// "Shut it all down": stops lending, takes back every loan, expires every request, pauses
+    /// every identity, then seals the vault. Needs no step-up. Unsealing gives nothing back:
+    /// lending stays shut until [`Lender::reopen`], and every identity stays paused.
+    ///
+    /// The vault is sealed before the queued revocations are tried, so access ends at once; the
+    /// queue drains after the vault is unsealed, before anything can be lent again.
+    ///
+    /// # Errors
+    ///
+    /// A database error. A failure to seal is reported, not raised.
+    pub async fn shut_down(&self, by: Actor) -> Result<ShutdownReport, LendError> {
+        let now = self.now();
+        let mut tx = self.store().begin_write().await?;
+        sqlx::query(
+            "UPDATE lending_state SET shut_down_at = ?, shut_down_by = ?
+             WHERE id = 1 AND shut_down_at IS NULL",
+        )
+        .bind(now)
+        .bind(by.to_string())
+        .execute(tx.conn())
+        .await?;
+        let (loans, requests) = sweep_identity(&mut tx, None, by, now).await?;
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM identities WHERE paused_at IS NULL")
+                .fetch_all(tx.conn())
+                .await?;
+        let mut identities = 0;
+        for id in ids {
+            if let Ok(i) = IdentityId::parse(&id)
+                && pause_identity_in(&mut tx, i, by, SHUTDOWN_PAUSE, now).await?
+            {
+                identities += 1;
+            }
+        }
+        let report = ShutdownReport {
+            loans: u32::try_from(loans.len()).unwrap_or(u32::MAX),
+            requests,
+            identities,
+            sealed: false,
+        };
+        tx.append_event(
+            event("lending.shut_down", by)
+                .with("loans", report.loans)
+                .with("requests", report.requests)
+                .with("identities", report.identities),
+        )
+        .await?;
+        tx.commit().await?;
+        self.inner.decided.notify_waiters();
+        for l in &loans {
+            let _ = self.backend().delete_token(*l);
+        }
+        let sealed = self.backend().seal().await;
+        let mut ev = event("vault.seal_requested", by).with("sealed", sealed.is_ok());
+        if let Err(e) = &sealed {
+            ev = ev.with("why", e.message.as_str());
+        }
+        self.store().append_event(ev).await?;
+        Ok(ShutdownReport {
+            sealed: sealed.is_ok(),
+            ..report
+        })
+    }
+
+    /// Lets lending start again after "Shut it all down". Identities stay paused. The server must
+    /// have a fresh step-up for this.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn reopen(&self, by: PersonId) -> Result<bool, LendError> {
+        let mut tx = self.store().begin_write().await?;
+        let done = sqlx::query(
+            "UPDATE lending_state SET shut_down_at = NULL, shut_down_by = NULL
+             WHERE id = 1 AND shut_down_at IS NOT NULL",
+        )
+        .execute(tx.conn())
+        .await?;
+        let changed = done.rows_affected() == 1;
+        if changed {
+            tx.append_event(event("lending.reopened", Actor::Person(by)))
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(changed)
+    }
+}
+
+/// Ends every open loan and expires every pending request, of one identity or of all.
+async fn sweep_identity(
+    tx: &mut WriteTx,
+    identity: Option<IdentityId>,
+    by: Actor,
+    now: i64,
+) -> Result<(Vec<LoanId>, u32), LendError> {
+    let who = identity.map(|i| i.to_string());
+    let loans: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM loans WHERE state <> 'ended' AND (? IS NULL OR identity_id = ?)",
+    )
+    .bind(&who)
+    .bind(&who)
+    .fetch_all(tx.conn())
+    .await?;
+    let mut ended = Vec::with_capacity(loans.len());
+    for id in loans {
+        if let Ok(l) = LoanId::parse(&id)
+            && end_in(tx, l, LoanEnd::Shutdown, by, now).await?
+        {
+            ended.push(l);
+        }
+    }
+    let requests: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM requests WHERE state = 'pending' AND (? IS NULL OR identity_id = ?)",
+    )
+    .bind(&who)
+    .bind(&who)
+    .fetch_all(tx.conn())
+    .await?;
+    let mut n = 0;
+    for id in requests {
+        if let Ok(r) = RequestId::parse(&id) {
+            rows::end_request(tx.conn(), r, RequestEnd::Expired, now).await?;
+            tx.append_event(event("request.expired", by).subject(r).with("why", "swept"))
+                .await?;
+            n += 1;
+        }
+    }
+    Ok((ended, n))
+}

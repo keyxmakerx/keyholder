@@ -1,0 +1,29 @@
+[package]
+name = "kh-lend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22.1"
+getrandom = "0.4.4"
+kh-core = { version = "0.0.0", path = "../kh-core" }
+kh-store = { version = "0.0.0", path = "../kh-store" }
+kh-vault = { version = "0.0.0", path = "../kh-vault" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["sync", "time"] }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
+sha2 = "0.11.3"

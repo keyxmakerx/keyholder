@@ -906,10 +906,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh-lend"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.4",
+ "kh-core",
+ "kh-store",
+ "kh-vault",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "kh-noleak"
 version = "0.0.0"
 dependencies = [
  "kh-core",
+ "kh-lend",
  "kh-store",
  "serde_json",
  "sha2",
