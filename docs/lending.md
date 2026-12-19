@@ -56,6 +56,24 @@ commit.
 
 `identity.ceiling` sets an identity's ceiling with a step-up; the signed terms hold the ceiling before and after.
 
+## "Didn't work" and one retry
+
+`POST /api/v1/loans/{id}/report` with `{"outcome": "failed", "note": …}` records that a loan's key did not work
+(issue 17). An open loan ends as `returned` in the same transaction and its token is revoked as for a return; a
+loan that already ended (usually `spent`) may be reported for an hour after it ended. One report per loan
+(`loan_reports`, migration 0003). The note follows the reason rules, loses the same secret shapes as a command
+line (`kh_lend::redact::redact_note`), and stays in the report row: the `loan.reported` event holds only the
+outcome. A report changes nothing about the key, so an Exposed key stays marked as used since rotation.
+
+A person may then invite one retry of that loan with `Lending::invite_retry` (for the loan page; no step-up,
+because the retry itself needs one). The invitation (`retry_invitations`) is open for an hour and is used by the
+first request that names the failed loan's request in `retry_of`, for the same key, from the same identity. That
+request is a normal one: the ceiling, pauses and halts apply, and approval is the usual step-up. The only
+difference is that it is left out of the flood brake and the declines-in-a-row count. Its signed terms add the
+failed loan (`retry_of`, `failed_loan`, `failed_duration_secs`, `failed_uses`, `failed_uses_made`,
+`failed_note`) and what changed since it was made (`ceiling_changed_since`, `key_rotated_since`,
+`changed_since`). The database refuses any second use, any change to an invitation or report, and any delete.
+
 ## Tests
 
 `crates/kh-testkit` is test-only (`publish = false`, used only as a dev-dependency). It has a software P-256

@@ -141,6 +141,7 @@ async fn lend(e: &Env, name: &str, uses: u32) -> (kh_core::id::LoanId, Accessor)
                 duration_secs: 600,
                 uses,
                 reason: "real vault test of the lending core".into(),
+                retry_of: None,
             },
         )
         .await

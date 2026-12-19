@@ -195,6 +195,22 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
         .await
         .unwrap();
     h.observe_str("return answer", &back.body);
+    // A "didn't work" report on the ended loan, quoting the secret in a header.
+    let report = agent
+        .post(
+            &format!(
+                "/api/v1/loans/{}/report",
+                read.json().unwrap()["loan"]["id"].as_str().unwrap()
+            ),
+            &json!({
+                "outcome": "failed",
+                "note": format!("psql refused Authorization: Bearer {} with an error", flag.value()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.status, StatusCode::OK, "{}", report.body);
+    h.observe_str("report answer", &report.body);
     let refused = agent
         .post(
             "/api/v1/read",
