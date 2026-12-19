@@ -291,3 +291,167 @@ async fn the_screens_need_a_signed_in_person() {
         .unwrap();
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
 }
+
+#[tokio::test]
+async fn rotate_retry_reopen_and_resume() {
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let identity = agent.id().await.unwrap();
+    owner
+        .set_ceiling(&identity, open_ceiling(&[], &["api_key"]))
+        .await
+        .unwrap();
+    let rid = ask(&agent, 3).await;
+    let a = owner
+        .approve_new_key(
+            &rid,
+            600,
+            2,
+            "grafana/api_key",
+            "exposed",
+            "a-value-0c31-9d2a",
+        )
+        .await
+        .unwrap();
+    let loan = a["loan"].as_str().unwrap().to_owned();
+    let key = a["key"].as_str().unwrap().to_owned();
+    let read = agent
+        .post(
+            "/api/v1/read",
+            &json!({ "key": "grafana/api_key", "reason": REASON }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+
+    // While the key is out, it can't be marked rotated.
+    let r = owner
+        .browser
+        .post_form(&format!("/keys/{key}/rotated"), &[("back", "/keys")])
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // The agent says it didn't work: the loan ends, and Now offers one retry and a rotation.
+    let note = "Grafana answered 401 to the export call";
+    agent
+        .post(
+            &format!("/api/v1/loans/{loan}/report"),
+            &json!({ "outcome": "failed", "note": note }),
+        )
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let now = page(&mut owner, "/").await;
+    at(&now, note);
+    at(&now, &format!(r#"action="/loans/{loan}/retry""#));
+    at(&now, &format!(r#"action="/keys/{key}/rotated""#));
+    at(&now, "used, consider rotating");
+
+    let r = owner
+        .browser
+        .post_form(&format!("/loans/{loan}/retry"), &[])
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let now = page(&mut owner, "/").await;
+    assert!(!now.contains(&format!(r#"action="/loans/{loan}/retry""#)));
+    at(&now, "Retry allowed until");
+    let r = owner
+        .browser
+        .post_form(&format!("/loans/{loan}/retry"), &[])
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // The retry's card says what failed.
+    owner
+        .set_ceiling(&identity, open_ceiling(&[&key], &["api_key"]))
+        .await
+        .unwrap();
+    let retry = agent
+        .post(
+            "/api/v1/requests/key",
+            &json!({ "key": "grafana/api_key", "duration_secs": 600, "uses": 2, "reason": REASON, "retry_of": rid }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry.status, StatusCode::CREATED, "{}", retry.body);
+    let rid2 = retry.json().unwrap()["id"].as_str().unwrap().to_owned();
+    let card = page(&mut owner, &format!("/requests/{rid2}")).await;
+    at(&card, "You invited this retry.");
+    assert!(at(&card, "This is its claim") < at(&card, note));
+
+    // Mark rotated, from Now: no passkey, and the key no longer counts as seen.
+    let r = owner
+        .browser
+        .post_form(&format!("/keys/{key}/rotated"), &[("back", "/")])
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), "/");
+    assert_eq!(event_count(&s, "key.rotated").await, 1);
+    let keys = page(&mut owner, "/keys").await;
+    assert!(!keys.contains("used, consider rotating"));
+    at(&keys, "just now");
+
+    // Shut down, then reopen with a passkey, then resume the identity with a passkey.
+    owner
+        .browser
+        .post_json("/shutdown", &json!({}))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let now = page(&mut owner, "/").await;
+    at(&now, r#"id="reopen""#);
+    let lending = |a: Agent| async move {
+        a.get("/api/v1/whoami").await.unwrap().ok_json().unwrap()["lending"].clone()
+    };
+    assert_eq!(lending(agent.clone()).await["open"], false);
+    let (terms, fin) = owner
+        .step_up("lending.reopen", None, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(terms.to_string().contains("shut_down_by"));
+    // Unsealing is the vault's business; the fake comes back on its own.
+    s.vault.unseal();
+    let now = page(&mut owner, "/").await;
+    assert!(!now.contains(r#"id="reopen""#));
+    assert_eq!(
+        lending(agent.clone()).await,
+        json!({ "open": true, "halted": null })
+    );
+    let again = owner
+        .step_up("lending.reopen", None, json!({}), None)
+        .await
+        .unwrap_err();
+    assert!(
+        again.to_string().contains("Lending is not shut down."),
+        "{again}"
+    );
+
+    let ident = page(&mut owner, &format!("/identities/{identity}")).await;
+    at(&ident, r#"id="resume""#);
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body(1))
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let (terms, fin) = owner
+        .step_up("identity.resume", Some(&identity), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(terms.to_string().contains("CI bot"));
+    let ident = page(&mut owner, &format!("/identities/{identity}")).await;
+    assert!(!ident.contains(r#"id="resume""#));
+    ask(&agent, 1).await;
+    s.store.verify(&[]).await.unwrap();
+}

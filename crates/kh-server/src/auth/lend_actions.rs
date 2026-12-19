@@ -311,3 +311,118 @@ impl StepUpAction for IdentityCeiling {
         })
     }
 }
+
+/// Let lending start again after "Shut it all down". It gives access back, so it needs a passkey.
+/// Identities stay paused; each is resumed on its own.
+#[derive(Debug)]
+pub struct LendingReopen;
+
+impl StepUpAction for LendingReopen {
+    fn name(&self) -> &'static str {
+        "lending.reopen"
+    }
+
+    fn prepare(
+        &self,
+        _subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        Ok((None, json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        _ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let row: Option<(Option<i64>, Option<String>)> =
+                sqlx::query_as("SELECT shut_down_at, shut_down_by FROM lending_state WHERE id = 1")
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            match row {
+                Some((Some(at), Some(by))) => Ok(vec![
+                    ("shut_down_at_ms", at.to_string()),
+                    ("shut_down_by", by),
+                ]),
+                _ => Err(AppError::Conflict("Lending is not shut down.".into())),
+            }
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        _proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let reopened = l.reopen_in(tx, ctx.person).await.map_err(app_error)?;
+            Ok(json!({ "reopened": reopened }))
+        })
+    }
+}
+
+/// Resume a paused identity. It gives access back, so it needs a passkey.
+#[derive(Debug)]
+pub struct IdentityResume;
+
+impl StepUpAction for IdentityResume {
+    fn name(&self) -> &'static str {
+        "identity.resume"
+    }
+
+    fn prepare(
+        &self,
+        subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .as_deref()
+            .and_then(|s| IdentityId::parse(s).ok())
+            .ok_or_else(|| AppError::bad("Which identity?"))?;
+        Ok((Some(id.to_string()), json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = identity_id(ctx)?;
+            let row: Option<(String, Option<i64>, Option<String>)> = sqlx::query_as(
+                "SELECT name, paused_at, paused_reason FROM identities WHERE id = ?",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+            let (name, at, reason) = row.ok_or(AppError::NotFound)?;
+            let at = at.ok_or_else(|| AppError::Conflict("This identity is not paused.".into()))?;
+            Ok(vec![
+                ("identity", id.to_string()),
+                ("identity_name", name),
+                ("paused_at_ms", at.to_string()),
+                ("paused_reason", reason.unwrap_or_default()),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        _proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let id = identity_id(ctx)?;
+            let resumed = l
+                .resume_identity_in(tx, id, ctx.person)
+                .await
+                .map_err(app_error)?;
+            Ok(json!({ "identity": id.to_string(), "resumed": resumed }))
+        })
+    }
+}

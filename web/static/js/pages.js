@@ -133,6 +133,23 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // "Reopen lending" on the shut-down banner: it gives access back, so it needs a passkey.
+  const reopen = $("reopen");
+  if (reopen) {
+    reopen.addEventListener("click", async () => {
+      KH.clearError();
+      busy(reopen, true);
+      try {
+        await stepUp("lending.reopen", null, {}, { box: "reopen-terms", list: "reopen-terms-list" });
+        window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(reopen, false);
+      }
+    });
+  }
+
   if (page === "request") {
     const form = $("approve");
     const valueField = $("nk-value-field");
@@ -186,6 +203,21 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   if (page === "identity") {
+    const resume = $("resume");
+    if (resume) {
+      resume.addEventListener("click", async () => {
+        KH.clearError();
+        busy(resume, true);
+        try {
+          await stepUp("identity.resume", resume.dataset.identity, {}, { box: "resume-terms", list: "resume-terms-list" });
+          window.location.reload();
+        } catch (e) {
+          KH.showError(e);
+        } finally {
+          busy(resume, false);
+        }
+      });
+    }
     const form = $("ceiling");
     const minute = (t) => {
       const [h, m] = (t || "00:00").split(":").map(Number);

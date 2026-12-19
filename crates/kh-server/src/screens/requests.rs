@@ -48,7 +48,7 @@ fn state_words(s: &str) -> &'static str {
 #[template(path = "requests.html")]
 struct ListPage {
     c: Chrome,
-    halt: Option<&'static str>,
+    halt: Option<super::HaltView>,
     asks: Vec<Ask>,
     decided: Vec<Decided>,
 }
@@ -130,7 +130,7 @@ pub struct NewKey {
 #[template(path = "request.html")]
 struct CardPage {
     c: Chrome,
-    halt: Option<&'static str>,
+    halt: Option<super::HaltView>,
     id: String,
     who: String,
     eyebrow: String,
@@ -422,6 +422,23 @@ pub async fn card(
         }
     };
 
+    if let Some(rt) = &card.retry {
+        facts.push(Fact {
+            dt: "Retry",
+            dd: format!(
+                "You invited this retry. The loan before it, {} with {}, was reported as not working after {} of its reads.",
+                fmt::duration(rt.secs),
+                fmt::reads(rt.max_uses),
+                rt.uses_made
+            ),
+            muted: Some(format!("Loan {}", rt.loan)),
+        });
+        claims.push(Fact {
+            dt: "Why it failed",
+            dd: rt.note.clone(),
+            muted: None,
+        });
+    }
     let c = &card.ceiling;
     let ceil_secs = i64::from(c.max_terms.duration_secs);
     let ceil_uses = i64::from(c.max_terms.uses);

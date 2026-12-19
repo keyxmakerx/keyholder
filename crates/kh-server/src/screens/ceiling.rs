@@ -3,8 +3,9 @@
 
 use std::collections::HashMap;
 
-use kh_core::ceiling::{Ceiling, Hours, MINUTES_PER_DAY};
+use kh_core::ceiling::{Ceiling, Hours, MINUTES_PER_DAY, Scope};
 use kh_core::id::{FolderId, KeyId};
+use kh_core::model::Terms;
 
 /// True when `to` allows nothing that `was` did not: every limit is the same or tighter, and
 /// every key it may ask for was already allowed. `folder_of` gives each key's folder now.
@@ -14,26 +15,60 @@ pub fn no_looser(
     to: &Ceiling,
     folder_of: &HashMap<KeyId, Option<FolderId>>,
 ) -> bool {
-    let terms = to.max_terms.duration_secs <= was.max_terms.duration_secs
-        && to.max_terms.uses <= was.max_terms.uses;
-    let folders = to.scope.folders.is_subset(&was.scope.folders);
-    let keys = to.scope.keys.iter().all(|k| {
-        was.scope.keys.contains(k)
+    // Every field named, with no `..`: a field added to Ceiling or Scope must be judged here
+    // before this compiles, rather than being taken as "not looser".
+    let Ceiling {
+        max_terms: was_terms,
+        max_open_loans: was_open,
+        scope: Scope {
+            folders: was_folders,
+            keys: was_keys,
+        },
+        max_tier: was_tier,
+        new_key_kinds: was_kinds,
+        allow_ssh: was_ssh,
+        allow_admin: was_admin,
+        hours: was_hours,
+    } = was;
+    let Ceiling {
+        max_terms: to_terms,
+        max_open_loans: to_open,
+        scope: Scope {
+            folders: to_folders,
+            keys: to_keys,
+        },
+        max_tier: to_tier,
+        new_key_kinds: to_kinds,
+        allow_ssh: to_ssh,
+        allow_admin: to_admin,
+        hours: to_hours,
+    } = to;
+    let Terms {
+        duration_secs: was_secs,
+        uses: was_uses,
+    } = *was_terms;
+    let Terms {
+        duration_secs: to_secs,
+        uses: to_uses,
+    } = *to_terms;
+    let keys = to_keys.iter().all(|k| {
+        was_keys.contains(k)
             || folder_of
                 .get(k)
                 .copied()
                 .flatten()
-                .is_some_and(|f| was.scope.folders.contains(&f))
+                .is_some_and(|f| was_folders.contains(&f))
     });
-    terms
-        && to.max_open_loans <= was.max_open_loans
-        && folders
+    to_secs <= was_secs
+        && to_uses <= was_uses
+        && to_open <= was_open
+        && to_folders.is_subset(was_folders)
         && keys
-        && to.max_tier <= was.max_tier
-        && to.new_key_kinds.is_subset(&was.new_key_kinds)
-        && (!to.allow_ssh || was.allow_ssh)
-        && (!to.allow_admin || was.allow_admin)
-        && hours_within(was.hours, to.hours)
+        && to_tier <= was_tier
+        && to_kinds.is_subset(was_kinds)
+        && (!*to_ssh || *was_ssh)
+        && (!*to_admin || *was_admin)
+        && hours_within(*was_hours, *to_hours)
 }
 
 /// Every minute `to` allows, `was` allowed. `None` and an all-day window both allow every minute.
@@ -48,7 +83,7 @@ fn hours_within(was: Option<Hours>, to: Option<Hours>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kh_core::model::{ExposureTier, KeyKind, Terms};
+    use kh_core::model::{ExposureTier, KeyKind};
 
     type Change = Box<dyn Fn(&mut Ceiling)>;
 
