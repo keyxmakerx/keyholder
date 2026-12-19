@@ -1,0 +1,521 @@
+//! The request card: server-known facts and flags first, the terms beside the ceiling, the
+//! agent's reason last and labelled as its claim, then Approve (passkey) or Decline.
+
+use askama::Template;
+use axum::Form;
+use axum::extract::{Path, State};
+use axum::response::Response;
+use kh_core::id::RequestId;
+use kh_core::model::ExposureTier;
+use serde::Deserialize;
+
+use super::now::Ask;
+use super::query::{self, FolderRow, RequestCard};
+use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
+use crate::auth::lend_actions::app_error;
+use crate::auth::routes::require_person;
+use crate::web::error::{AppError, AppResult};
+use crate::web::session::Session;
+use crate::web::{AppState, Chrome, page, see_other};
+
+/// How long a request waits for a person before it expires (the lending core's default).
+fn ttl_secs() -> i64 {
+    i64::from(kh_lend::Config::default().request_ttl_secs)
+}
+
+/// A decided request, for the list.
+#[derive(Debug)]
+pub struct Decided {
+    pub href: String,
+    pub who: String,
+    pub what: String,
+    pub state: &'static str,
+    pub when: String,
+}
+
+fn state_words(s: &str) -> &'static str {
+    match s {
+        "approved" => "approved",
+        "declined" => "declined",
+        "cancelled" => "cancelled by the agent",
+        "expired" => "expired unanswered",
+        "refused" => "refused by the ceiling",
+        _ => "waiting",
+    }
+}
+
+#[derive(Template)]
+#[template(path = "requests.html")]
+struct ListPage {
+    c: Chrome,
+    halt: Option<&'static str>,
+    asks: Vec<Ask>,
+    decided: Vec<Decided>,
+}
+
+/// `GET /requests`.
+pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let pool = app.store.pool();
+    let now = fmt::now_ms();
+    let asks = query::pending_requests(pool)
+        .await?
+        .iter()
+        .map(|r| Ask::new(r, now))
+        .collect();
+    let decided = query::decided_requests(pool, now - 7 * 86_400_000)
+        .await?
+        .into_iter()
+        .map(|r| {
+            let what = r
+                .key
+                .or(r.key_ref)
+                .or(r.service.map(|s| format!("a new key for {s}")))
+                .unwrap_or_default();
+            Decided {
+                href: format!("/requests/{}", r.id),
+                who: r.identity,
+                what,
+                state: state_words(&r.state),
+                when: fmt::ago(r.decided_ms.unwrap_or(r.created_ms), now),
+            }
+        })
+        .collect();
+    page(&ListPage {
+        c: chrome(&app, "Requests", "requests", &s).await?,
+        halt: halt_note(&app).await,
+        asks,
+        decided,
+    })
+}
+
+/// One server-known fact.
+#[derive(Debug)]
+pub struct Fact {
+    pub dt: &'static str,
+    pub dd: String,
+    pub muted: Option<String>,
+}
+
+/// Something worth a look before approving.
+#[derive(Debug)]
+pub struct Flag {
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+/// One term the approver can lower.
+#[derive(Debug)]
+pub struct TermInput {
+    pub value: i64,
+    pub max: i64,
+    pub unit: &'static str,
+    pub unit_secs: i64,
+    pub meter_max: i64,
+    pub meter_value: i64,
+    pub ceiling: String,
+}
+
+/// The fields for saving a new key.
+#[derive(Debug)]
+pub struct NewKey {
+    pub name: String,
+    pub folders: Vec<FolderRow>,
+    pub kind: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "request.html")]
+struct CardPage {
+    c: Chrome,
+    halt: Option<&'static str>,
+    id: String,
+    who: String,
+    eyebrow: String,
+    asked: String,
+    pending: bool,
+    outcome: Option<String>,
+    title: String,
+    tier: Tier,
+    tier_note: &'static str,
+    facts: Vec<Fact>,
+    flags: Vec<Flag>,
+    duration: TermInput,
+    uses: TermInput,
+    claims: Vec<Fact>,
+    reason: String,
+    details: Vec<Fact>,
+    new_key: Option<NewKey>,
+}
+
+/// The largest unit that shows `secs` as a whole number.
+fn unit_for(secs: i64) -> (&'static str, i64) {
+    if secs % 3600 == 0 {
+        ("hours", 3600)
+    } else if secs % 60 == 0 {
+        ("minutes", 60)
+    } else {
+        ("seconds", 1)
+    }
+}
+
+fn tier_note(t: ExposureTier) -> &'static str {
+    match t {
+        ExposureTier::Exposed => "The agent will see the value. After this loan, rotate the key.",
+        ExposureTier::Minted => "A short-lived key is made for this loan and destroyed after.",
+        ExposureTier::Brokered => {
+            "Keyholder adds the key to the agent's requests. The agent never sees it."
+        }
+    }
+}
+
+/// "Password" becomes "password"; "API key" stays as it is.
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match (c.next(), c.next()) {
+        (Some(a), Some(b)) if b.is_lowercase() => {
+            format!("{}{}{}", a.to_lowercase(), b, c.as_str())
+        }
+        _ => s.to_owned(),
+    }
+}
+
+fn times(n: i64) -> String {
+    match n {
+        1 => "once".into(),
+        2 => "twice".into(),
+        n => format!("{n} times"),
+    }
+}
+
+/// The flags for a card, from what the server knows.
+fn flags(card: &RequestCard, offset: i32) -> Vec<Flag> {
+    let r = &card.row;
+    let mut out = Vec::new();
+    let flag = |t: &str, d: Option<String>| Flag {
+        title: t.into(),
+        detail: d,
+    };
+    if card.identity_paused {
+        out.push(flag(
+            "This identity is paused.",
+            Some("Nothing can be lent to it until it is resumed.".into()),
+        ));
+    }
+    match &card.key {
+        Some(k) => {
+            if card.lent_to_this_before == 0 {
+                out.push(flag("First time this identity asks for this key.", None));
+            }
+            if k.admin {
+                out.push(flag("This key is marked as admin access.", None));
+            }
+            if k.canary {
+                out.push(flag(
+                    "This is a canary key.",
+                    Some("It is never lent. Something asked for a key nobody should use.".into()),
+                ));
+            }
+            if k.tier == ExposureTier::Exposed && k.used_since_rotation {
+                out.push(flag(
+                    "Read since it was last rotated.",
+                    Some("An earlier loan already saw this value.".into()),
+                ));
+            }
+        }
+        None => out.push(flag(
+            "Asks for a key that does not exist yet.",
+            Some("If you approve, you save the key and lend it in one step.".into()),
+        )),
+    }
+    if let Some(m) = card.most_uses_before
+        && r.uses > m
+    {
+        out.push(flag(
+            "More uses than it has ever asked for.",
+            Some(format!("{}. Its most before was {m}.", fmt::reads(r.uses))),
+        ));
+    }
+    if card.earlier_ms.len() >= 5 {
+        let mins: Vec<u16> = card
+            .earlier_ms
+            .iter()
+            .map(|t| fmt::local_minute(*t, offset))
+            .collect();
+        let (lo, hi) = (
+            mins.iter().copied().min().unwrap_or(0),
+            mins.iter().copied().max().unwrap_or(0),
+        );
+        let at = fmt::local_minute(r.created_ms, offset);
+        if at < lo || at > hi {
+            out.push(flag(
+                "Outside its usual hours.",
+                Some(format!(
+                    "It usually asks between {} and {}. This came at {}.",
+                    fmt::hhmm(lo),
+                    fmt::hhmm(hi),
+                    fmt::hhmm(at)
+                )),
+            ));
+        }
+    }
+    let c = &card.ceiling;
+    if r.secs > i64::from(c.max_terms.duration_secs) || r.uses > i64::from(c.max_terms.uses) {
+        out.push(flag(
+            "It asks for more than its ceiling allows now.",
+            Some(
+                "The ceiling was lowered after it asked. You can approve up to the ceiling.".into(),
+            ),
+        ));
+    }
+    if i64::from(c.max_open_loans) <= card.open_loans {
+        out.push(flag(
+            "It already holds as many loans as its ceiling allows.",
+            Some("Approving will be refused until one comes back.".into()),
+        ));
+    }
+    out
+}
+
+/// `GET /requests/{id}`.
+pub async fn card(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let id = RequestId::parse(&id).map_err(|_| AppError::NotFound)?;
+    let pool = app.store.pool();
+    let card = query::request_card(pool, &id.to_string())
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let now = fmt::now_ms();
+    let offset = app.cfg.utc_offset_minutes;
+    let r = &card.row;
+    let pending = r.state == "pending";
+    let eyebrow = if pending {
+        format!(
+            "Request · waiting {}",
+            fmt::duration(((now - r.created_ms) / 60_000).max(1) * 60)
+        )
+    } else {
+        format!("Request · {}", state_words(&r.state))
+    };
+    let asked = if pending {
+        format!(
+            "Asked at {}. It expires unanswered in {}.",
+            fmt::clock(r.created_ms, offset),
+            fmt::duration(((r.created_ms + ttl_secs() * 1000 - now) / 60_000).max(1) * 60)
+        )
+    } else {
+        format!(
+            "Asked at {}, {}.",
+            fmt::clock(r.created_ms, offset),
+            fmt::ago(r.created_ms, now)
+        )
+    };
+    let outcome = (!pending).then(|| {
+        let when = r
+            .decided_ms
+            .map(|t| format!(" at {}", fmt::clock(t, offset)))
+            .unwrap_or_default();
+        let mut o = format!("This request was {}{when}.", state_words(&r.state));
+        if let Some(n) = &card.decision_note {
+            o.push_str(&format!(" Your note: {n}"));
+        }
+        o
+    });
+
+    let mut facts = Vec::new();
+    let mut claims = Vec::new();
+    let (title, tier, new_key) = match &card.key {
+        Some(k) => {
+            facts.push(Fact {
+                dt: "It can",
+                dd: if k.description.is_empty() {
+                    "No description yet.".into()
+                } else {
+                    k.description.clone()
+                },
+                muted: Some("Your description, from when you added the key.".into()),
+            });
+            facts.push(Fact {
+                dt: "Kind",
+                dd: match &k.folder {
+                    Some(f) => format!("{}, in the {f} folder", fmt::kind(k.kind)),
+                    None => fmt::kind(k.kind).into(),
+                },
+                muted: None,
+            });
+            let before = match card.lent_to_this_before {
+                0 => "Never lent to this identity.".to_string(),
+                n => format!("Lent to this identity {} before.", times(n)),
+            };
+            let rotated = match k.rotated_ms {
+                Some(t) => format!("Last rotated {}.", fmt::ago(t, now)),
+                None => "Never rotated.".into(),
+            };
+            let others = if card.lent_before > card.lent_to_this_before {
+                format!(
+                    "Lent {} in all, to {} {}. ",
+                    times(card.lent_before),
+                    card.lent_to_identities,
+                    if card.lent_to_identities == 1 {
+                        "identity"
+                    } else {
+                        "identities"
+                    }
+                )
+            } else {
+                String::new()
+            };
+            facts.push(Fact {
+                dt: "Before",
+                dd: before,
+                muted: Some(format!("{others}{rotated}")),
+            });
+            (k.name.clone(), k.tier, None)
+        }
+        None => {
+            let service = r.service.clone().unwrap_or_default();
+            let kind = r.new_kind.map_or("Key", fmt::kind);
+            facts.push(Fact {
+                dt: "Stored",
+                dd: "Nothing yet. You give the value, or Keyholder generates one.".into(),
+                muted: Some("New keys are Exposed until issuers arrive.".into()),
+            });
+            claims.push(Fact {
+                dt: "Service",
+                dd: service.clone(),
+                muted: None,
+            });
+            claims.push(Fact {
+                dt: "Kind",
+                dd: kind.into(),
+                muted: None,
+            });
+            if let Some(a) = &card.access_wanted {
+                claims.push(Fact {
+                    dt: "Access it needs",
+                    dd: a.clone(),
+                    muted: None,
+                });
+            }
+            let name = format!(
+                "{}/{}",
+                service.to_lowercase().replace(char::is_whitespace, "-"),
+                r.new_kind.map_or("key", |k| k.as_str())
+            );
+            (
+                format!("A new {} for {service}", lower_first(kind)),
+                ExposureTier::Exposed,
+                Some(NewKey {
+                    name: name.chars().take(120).collect(),
+                    folders: query::folders(pool).await?,
+                    kind,
+                }),
+            )
+        }
+    };
+
+    let c = &card.ceiling;
+    let ceil_secs = i64::from(c.max_terms.duration_secs);
+    let ceil_uses = i64::from(c.max_terms.uses);
+    let secs_cap = r.secs.min(ceil_secs).max(1);
+    let (unit, unit_secs) = unit_for(secs_cap);
+    let duration = TermInput {
+        value: secs_cap / unit_secs,
+        max: secs_cap / unit_secs,
+        unit,
+        unit_secs,
+        meter_max: ceil_secs,
+        meter_value: secs_cap,
+        ceiling: format!("ceiling {}", fmt::duration(ceil_secs)),
+    };
+    let uses_cap = r.uses.min(ceil_uses).max(1);
+    let uses = TermInput {
+        value: uses_cap,
+        max: uses_cap,
+        unit: "reads",
+        unit_secs: 1,
+        meter_max: ceil_uses,
+        meter_value: uses_cap,
+        ceiling: format!("ceiling {ceil_uses}"),
+    };
+    let details = vec![
+        Fact {
+            dt: "Request",
+            dd: r.id.clone(),
+            muted: None,
+        },
+        Fact {
+            dt: "Identity",
+            dd: card.identity_id.clone(),
+            muted: None,
+        },
+        Fact {
+            dt: "Open loans",
+            dd: format!("{} of {} allowed", card.open_loans, c.max_open_loans),
+            muted: None,
+        },
+    ];
+    let flags = flags(&card, offset);
+    page(&CardPage {
+        c: chrome(
+            &app,
+            format!("{} asks for a key", r.identity),
+            "request",
+            &s,
+        )
+        .await?,
+        halt: halt_note(&app).await,
+        id: r.id.clone(),
+        who: r.identity.clone(),
+        eyebrow,
+        asked,
+        pending,
+        outcome,
+        title,
+        tier_note: tier_note(tier),
+        tier: tier.into(),
+        facts,
+        flags,
+        duration,
+        uses,
+        claims,
+        reason: r.reason.clone(),
+        details,
+        new_key,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeclineForm {
+    #[serde(default)]
+    note: String,
+}
+
+/// `POST /requests/{id}/decline`, a plain form. Declining needs no passkey.
+pub async fn decline(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+    Form(f): Form<DeclineForm>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let id = RequestId::parse(&id).map_err(|_| AppError::NotFound)?;
+    let note = f.note.trim();
+    if note.chars().count() > 500 {
+        return Err(AppError::bad("Keep the note to 500 characters."));
+    }
+    let note = (!note.is_empty()).then(|| note.to_string());
+    lending(&app)?
+        .decline(id, person, note)
+        .await
+        .map_err(app_error)?;
+    Ok(see_other("/"))
+}

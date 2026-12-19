@@ -806,7 +806,7 @@ async fn wizard_steps_four_to_six() {
 
     assert_eq!(b.post_form("/setup/finish", &[]).await.location(), "/");
     let home = b.get("/").await;
-    assert!(home.body.contains("Keys out"));
+    assert!(home.body.contains("keys out"));
     assert_eq!(b.get("/setup/alerts").await.location(), "/");
 
     assert!(
