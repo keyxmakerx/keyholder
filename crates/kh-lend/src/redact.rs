@@ -121,6 +121,40 @@ pub fn redact_patterns(cmd: &Command) -> String {
     join(&patterns(&cmd.args))
 }
 
+/// A one-line note (a "didn't work" report) with the known secret shapes removed. The note is
+/// prose, split into words on single spaces: secret-looking flags and the word after them, a
+/// header name such as `Authorization:` and its value, `name=value` pairs, URL passwords, and the
+/// word after `Bearer`, `Basic`, `token` or `Digest`.
+#[must_use]
+pub fn redact_note(note: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for w in note.split(' ') {
+        let lower = w.to_ascii_lowercase();
+        if redact_next && !w.is_empty() {
+            // `Authorization: Bearer x` keeps its scheme word; the word after it goes.
+            if matches!(lower.as_str(), "bearer" | "basic" | "token" | "digest") {
+                out.push(w.to_owned());
+                continue;
+            }
+            out.push(MARK.to_owned());
+            redact_next = false;
+            continue;
+        }
+        if let Some(name) = lower.strip_suffix(':')
+            && (SECRET_HEADERS.contains(&name) || (is_header_name(name) && is_secret_name(name)))
+        {
+            out.push(w.to_owned());
+            redact_next = true;
+            continue;
+        }
+        let (arg, next) = flag(w);
+        redact_next = next;
+        out.push(inline(&arg));
+    }
+    bearer(&out.join(" "))
+}
+
 /// The command line with the known secret shapes, and every value in `values` and its encodings,
 /// removed.
 #[must_use]

@@ -12,6 +12,7 @@ use sqlx::Row;
 use std::time::Duration;
 
 use crate::error::LendError;
+use crate::retry::{OpenInvitation, is_retry, open_invitation};
 use crate::views::{self, CeilingView, Named, RequestView, Status, WhoAmI};
 use crate::{
     Backend, IdentityRow, Lender, bounded_terms, event, find_key, halted_in, identity_row,
@@ -29,6 +30,8 @@ pub struct KeyRequest {
     pub uses: u32,
     /// Why.
     pub reason: String,
+    /// The request whose loan did not work, when a person invited this retry of it.
+    pub retry_of: Option<RequestId>,
 }
 
 /// `POST /api/v1/requests/new`.
@@ -70,8 +73,16 @@ impl<B: Backend> Lender<B> {
         let key_ref = AiText::new(TextField::KeyRef, &req.key)?;
         let reason = AiText::new(TextField::Reason, &req.reason)?;
         let terms = bounded_terms(req.duration_secs, req.uses)?;
-        self.ask(identity, Pending::Existing(key_ref), terms, reason)
-            .await
+        self.ask(
+            identity,
+            Pending::Existing {
+                key_ref,
+                retry_of: req.retry_of,
+            },
+            terms,
+            reason,
+        )
+        .await
     }
 
     /// Asks for a key that doesn't exist yet.
@@ -125,11 +136,22 @@ impl<B: Backend> Lender<B> {
             return Err(LendError::Halted(h));
         }
 
-        let (asked, ask_row, key_facts) = match pending {
-            Pending::Existing(key_ref) => {
+        let (asked, ask_row, key_facts, retry) = match pending {
+            Pending::Existing { key_ref, retry_of } => {
+                let retry = match retry_of {
+                    Some(r) => Some(open_invitation(tx.conn(), identity, r, now).await?),
+                    None => None,
+                };
                 let found = find_key(tx.conn(), key_ref.as_str()).await?;
                 let facts = found.as_ref().map(|k| k.facts);
-                (Asked::Existing(facts), Some(key_ref), facts)
+                if let Some(inv) = retry
+                    && facts.map(|f| f.id) != Some(inv.key)
+                {
+                    return Err(LendError::BadInput(
+                        "a retry asks for the same key as the loan that did not work",
+                    ));
+                }
+                (Asked::Existing(facts), Some(key_ref), facts, retry)
             }
             Pending::New {
                 kind,
@@ -154,7 +176,7 @@ impl<B: Backend> Lender<B> {
                 };
                 return self
                     .store_request(
-                        tx, identity, &who, id, ask, None, terms, reason, verdict, now,
+                        tx, identity, &who, id, ask, None, None, terms, reason, verdict, now,
                     )
                     .await;
             }
@@ -188,6 +210,7 @@ impl<B: Backend> Lender<B> {
             id,
             RequestAsk::Existing { key_ref, key },
             canary,
+            retry,
             terms,
             reason,
             verdict,
@@ -205,6 +228,7 @@ impl<B: Backend> Lender<B> {
         id: RequestId,
         ask: RequestAsk,
         canary: Option<kh_core::id::KeyId>,
+        retry: Option<OpenInvitation>,
         terms: Terms,
         reason: AiText,
         verdict: Verdict,
@@ -212,16 +236,18 @@ impl<B: Backend> Lender<B> {
     ) -> Result<RequestView, LendError> {
         let actor = Actor::Identity(identity);
         // The flood brake counts every request, refused or not, since the window or the last
-        // resume, including this one.
+        // resume, including this one. An invited retry is not counted and never trips it.
         let since = (now - i64::from(self.config().flood_window_secs) * 1000).max(who.brake_from);
         let recent: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM requests WHERE identity_id = ? AND created_at > ?",
+            "SELECT count(*) FROM requests WHERE identity_id = ? AND created_at > ?
+             AND id NOT IN (SELECT retry_request FROM retry_invitations
+                            WHERE retry_request IS NOT NULL)",
         )
         .bind(identity.to_string())
         .bind(since)
         .fetch_one(tx.conn())
         .await?;
-        let flooded = recent + 1 > i64::from(self.config().flood_requests);
+        let flooded = retry.is_none() && recent + 1 > i64::from(self.config().flood_requests);
 
         let refusal = match verdict {
             Verdict::Allowed if flooded => Some("flood_brake"),
@@ -237,6 +263,20 @@ impl<B: Backend> Lender<B> {
             refused: refusal,
         };
         rows::insert_request(tx.conn(), &row, now).await?;
+        if let Some(inv) = retry {
+            let used = sqlx::query(
+                "UPDATE retry_invitations SET retry_request = ?, used_at = ?
+                 WHERE loan_id = ? AND retry_request IS NULL",
+            )
+            .bind(id.to_string())
+            .bind(now)
+            .bind(inv.loan.to_string())
+            .execute(tx.conn())
+            .await?;
+            if used.rows_affected() != 1 {
+                return Err(LendError::RetryNotInvited);
+            }
+        }
         let mut ev = event(
             if refusal.is_some() {
                 "request.refused"
@@ -264,6 +304,11 @@ impl<B: Backend> Lender<B> {
         }
         if let Some(rule) = refusal {
             ev = ev.with("rule", rule);
+        }
+        if let Some(inv) = retry {
+            ev = ev
+                .with("retry_of", inv.retry_of.to_string())
+                .with("retry_loan", inv.loan.to_string());
         }
         tx.append_event(ev).await?;
 
@@ -415,10 +460,18 @@ impl<B: Backend> Lender<B> {
         )
         .await?;
         let who = identity_row(tx.conn(), r.identity).await?;
-        let streak = self.config().decline_streak;
+        // An invited retry is left out of the count, and declining it never pauses.
+        let retry = is_retry(tx.conn(), id).await?;
+        let streak = if retry {
+            0
+        } else {
+            self.config().decline_streak
+        };
         let rows = sqlx::query(
             "SELECT state FROM requests
              WHERE identity_id = ? AND state IN ('approved', 'declined') AND created_at >= ?
+               AND id NOT IN (SELECT retry_request FROM retry_invitations
+                              WHERE retry_request IS NOT NULL)
              ORDER BY decided_at DESC, created_at DESC LIMIT ?",
         )
         .bind(r.identity.to_string())
@@ -634,7 +687,10 @@ impl<B: Backend> Lender<B> {
 }
 
 enum Pending {
-    Existing(AiText),
+    Existing {
+        key_ref: AiText,
+        retry_of: Option<RequestId>,
+    },
     New {
         kind: KeyKind,
         service: AiText,

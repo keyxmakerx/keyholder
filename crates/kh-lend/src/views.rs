@@ -71,6 +71,8 @@ pub struct RequestView {
     pub refusal_rule: Option<String>,
     /// The loan, when approved.
     pub loan: Option<LoanView>,
+    /// For an invited retry, the request whose loan did not work.
+    pub retry_of: Option<RequestId>,
 }
 
 /// A loan.
@@ -104,6 +106,19 @@ pub struct LoanView {
     pub ended_ms: Option<i64>,
     /// Why it ended.
     pub end_reason: Option<LoanEnd>,
+    /// When the identity reported that it did not work.
+    pub reported_ms: Option<i64>,
+    /// The retry a person invited after the report.
+    pub retry: Option<RetryView>,
+}
+
+/// A retry invitation, as the loan's identity sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryView {
+    /// When it closes, in Unix milliseconds.
+    pub expires_ms: i64,
+    /// The request that used it.
+    pub used_by: Option<RequestId>,
 }
 
 impl LoanView {
@@ -244,7 +259,10 @@ pub fn refusal_message(rule: &str, ceiling: &Ceiling) -> String {
 pub(crate) const LOAN_COLUMNS: &str =
     "l.id, l.request_id, l.identity_id, l.key_id, k.name AS key_name,
     k.kind AS key_kind, l.tier, l.state, l.duration_secs, l.max_uses, l.uses_made, l.created_at,
-    l.expires_at, l.paused_reason, l.ended_at, l.end_reason";
+    l.expires_at, l.paused_reason, l.ended_at, l.end_reason,
+    (SELECT lr.reported_at FROM loan_reports lr WHERE lr.loan_id = l.id) AS reported_at,
+    (SELECT ri.expires_at FROM retry_invitations ri WHERE ri.loan_id = l.id) AS retry_expires_at,
+    (SELECT ri.retry_request FROM retry_invitations ri WHERE ri.loan_id = l.id) AS retry_request";
 
 fn corrupt(what: &'static str) -> LendError {
     LendError::Store(kh_store::StoreError::Corrupt(what))
@@ -288,6 +306,17 @@ pub(crate) fn loan_from_row(r: &SqliteRow) -> Result<LoanView, LendError> {
             None => None,
             Some(e) => Some(LoanEnd::parse(&e).ok_or_else(|| corrupt("end reason"))?),
         },
+        reported_ms: r.try_get("reported_at")?,
+        retry: match r.try_get::<Option<i64>, _>("retry_expires_at")? {
+            None => None,
+            Some(expires_ms) => Some(RetryView {
+                expires_ms,
+                used_by: r
+                    .try_get::<Option<String>, _>("retry_request")?
+                    .map(|u| RequestId::parse(&u).map_err(|_| corrupt("request id")))
+                    .transpose()?,
+            }),
+        },
     })
 }
 
@@ -321,7 +350,9 @@ pub(crate) async fn loan_for_request(
 pub(crate) const REQUEST_COLUMNS: &str = "r.id, r.identity_id, r.state, r.key_ref, r.key_id,
     k.name AS key_name, r.new_kind, r.service, r.access_wanted, r.requested_secs, r.requested_uses,
     r.approved_secs, r.approved_uses, r.reason, r.created_at, r.decided_at, r.decision_note,
-    r.refusal_rule";
+    r.refusal_rule,
+    (SELECT rl.request_id FROM retry_invitations ri JOIN loans rl ON rl.id = ri.loan_id
+     WHERE ri.retry_request = r.id) AS retry_of";
 
 pub(crate) async fn request_from_row(
     conn: &mut SqliteConnection,
@@ -385,6 +416,10 @@ pub(crate) async fn request_from_row(
         decision_note: r.try_get("decision_note")?,
         refusal_rule: r.try_get("refusal_rule")?,
         loan,
+        retry_of: r
+            .try_get::<Option<String>, _>("retry_of")?
+            .map(|u| RequestId::parse(&u).map_err(|_| corrupt("request id")))
+            .transpose()?,
     })
 }
 

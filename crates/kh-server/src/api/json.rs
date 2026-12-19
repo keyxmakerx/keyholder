@@ -55,6 +55,11 @@ pub fn loan(l: &LoanView) -> Value {
         "paused_reason": l.paused_reason,
         "ended_at": opt_time(l.ended_ms),
         "end_reason": l.end_reason.map(|e| e.as_str()),
+        "reported_at": opt_time(l.reported_ms),
+        "retry": l.retry.as_ref().map_or(Value::Null, |r| json!({
+            "expires_at": time(r.expires_ms),
+            "request_id": r.used_by.map(|u| u.to_string()),
+        })),
     })
 }
 
@@ -73,6 +78,7 @@ pub fn request(r: &RequestView, ceiling: Option<&Ceiling>) -> Value {
         "decision_note": r.decision_note,
         "refusal": r.refusal_rule.as_deref().map_or(Value::Null, |rule| refusal(rule, ceiling)),
         "loan": r.loan.as_ref().map_or(Value::Null, loan),
+        "retry_of": r.retry_of.map(|u| u.to_string()),
     });
     if let Some(k) = &r.key_ref {
         v["key_ref"] = json!(k);
