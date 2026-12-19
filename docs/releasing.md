@@ -1,0 +1,57 @@
+# Releasing
+
+For maintainers. Readers who only want to install a release want [verify-release.md](verify-release.md).
+
+## What a release is
+
+A pushed tag `vX.Y.Z` (or `vX.Y.Z-rc.1`) runs `.github/workflows/release.yml`. Nothing else publishes: no branch,
+pull request or manual run can push an image or create a release. It then:
+
+1. **verify tag**: the tag must equal the workspace version in `Cargo.toml`, and its commit must be on `main`.
+2. **build**: `kh` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows
+   (x86_64, static CRT); also the `keyholder` server for the two Linux targets. `--locked`, paths remapped, archive
+   order and times fixed, so the same commit packs to the same archive. Linux builds fail if the binary is not
+   static.
+3. **assemble**: archives, `SHA256SUMS`, and `clients.json` (the SHA-256 of each raw `kh` binary, in the shape of
+   `clients` in `GET /api/v1/client`).
+4. **image**: a distroless, non-root image for linux/amd64 and linux/arm64 pushed to
+   `ghcr.io/keyxmakerx/keyholder:<version>` (no `latest`), signed by digest with cosign keyless, with its CycloneDX
+   SBOM attached as a signed attestation.
+5. **publish**: SBOMs for the image and for the sources, a Sigstore bundle for every asset, then the GitHub release
+   with the image digest in the notes.
+
+`release-check.yml` builds the same pieces on pull requests that touch the release files, and checks that the
+archive is reproducible and that the image runs as 65532 on a read-only filesystem. It publishes nothing.
+
+## How the server learns the client hashes
+
+`clients.json` is copied into the image at `/usr/share/keyholder/clients.json` (`KEYHOLDER_CLIENTS_FILE`). The server
+reads it and serves `{server_version, enforce, clients}` from `GET /api/v1/client`; `enforce` is the owner's setting.
+A server therefore accepts exactly the `kh` builds of its own release. A newer `kh` against an older server needs
+the owner to upgrade the server first, or to leave enforcement off.
+
+## Cutting a release
+
+Only after the Director approves the tag.
+
+1. Bump `version` in `[workspace.package]`, merge to `main` with CI green, and update the image digest examples if
+   any are shown in `deploy/`.
+2. `git tag -s vX.Y.Z <commit on main> && git push origin vX.Y.Z`.
+3. Watch the run. If a job fails before `image`, nothing is public: fix on `main`, delete the tag, tag again. If it
+   fails after `image`, the image is already in ghcr; do not reuse the version, cut the next one.
+4. Verify the result yourself with [verify-release.md](verify-release.md) on a clean machine.
+5. Put the new digest in the compose file in `deploy/` and in the install docs. Never a tag.
+
+## One-time setup the repository owner does
+
+- Make the ghcr package `keyholder` public after the first push, and link it to this repository so the workflow's
+  `GITHUB_TOKEN` can keep pushing.
+- Allow the repository's Actions to create releases (Settings, Actions, General, workflow permissions can stay
+  read-only: the jobs ask for what they need).
+
+## Pins to refresh by hand
+
+- Third-party actions are pinned by commit with the tag in a comment. Update them in a pull request, one at a time.
+- The base image in `deploy/Dockerfile` is pinned by digest (`gcr.io/distroless/static-debian12:nonroot`). Update
+  the digest in the pull request that wants a newer base, and say why.
+- Nothing updates itself, on purpose. Do not add Dependabot auto-merge or an image updater.
