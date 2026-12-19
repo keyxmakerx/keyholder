@@ -26,6 +26,23 @@ pub enum SealState {
 struct Health {
     initialized: bool,
     sealed: bool,
+    #[serde(default)]
+    version: String,
+}
+
+/// Lowest server major version Keyholder runs on by default. HashiCorp Vault 1.x treats a `*` that
+/// reaches a path through the loan policy template as a glob (decision 0001).
+pub const MIN_MAJOR_VERSION: u64 = 2;
+
+/// The major version in a version string such as `2.7.1` or `1.21.4+ent`.
+#[must_use]
+pub fn major_version(version: &str) -> Option<u64> {
+    version
+        .trim_start_matches('v')
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// What Keyholder's own token looks like to the vault.
@@ -75,6 +92,56 @@ impl VaultClient {
                 Err(_) => SealState::Unreachable,
             },
             _ => SealState::Unreachable,
+        }
+    }
+
+    /// The server's version, from `sys/health`.
+    ///
+    /// # Errors
+    /// Any vault or transport error, or no version in the answer.
+    pub async fn server_version(&self) -> Result<String, VaultError> {
+        let path = "sys/health?standbyok=true&perfstandbyok=true&sealedcode=200&uninitcode=200";
+        let answer = send(
+            &self.http,
+            Method::GET,
+            self.url(path)?,
+            "sys/health",
+            None,
+            None,
+            HeaderMap::new(),
+        )
+        .await?;
+        let answer = crate::client::ok(answer, "sys/health")?;
+        let h: Health = serde_json::from_slice(&answer.body).map_err(|_| VaultError::Response {
+            path: "sys/health".into(),
+            what: "body is not JSON",
+        })?;
+        if h.version.is_empty() {
+            return Err(VaultError::Response {
+                path: "sys/health".into(),
+                what: "no version",
+            });
+        }
+        Ok(h.version)
+    }
+
+    /// Refuses a server below version 2 (HashiCorp Vault 1.x) unless `allow_weak_vault` is set.
+    /// Run it at start, before lending anything.
+    ///
+    /// # Errors
+    /// [`VaultError::Config`] for a weak or unparseable version; any vault or transport error.
+    pub async fn check_server(&self, allow_weak_vault: bool) -> Result<String, VaultError> {
+        let version = self.server_version().await?;
+        match major_version(&version) {
+            Some(m) if m >= MIN_MAJOR_VERSION => Ok(version),
+            Some(_) if allow_weak_vault => Ok(version),
+            Some(_) => Err(VaultError::Config(format!(
+                "vault version {version} treats '*' in templated policy paths as a glob; use OpenBao, \
+                 or HashiCorp Vault 2 or later, or set allow_weak_vault"
+            ))),
+            None => Err(VaultError::Config(format!(
+                "cannot read the vault version {version:?}"
+            ))),
         }
     }
 
@@ -153,4 +220,17 @@ pub fn watch_seal(
         }
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::major_version;
+
+    #[test]
+    fn parses_major_versions() {
+        assert_eq!(major_version("2.7.1"), Some(2));
+        assert_eq!(major_version("1.21.4+ent"), Some(1));
+        assert_eq!(major_version("v2.2.2"), Some(2));
+        assert_eq!(major_version("garbage"), None);
+    }
 }

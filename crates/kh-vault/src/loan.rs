@@ -15,9 +15,9 @@ use zeroize::Zeroizing;
 
 use crate::client::{VaultClient, ok, send};
 use crate::error::VaultError;
-use crate::ids::{KeyId, LoanRef, UseRef};
 use crate::layout::{KEY_PREFIX, KV_MOUNT, LOAN_POLICY, LOAN_ROLE, USE_HEADER};
 use crate::secret::{LoanToken, SecretValue, WrappingToken};
+use kh_core::id::{KeyId, LoanId, UseId};
 
 /// Most uses one loan may have.
 pub const MAX_USES: u32 = 1000;
@@ -60,7 +60,7 @@ pub struct LoanTerms {
     /// The one key the loan reads.
     pub key: KeyId,
     /// The loan's id in Keyholder's database.
-    pub loan: LoanRef,
+    pub loan: LoanId,
     /// Number of reads, which is the token's `num_uses`.
     pub uses: u32,
     /// How long the loan lasts, in whole seconds.
@@ -145,7 +145,8 @@ pub struct TokenInfo {
 /// The auth block of a token creation or unwrap answer.
 #[derive(Debug, Deserialize)]
 struct AuthBlock {
-    client_token: String,
+    // Deserialised straight into zeroizing memory and moved, never cloned.
+    client_token: Zeroizing<String>,
     accessor: String,
     #[serde(default)]
     policies: Vec<String>,
@@ -172,7 +173,7 @@ struct AuthAnswer {
 
 #[derive(Deserialize)]
 struct WrapInfo {
-    token: String,
+    token: Zeroizing<String>,
     #[serde(default)]
     wrapped_accessor: String,
     #[serde(default)]
@@ -202,7 +203,7 @@ struct KvData {
 
 #[derive(Deserialize)]
 struct KvValue {
-    value: String,
+    value: Zeroizing<String>,
 }
 
 /// The result of a take-back at the vault.
@@ -271,7 +272,7 @@ impl VaultClient {
             "ttl": ttl,
             "explicit_max_ttl": ttl,
             "type": "service",
-            "meta": { "loan": terms.loan.as_str() },
+            "meta": { "loan": terms.loan.to_string() },
         }))
         .map_err(|_| VaultError::Config("cannot encode the request".into()))?;
         let mut headers = HeaderMap::new();
@@ -305,7 +306,7 @@ impl VaultClient {
         }
         Ok(WrappedLoan {
             accessor: Accessor::parse(&wrap.wrapped_accessor)?,
-            wrapping: WrappingToken::new(wrap.token),
+            wrapping: WrappingToken::from_zeroizing(wrap.token),
         })
     }
 
@@ -338,11 +339,11 @@ impl VaultClient {
                 path: path.into(),
                 what: "body is not JSON",
             })?;
-        let auth = parsed.auth.ok_or(VaultError::Response {
+        let mut auth = parsed.auth.ok_or(VaultError::Response {
             path: path.into(),
             what: "no auth block",
         })?;
-        let token = LoanToken::new(auth.client_token.clone());
+        let token = LoanToken::from_zeroizing(std::mem::take(&mut auth.client_token));
 
         let checked = match check_auth(terms, &wrapped.accessor, &auth) {
             Err(field) => Err(field),
@@ -387,12 +388,12 @@ impl VaultClient {
         &self,
         token: &LoanToken,
         key: &KeyId,
-        use_ref: &UseRef,
+        use_id: UseId,
     ) -> Result<SecretValue, VaultError> {
         let path = key_data_path(key);
         let mut headers = HeaderMap::new();
         let use_value =
-            HeaderValue::from_str(use_ref.as_str()).map_err(|_| VaultError::InvalidId("use"))?;
+            HeaderValue::from_str(&use_id.to_string()).map_err(|_| VaultError::InvalidId("use"))?;
         headers.insert(USE_HEADER, use_value);
         let answer = send(
             &self.once,
@@ -410,7 +411,7 @@ impl VaultClient {
                 path: path.clone(),
                 what: "no value in the key",
             })?;
-        Ok(SecretValue::new(parsed.data.data.value))
+        Ok(SecretValue::from_zeroizing(parsed.data.data.value))
     }
 
     /// Looks a token up by accessor with Keyholder's token. Spends none of the token's uses.
@@ -496,7 +497,7 @@ fn check_auth(
         .as_ref()
         .and_then(|m| m.get("loan"))
         .map(String::as_str)
-        != Some(terms.loan.as_str())
+        != Some(terms.loan.to_string().as_str())
     {
         return Err("loan metadata");
     }
@@ -538,7 +539,7 @@ fn check_lookup(terms: &LoanTerms, entity_id: &str, info: &TokenInfo) -> Result<
         .as_ref()
         .and_then(|m| m.get("loan"))
         .map(String::as_str)
-        != Some(terms.loan.as_str())
+        != Some(terms.loan.to_string().as_str())
     {
         return Err("loan metadata");
     }
@@ -552,10 +553,12 @@ fn check_lookup(terms: &LoanTerms, entity_id: &str, info: &TokenInfo) -> Result<
 mod tests {
     use super::*;
 
+    const LOAN: &str = "l_01jfq2z8x3m4n5p6q7r8s9t0vw";
+
     fn terms() -> LoanTerms {
         LoanTerms {
             key: KeyId::parse("k_01jfq2z8x3m4n5p6q7r8s9t0vw").unwrap_or_else(|_| unreachable!()),
-            loan: LoanRef::parse("L1").unwrap_or_else(|_| unreachable!()),
+            loan: LoanId::parse(LOAN).unwrap_or_else(|_| unreachable!()),
             uses: 3,
             ttl: Duration::from_secs(600),
         }
@@ -571,7 +574,7 @@ mod tests {
             ttl: 598,
             path: "auth/token/create/kh-loan".into(),
             role: "kh-loan".into(),
-            meta: Some([("loan".to_owned(), "L1".to_owned())].into()),
+            meta: Some([("loan".to_owned(), LOAN.to_owned())].into()),
             kind: "service".into(),
             entity_id: "e1".into(),
         }
@@ -599,6 +602,33 @@ mod tests {
             let mut i = info();
             change(&mut i);
             assert_eq!(check_lookup(&t, "e1", &i), Err(want));
+        }
+    }
+
+    /// The alias rule is load-bearing for vault scope (decision 0001), so pin it here even though
+    /// kh-core owns the parser.
+    #[test]
+    fn key_ids_are_strict() {
+        let ok = KeyId::parse("k_01jfq2z8x3m4n5p6q7r8s9t0vw").map(|k| k.to_string());
+        assert_eq!(ok.ok().as_deref(), Some("k_01jfq2z8x3m4n5p6q7r8s9t0vw"));
+        for bad in [
+            "",
+            "k_",
+            "k_*",
+            "k_a",
+            "K_01jfq2z8x3m4n5p6q7r8s9t0vw",
+            "k_01JFQ2Z8X3M4N5P6Q7R8S9T0VW",
+            "k_01Jfq2z8x3m4n5p6q7r8s9t0vw",
+            "k_81jfq2z8x3m4n5p6q7r8s9t0vw",
+            "k_01jfq2z8x3m4n5p6q7r8s9t0vi",
+            "k_01jfq2z8x3m4n5p6q7r8s9t0v",
+            "k_01jfq2z8x3m4n5p6q7r8s9t0vwx",
+            "k_01jfq2z8x3m4n5p6q7r8s9t0v/",
+            "k_01jfq2z8x3m4n5p6q7r8s9t0v*",
+            "k_01jfq2z8x3m4n5p6q7r8s9t0vw\n",
+            "../k_01jfq2z8x3m4n5p6q7r8s9t0v",
+        ] {
+            assert!(KeyId::parse(bad).is_err(), "{bad:?} must be refused");
         }
     }
 

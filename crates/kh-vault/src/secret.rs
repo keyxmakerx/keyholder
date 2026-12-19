@@ -20,6 +20,12 @@ macro_rules! secret_string {
                 Self(Zeroizing::new(value))
             }
 
+            /// Takes an already-zeroizing string without copying it.
+            #[must_use]
+            pub fn from_zeroizing(value: Zeroizing<String>) -> Self {
+                Self(value)
+            }
+
             /// The secret itself. Every call site is a place where it can leak, so keep them few.
             #[must_use]
             pub fn expose(&self) -> &str {

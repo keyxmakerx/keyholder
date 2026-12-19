@@ -19,9 +19,9 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::error::VaultError;
-use crate::ids::LoanRef;
 use crate::loan::Accessor;
 use crate::secret::{LoanToken, VaultToken};
+use kh_core::id::LoanId;
 
 const MAGIC: &[u8; 4] = b"KHT1";
 const NONCE_LEN: usize = 12;
@@ -57,10 +57,11 @@ pub struct TokenFiles {
     key: FileKey,
 }
 
-fn aad(loan: &LoanRef, accessor: &Accessor) -> Vec<u8> {
-    let mut a = Vec::with_capacity(4 + loan.as_str().len() + 1 + accessor.as_str().len());
+fn aad(loan: LoanId, accessor: &Accessor) -> Vec<u8> {
+    let loan = loan.to_string();
+    let mut a = Vec::with_capacity(4 + loan.len() + 1 + accessor.as_str().len());
     a.extend_from_slice(MAGIC);
-    a.extend_from_slice(loan.as_str().as_bytes());
+    a.extend_from_slice(loan.as_bytes());
     a.push(0);
     a.extend_from_slice(accessor.as_str().as_bytes());
     a
@@ -81,8 +82,8 @@ impl TokenFiles {
         Ok(Self { dir, key })
     }
 
-    fn path(&self, loan: &LoanRef) -> PathBuf {
-        self.dir.join(format!("{}{SUFFIX}", loan.as_str()))
+    fn path(&self, loan: LoanId) -> PathBuf {
+        self.dir.join(format!("{}{SUFFIX}", loan))
     }
 
     fn cipher(&self) -> Result<Aes256Gcm, VaultError> {
@@ -96,7 +97,7 @@ impl TokenFiles {
     /// [`VaultError::TokenFile`] or I/O errors.
     pub fn write(
         &self,
-        loan: &LoanRef,
+        loan: LoanId,
         accessor: &Accessor,
         token: &LoanToken,
     ) -> Result<(), VaultError> {
@@ -123,7 +124,7 @@ impl TokenFiles {
                 "a token file for this loan already exists",
             ));
         }
-        let tmp = self.dir.join(format!(".{}.tmp", loan.as_str()));
+        let tmp = self.dir.join(format!(".{}.tmp", loan));
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -147,7 +148,7 @@ impl TokenFiles {
     /// # Errors
     /// [`VaultError::TokenFile`] if it is missing, damaged, for another loan, or was written under
     /// another vault token.
-    pub fn read(&self, loan: &LoanRef, accessor: &Accessor) -> Result<LoanToken, VaultError> {
+    pub fn read(&self, loan: LoanId, accessor: &Accessor) -> Result<LoanToken, VaultError> {
         let raw = match fs::read(self.path(loan)) {
             Ok(r) => r,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -180,7 +181,7 @@ impl TokenFiles {
     ///
     /// # Errors
     /// I/O errors other than "not found".
-    pub fn delete(&self, loan: &LoanRef) -> Result<(), VaultError> {
+    pub fn delete(&self, loan: LoanId) -> Result<(), VaultError> {
         match fs::remove_file(self.path(loan)) {
             Ok(()) => sync_dir(&self.dir).map_err(VaultError::from),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -192,17 +193,17 @@ impl TokenFiles {
     ///
     /// # Errors
     /// I/O errors reading the directory.
-    pub fn list(&self) -> Result<Vec<LoanRef>, VaultError> {
+    pub fn list(&self) -> Result<Vec<LoanId>, VaultError> {
         let mut out = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let name = entry?.file_name();
             if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(SUFFIX))
-                && let Ok(loan) = LoanRef::parse(id)
+                && let Ok(loan) = LoanId::parse(id)
             {
                 out.push(loan);
             }
         }
-        out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        out.sort();
         Ok(out)
     }
 }
@@ -218,9 +219,12 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn ids() -> (LoanRef, Accessor) {
+    const L1: &str = "l_01jfq2z8x3m4n5p6q7r8s9t0vw";
+    const L2: &str = "l_01jfq2z8x3m4n5p6q7r8s9t0vx";
+
+    fn ids() -> (LoanId, Accessor) {
         (
-            LoanRef::parse("L1").unwrap_or_else(|_| unreachable!()),
+            LoanId::parse(L1).unwrap_or_else(|_| unreachable!()),
             Accessor::parse("acc1").unwrap_or_else(|_| unreachable!()),
         )
     }
@@ -231,9 +235,9 @@ mod tests {
         let key = || FileKey::derive(&VaultToken::new("s.keyholder-token".into()));
         let files = TokenFiles::open(dir.path().join("tokens"), key())?;
         let (loan, acc) = ids();
-        files.write(&loan, &acc, &LoanToken::new("s.LOAN-MARKER".into()))?;
+        files.write(loan, &acc, &LoanToken::new("s.LOAN-MARKER".into()))?;
 
-        let raw = fs::read(dir.path().join("tokens/L1.tok"))?;
+        let raw = fs::read(dir.path().join(format!("tokens/{L1}.tok")))?;
         assert!(
             !raw.windows(11).any(|w| w == b"LOAN-MARKER"),
             "token is stored in the clear"
@@ -242,7 +246,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                fs::metadata(dir.path().join("tokens/L1.tok"))?
+                fs::metadata(dir.path().join(format!("tokens/{L1}.tok")))?
                     .permissions()
                     .mode()
                     & 0o777,
@@ -257,45 +261,45 @@ mod tests {
             );
         }
 
-        assert_eq!(files.read(&loan, &acc)?.expose(), "s.LOAN-MARKER");
+        assert_eq!(files.read(loan, &acc)?.expose(), "s.LOAN-MARKER");
         assert!(
             files
-                .write(&loan, &acc, &LoanToken::new("x".into()))
+                .write(loan, &acc, &LoanToken::new("x".into()))
                 .is_err(),
             "overwrote a token file"
         );
 
         // Another accessor, another loan's name, another vault token: all refused.
-        assert!(files.read(&loan, &Accessor::parse("acc2")?).is_err());
+        assert!(files.read(loan, &Accessor::parse("acc2")?).is_err());
         fs::copy(
-            dir.path().join("tokens/L1.tok"),
-            dir.path().join("tokens/L2.tok"),
+            dir.path().join(format!("tokens/{L1}.tok")),
+            dir.path().join(format!("tokens/{L2}.tok")),
         )?;
-        assert!(files.read(&LoanRef::parse("L2")?, &acc).is_err());
+        assert!(files.read(LoanId::parse(L2)?, &acc).is_err());
         let other = TokenFiles::open(
             dir.path().join("tokens"),
             FileKey::derive(&VaultToken::new("s.other".into())),
         )?;
-        assert!(other.read(&loan, &acc).is_err());
+        assert!(other.read(loan, &acc).is_err());
 
         // A flipped bit is refused.
         let mut bad = raw.clone();
         let last = bad.len() - 1;
         bad[last] ^= 1;
-        fs::write(dir.path().join("tokens/L1.tok"), &bad)?;
-        assert!(files.read(&loan, &acc).is_err());
+        fs::write(dir.path().join(format!("tokens/{L1}.tok")), &bad)?;
+        assert!(files.read(loan, &acc).is_err());
 
         assert_eq!(
             files
                 .list()?
                 .iter()
-                .map(LoanRef::as_str)
+                .map(LoanId::to_string)
                 .collect::<Vec<_>>(),
-            ["L1", "L2"]
+            [L1, L2]
         );
-        files.delete(&loan)?;
-        files.delete(&loan)?;
-        assert!(files.read(&loan, &acc).is_err());
+        files.delete(loan)?;
+        files.delete(loan)?;
+        assert!(files.read(loan, &acc).is_err());
         Ok(())
     }
 }

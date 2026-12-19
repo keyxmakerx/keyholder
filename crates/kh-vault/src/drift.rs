@@ -151,6 +151,10 @@ impl VaultClient {
     pub async fn check_layout(&self, expected: &Layout) -> DriftReport {
         let mut report = DriftReport::default();
 
+        if let Err(e) = self.check_server(expected.allow_weak_vault).await {
+            report.add("server version", e.to_string());
+        }
+
         match self.token_auth_accessor().await {
             Ok(a) if a == expected.token_auth_accessor => {}
             Ok(a) => report.add(

@@ -60,7 +60,7 @@ impl VaultClient {
         config.validate()?;
         let token = read_secret_file(&config.token_file)
             .map_err(|_| VaultError::Config("the vault token file cannot be read".into()))?;
-        let token = VaultToken::new(String::from(token.as_str()));
+        let token = VaultToken::from_zeroizing(token);
         Self::with_token(config, token)
     }
 

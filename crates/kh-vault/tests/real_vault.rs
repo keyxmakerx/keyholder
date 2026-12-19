@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use kh_vault::layout::{LOAN_POLICY, Layout, loan_policy};
 use kh_vault::{
-    KeyId, LoanRef, LoanTerms, Revoked, SecretValue, UseRef, VaultClient, VaultConfig, VaultError,
+    KeyId, LoanId, LoanTerms, Revoked, SecretValue, UseId, VaultClient, VaultConfig, VaultError,
 };
 use serde_json::{Value, json};
 
@@ -69,19 +69,32 @@ fn env() -> Option<Env> {
 }
 
 fn new_key() -> KeyId {
-    const A: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
-    let mut b = [0u8; 24];
+    KeyId::from_parts(now_ms(), random10()).unwrap()
+}
+
+fn random10() -> [u8; 10] {
+    let mut b = [0u8; 10];
     getrandom::fill(&mut b).unwrap();
-    let tail: String = b.iter().map(|x| A[usize::from(*x) % 32] as char).collect();
-    KeyId::parse(&format!("k_01{tail}")).unwrap()
+    b
 }
 
-fn loan(id: &str) -> LoanRef {
-    LoanRef::parse(id).unwrap()
+fn now_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
 }
 
-fn use_ref(n: u32) -> UseRef {
-    UseRef::parse(&format!("u{n}")).unwrap()
+/// A fresh loan id. The label is only for reading the test.
+fn loan(_label: &str) -> LoanId {
+    LoanId::from_parts(now_ms(), random10()).unwrap()
+}
+
+fn use_ref(_n: u32) -> UseId {
+    UseId::from_parts(now_ms(), random10()).unwrap()
 }
 
 fn test_roots() -> rustls::RootCertStore {
@@ -131,6 +144,26 @@ async fn layout(e: &Env) -> Layout {
     Layout {
         token_auth_accessor: e.observer.token_auth_accessor().await.unwrap(),
         audit_devices: Layout::default_audit_devices(),
+        allow_weak_vault: weak_vault(),
+    }
+}
+
+/// Set by run.sh for HashiCorp Vault 1.x.
+fn weak_vault() -> bool {
+    std::env::var("KH_TEST_WEAK_VAULT").is_ok_and(|v| v == "1")
+}
+
+#[tokio::test]
+async fn a_weak_vault_is_refused_unless_allowed() {
+    let Some(e) = env() else { return };
+    let strict = e.kh.check_server(false).await;
+    assert_eq!(strict.is_err(), weak_vault(), "{strict:?}");
+    e.kh.check_server(true).await.unwrap();
+    if weak_vault() {
+        let mut l = layout(&e).await;
+        l.allow_weak_vault = false;
+        let r = e.observer.check_layout(&l).await;
+        assert!(r.drift.iter().any(|d| d.what == "server version"), "{r:#?}");
     }
 }
 
@@ -187,7 +220,7 @@ async fn a_loan_reads_its_key_once_per_use_and_nothing_else() {
     .await;
     assert_eq!(status, 403);
     let probe = LoanTerms {
-        key: key.clone(),
+        key,
         loan: loan("L-obs"),
         uses: 1,
         ttl: Duration::from_secs(60),
@@ -198,7 +231,7 @@ async fn a_loan_reads_its_key_once_per_use_and_nothing_else() {
     );
 
     let terms = LoanTerms {
-        key: key.clone(),
+        key,
         loan: loan("L-read"),
         uses: 3,
         ttl: Duration::from_secs(300),
@@ -211,7 +244,7 @@ async fn a_loan_reads_its_key_once_per_use_and_nothing_else() {
     assert_eq!(uses_left(&e, &accessor).await, Some(3));
 
     let v =
-        e.kh.read_with_loan(&issued.token, &key, &use_ref(1))
+        e.kh.read_with_loan(&issued.token, &key, use_ref(1))
             .await
             .unwrap();
     assert_eq!(v.expose(), "marker-value-A");
@@ -223,7 +256,7 @@ async fn a_loan_reads_its_key_once_per_use_and_nothing_else() {
 
     // Another key is refused, and the refusal costs a use.
     let err =
-        e.kh.read_with_loan(&issued.token, &other, &use_ref(2))
+        e.kh.read_with_loan(&issued.token, &other, use_ref(2))
             .await
             .unwrap_err();
     assert_eq!(err.status(), Some(403));
@@ -231,11 +264,11 @@ async fn a_loan_reads_its_key_once_per_use_and_nothing_else() {
     assert_eq!(uses_left(&e, &accessor).await, Some(1));
 
     // The last use works; then the vault itself refuses the token and forgets its accessor.
-    e.kh.read_with_loan(&issued.token, &key, &use_ref(3))
+    e.kh.read_with_loan(&issued.token, &key, use_ref(3))
         .await
         .unwrap();
     let err =
-        e.kh.read_with_loan(&issued.token, &key, &use_ref(4))
+        e.kh.read_with_loan(&issued.token, &key, use_ref(4))
             .await
             .unwrap_err();
     assert_eq!(err.status(), Some(403));
@@ -254,7 +287,7 @@ async fn take_back_ends_access_at_once() {
         .await
         .unwrap();
     let terms = LoanTerms {
-        key: key.clone(),
+        key,
         loan: loan("L-back"),
         uses: 5,
         ttl: Duration::from_secs(300),
@@ -268,7 +301,7 @@ async fn take_back_ends_access_at_once() {
         Revoked::Now
     );
     let err =
-        e.kh.read_with_loan(&issued.token, &key, &use_ref(1))
+        e.kh.read_with_loan(&issued.token, &key, use_ref(1))
             .await
             .unwrap_err();
     assert_eq!(err.status(), Some(403));
@@ -286,7 +319,7 @@ async fn a_read_of_a_deleted_key_still_spends_one_use() {
         .await
         .unwrap();
     let terms = LoanTerms {
-        key: key.clone(),
+        key,
         loan: loan("L-gone"),
         uses: 2,
         ttl: Duration::from_secs(300),
@@ -297,7 +330,7 @@ async fn a_read_of_a_deleted_key_still_spends_one_use() {
             .unwrap();
     e.kh.delete_key(&key).await.unwrap();
     assert!(
-        e.kh.read_with_loan(&issued.token, &key, &use_ref(1))
+        e.kh.read_with_loan(&issued.token, &key, use_ref(1))
             .await
             .is_err()
     );
@@ -341,7 +374,7 @@ async fn a_token_with_extra_identity_policies_is_revoked() {
         .await
         .unwrap();
     let terms = LoanTerms {
-        key: key.clone(),
+        key,
         loan: loan("L-ident"),
         uses: 1,
         ttl: Duration::from_secs(120),
@@ -489,7 +522,7 @@ async fn old_versions_cannot_be_read() {
         .await
         .unwrap();
     let terms = LoanTerms {
-        key: key.clone(),
+        key,
         loan: loan("L-ver"),
         uses: 3,
         ttl: Duration::from_secs(120),
@@ -511,7 +544,7 @@ async fn old_versions_cannot_be_read() {
         assert!(!body.to_string().contains("marker"));
     }
     assert_eq!(
-        e.kh.read_with_loan(&issued.token, &key, &use_ref(1))
+        e.kh.read_with_loan(&issued.token, &key, use_ref(1))
             .await
             .unwrap()
             .expose(),

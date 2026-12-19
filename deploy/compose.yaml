@@ -39,11 +39,13 @@ services:
       retries: 3
     restart: unless-stopped
 
-  # The Keyholder server. Its image is not published yet; this service shows the intended
-  # hardening and where the vault token goes. Start it with `--profile app` once it exists.
+  # The Keyholder server. No release exists yet, so this service shows the intended hardening and
+  # where the tokens go, and runs only an image you built locally (`--profile app`). Releases will
+  # be ghcr.io/keyxmakerx/keyholder pinned by digest, never a moving tag.
   keyholder:
     profiles: ["app"]
-    image: ghcr.io/keyxmakerx/keyholder:latest
+    image: keyholder:local
+    pull_policy: never
     depends_on: [openbao]
     user: "65532:65532"
     read_only: true
@@ -54,9 +56,11 @@ services:
       KEYHOLDER_VAULT_CA_FILE: "/run/keyholder/ca.crt"
       # Outside /data on purpose: it is also the key for the token files in /data.
       KEYHOLDER_VAULT_TOKEN_FILE: "/run/secrets/vault_token"
+      KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE: "/run/secrets/observer_token"
       KEYHOLDER_DATA_DIR: "/data"
     secrets:
       - vault_token
+      - observer_token
     volumes:
       - ./tls/ca.crt:/run/keyholder/ca.crt:ro
       - kh-data:/data
@@ -67,6 +71,8 @@ services:
 secrets:
   vault_token:
     file: ./secrets/vault-token
+  observer_token:
+    file: ./secrets/observer-token
 
 volumes:
   bao-raft:

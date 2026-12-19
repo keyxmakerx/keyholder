@@ -51,6 +51,9 @@ pub struct Layout {
     pub token_auth_accessor: String,
     /// The audit devices the server configuration declares. At least one is required.
     pub audit_devices: Vec<AuditDevice>,
+    /// Accept a server below version 2 (HashiCorp Vault 1.x). Off by default: on those, the strict
+    /// key id check is the only guard against a glob alias (decision 0001).
+    pub allow_weak_vault: bool,
 }
 
 impl Layout {

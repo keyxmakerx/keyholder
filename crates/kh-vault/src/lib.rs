@@ -16,7 +16,6 @@ mod config;
 pub mod drift;
 mod error;
 pub mod health;
-mod ids;
 pub mod layout;
 mod loan;
 mod secret;
@@ -25,7 +24,9 @@ pub mod tokenfile;
 pub use client::VaultClient;
 pub use config::VaultConfig;
 pub use error::VaultError;
-pub use ids::{KeyId, LoanRef, UseRef};
+/// The ids kh-vault takes, from kh-core: `KeyId` is the entity alias and the last path segment,
+/// `LoanId` goes into `meta.loan` and the token file name, `UseId` into `X-Keyholder-Use`.
+pub use kh_core::id::{KeyId, LoanId, UseId};
 pub use loan::{
     Accessor, IssuedLoan, LoanTerms, MAX_TTL, MAX_USES, MIN_TTL, Revoked, TokenInfo, WrappedLoan,
 };

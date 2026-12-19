@@ -16,7 +16,7 @@ work=$(mktemp -d)
 name=kh-probe-$target
 port=18200
 root=root
-export KH_PROBE_ALIAS_GLOB_KNOWN=
+export KH_PROBE_ALIAS_GLOB_KNOWN= KH_TEST_WEAK_VAULT=
 
 OPENBAO=openbao/openbao:2.7.1@sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf
 VAULT_1_21=hashicorp/vault:1.21@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec7c48c9ee8cea56fccfd2569
@@ -44,7 +44,7 @@ case $target in
     addr=http://127.0.0.1:$port ;;
   vault-1.21|vault-2)
     image=$VAULT_1_21; [[ $target == vault-2 ]] && image=$VAULT_2
-    [[ $target == vault-1.21 ]] && export KH_PROBE_ALIAS_GLOB_KNOWN=1
+    [[ $target == vault-1.21 ]] && export KH_PROBE_ALIAS_GLOB_KNOWN=1 KH_TEST_WEAK_VAULT=1
     cli_from "$image" /bin/vault vault; export BAO="$work/vault"
     docker run -d --name "$name" -p "127.0.0.1:$port:8200" -e VAULT_DEV_ROOT_TOKEN_ID=$root "$image" >/dev/null
     addr=http://127.0.0.1:$port ;;

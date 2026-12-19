@@ -1,6 +1,8 @@
 # Running Keyholder's vault
 
-Keyholder gets its own OpenBao instance (threat model, rule 2). This folder holds everything for it:
+Keyholder gets its own OpenBao instance (threat model, rule 2). **OpenBao is the recommended server.** HashiCorp
+Vault 2 works too; Vault 1.x is refused unless you turn on `allow_weak_vault` (see below). This folder holds
+everything for it:
 
 | Path | What it is |
 | --- | --- |
@@ -66,5 +68,10 @@ closed.
 
 ### HashiCorp Vault
 
-Vault 1.21 and 2.x pass the same tests (see decision 0001), so the same layout works there with `BAO=vault`.
+Vault 2.x passes the same tests as OpenBao (see decision 0001), so the same layout works there with `BAO=vault`.
 Enable the audit devices with `vault audit enable` instead of the configuration file.
+
+Vault 1.x (tested on 1.21) treats a `*` that reaches a path through the loan policy template as a glob: a loan
+for the alias `k_*` would read every key. Keyholder never sends such an alias, but on 1.x that check inside
+Keyholder is the only guard, so Keyholder refuses to start on a server below version 2 unless `allow_weak_vault`
+is set, and the drift check reports it.
