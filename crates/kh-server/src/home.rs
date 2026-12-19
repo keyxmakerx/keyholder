@@ -15,6 +15,8 @@ use crate::web::{AppState, Chrome, page, see_other};
 struct HomePage {
     c: Chrome,
     name: String,
+    /// Why nothing can be lent right now, when the vault is not ready.
+    vault: Option<&'static str>,
 }
 
 pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response> {
@@ -34,5 +36,39 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
     page(&HomePage {
         c: Chrome::new("Now", "home", &s),
         name: me.display_name,
+        vault: app
+            .seal
+            .as_ref()
+            .and_then(|rx| crate::seal::banner(*rx.borrow())),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kh_vault::health::SealState;
+
+    fn render(vault: Option<&'static str>) -> String {
+        let c = Chrome {
+            title: "Now".into(),
+            csrf: String::new(),
+            page: "home",
+            signed_in: true,
+        };
+        HomePage {
+            c,
+            name: "Sam".into(),
+            vault,
+        }
+        .render()
+        .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_banner_shows_only_when_the_vault_is_not_ready() {
+        assert!(!render(crate::seal::banner(SealState::Unsealed)).contains(r#"data-vault="down""#));
+        let sealed = render(crate::seal::banner(SealState::Sealed));
+        assert!(sealed.contains(r#"data-vault="down""#));
+        assert!(sealed.contains("The vault is sealed."));
+    }
 }

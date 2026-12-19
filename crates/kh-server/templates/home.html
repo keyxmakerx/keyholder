@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
+{% if let Some(why) = vault %}
+<section class="kh-panel kh-panel--needs" role="status" aria-labelledby="vault-h" data-vault="down">
+  <h2 id="vault-h" class="kh-h">The vault is not ready</h2>
+  <p>{{ why }}</p>
+</section>
+{% endif %}
 <section class="kh-hero" aria-label="Keys out">
   <span class="kh-hero__n">0</span>
   <span class="kh-hero__l">keys out</span>
