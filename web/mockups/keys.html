@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Keys · Keyholder</title>
+<link rel="stylesheet" href="../static/css/keyholder.css">
+<script src="../static/js/theme.js" defer></script>
+</head>
+<body>
+<a class="kh-skip" href="#main">Skip to content</a>
+<header class="kh-bar">
+  <div class="kh-bar__in">
+    <a class="kh-brand" href="now.html" aria-label="Keyholder, Now">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" d="M6 9h14l7 7-7 7H6z"/><circle cx="11" cy="16" r="2.4" fill="currentColor"/></svg>
+      Keyholder
+    </a>
+    <nav class="kh-nav" aria-label="Main">
+      <a href="now.html">Now</a>
+      <a href="request.html">Requests <span class="kh-count" aria-label="1 waiting">1</span></a>
+      <a href="keys.html" aria-current="page">Keys</a>
+      <a href="identity.html">Identities</a>
+      <a href="#">Activity</a>
+      <a href="#">Integrations</a>
+      <a href="#">Settings</a>
+    </nav>
+    <button class="kh-halt" type="button" aria-describedby="halt-hint"><span>Shut it all down</span></button>
+    <p id="halt-hint" class="kh-visually-hidden">Hold for a second to seal the vault and take back every loan.</p>
+  </div>
+</header>
+<main id="main" class="kh-page">
+  <div class="kh-ident-head">
+    <div class="kh-stack">
+      <h1>Keys</h1>
+      <p class="kh-muted">12 keys in 5 folders. Values are never shown here; revealing one needs your passkey and is logged.</p>
+    </div>
+    <div class="kh-row">
+      <a class="kh-btn" href="#">Import</a>
+      <a class="kh-btn kh-btn--solid" href="#">Add a key</a>
+    </div>
+  </div>
+
+  <section class="kh-panel" aria-labelledby="tiers-h">
+    <h2 id="tiers-h" class="kh-eyebrow">What each tier gives away</h2>
+    <dl class="kh-facts">
+      <div><dt><span class="kh-tier kh-tier--brokered">Brokered</span></dt><dd>Keyholder adds the key to the agent's request. The agent never sees the value. <span class="kh-muted">Coming by 1.0.</span></dd></div>
+      <div><dt><span class="kh-tier kh-tier--minted">Minted</span></dt><dd>A short-lived key is made for one loan and destroyed when it ends.</dd></div>
+      <div><dt><span class="kh-tier kh-tier--exposed">Exposed</span></dt><dd>The agent sees the static value. Once read, rotate it.</dd></div>
+    </dl>
+  </section>
+
+  <div class="kh-table-wrap">
+    <table class="kh-table">
+      <thead>
+        <tr><th scope="col">Key</th><th scope="col">Tier</th><th scope="col">Kind</th><th scope="col">Last lent</th><th scope="col">Last rotated</th><th scope="col"><span class="kh-visually-hidden">Notes</span></th></tr>
+      </thead>
+      <tbody>
+        <tr class="kh-group"><th colspan="6" scope="colgroup">cloud<span>4 keys</span></th></tr>
+        <tr class="kh-needs">
+          <th scope="row"><span class="kh-keyname"><code>cloud/dns-api</code><span>Edit DNS records for the lab zone</span></span></th>
+          <td><span class="kh-tier kh-tier--exposed">Exposed</span></td><td>API token</td>
+          <td class="kh-date">today 09:02</td><td class="kh-date">41 days ago</td>
+          <td><span class="kh-tag kh-tag--needs">used, consider rotating</span></td>
+        </tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>cloud/object-store-ro</code><span>Read the backups bucket</span></span></th>
+          <td><span class="kh-tier kh-tier--minted">Minted</span></td><td>Issuer</td>
+          <td class="kh-date">3 days ago</td><td class="kh-date">per loan</td><td></td>
+        </tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>cloud/billing-export</code><span>Never lend; alarms if asked for</span></span></th>
+          <td><span class="kh-tier kh-tier--exposed">Exposed</span></td><td>API key</td>
+          <td class="kh-date">never</td><td class="kh-date">—</td>
+          <td><span class="kh-tag">canary</span></td>
+        </tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>cloud/registry-push</code><span>Push images to the registry</span></span></th>
+          <td><span class="kh-tier kh-tier--exposed">Exposed</span></td><td>Username and password</td>
+          <td class="kh-date">9 days ago</td><td class="kh-date">9 days ago</td><td></td>
+        </tr>
+
+        <tr class="kh-group"><th colspan="6" scope="colgroup">db<span>2 keys</span></th></tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>db/app-readonly</code><span>Read-only user on the app database</span></span></th>
+          <td><span class="kh-tier kh-tier--minted">Minted</span></td><td>Database user</td>
+          <td class="kh-date">out now</td><td class="kh-date">per loan</td><td></td>
+        </tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>db/migrations</code><span>Schema owner; admin</span></span></th>
+          <td><span class="kh-tier kh-tier--minted">Minted</span></td><td>Database user</td>
+          <td class="kh-date">22 days ago</td><td class="kh-date">per loan</td><td><span class="kh-tag">admin</span></td>
+        </tr>
+
+        <tr class="kh-group"><th colspan="6" scope="colgroup">forgejo<span>3 keys</span></th></tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>forgejo/deploy-token</code><span>Push to the infra repos</span></span></th>
+          <td><span class="kh-tier kh-tier--exposed">Exposed</span></td><td>API token</td>
+          <td class="kh-date">4 days ago</td><td class="kh-date">12 days ago</td>
+          <td><span class="kh-tag kh-tag--needs">asked for now</span></td>
+        </tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>forgejo/read-token</code><span>Read every repo</span></span></th>
+          <td><span class="kh-tier kh-tier--exposed">Exposed</span></td><td>API token</td>
+          <td class="kh-date">today 09:40</td><td class="kh-date">2 days ago</td><td></td>
+        </tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>forgejo/ci-scoped</code><span>Issuer: one token per loan, repo scope</span></span></th>
+          <td><span class="kh-tier kh-tier--minted">Minted</span></td><td>Issuer</td>
+          <td class="kh-date">yesterday</td><td class="kh-date">per loan</td><td></td>
+        </tr>
+
+        <tr class="kh-group"><th colspan="6" scope="colgroup">mail<span>1 key</span></th></tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>mail/smtp-relay</code><span>Send as the release address</span></span></th>
+          <td><span class="kh-tier kh-tier--exposed">Exposed</span></td><td>Password</td>
+          <td class="kh-date">out now</td><td class="kh-date">60 days ago</td><td></td>
+        </tr>
+        <tr class="kh-group"><th colspan="6" scope="colgroup">ssh<span>1 key</span></th></tr>
+        <tr>
+          <th scope="row"><span class="kh-keyname"><code>ssh/backup-host</code><span>Signed certificate, 1 hour</span></span></th>
+          <td><span class="kh-tier kh-tier--minted">Minted</span></td><td>SSH certificate</td>
+          <td class="kh-date">out now</td><td class="kh-date">per loan</td><td></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</main>
+</body>
+</html>
