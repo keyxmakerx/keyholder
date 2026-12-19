@@ -576,6 +576,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh-noleak"
+version = "0.0.0"
+dependencies = [
+ "kh-core",
+ "kh-store",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "kh-server"
 version = "0.0.0"
 
