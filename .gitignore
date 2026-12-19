@@ -1,0 +1,10 @@
+# Rust build output
+target/
+
+# Local databases
+*.db
+*.db-journal
+
+# Local data and environment
+/data/
+.env*
