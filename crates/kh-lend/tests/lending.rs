@@ -1265,16 +1265,12 @@ async fn approval_needs_a_proof_of_these_terms() {
         drop(tx);
     }
     // A stored row whose hash does not match its text.
-    let good = common::store_proof(&w.store, r.id, w.person, &fields).await;
-    sqlx::query("UPDATE step_up_proofs SET terms_hash = zeroblob(32) WHERE id = ?")
-        .bind(good.as_str())
-        .execute(w.store.pool())
-        .await
-        .unwrap();
+    let bad_hash =
+        common::store_proof_with_hash(&w.store, r.id, w.person, &fields, Some([0; 32])).await;
     let mut tx = w.store.begin_write().await.unwrap();
     assert!(matches!(
         w.lender
-            .approve_in(&mut tx, r.id, w.person, &input, &good)
+            .approve_in(&mut tx, r.id, w.person, &input, &bad_hash)
             .await,
         Err(LendError::TermsChanged)
     ));

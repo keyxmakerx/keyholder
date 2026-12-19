@@ -33,6 +33,17 @@ pub async fn store_proof(
     person: PersonId,
     fields: &[(&str, String)],
 ) -> ProofId {
+    store_proof_with_hash(store, request, person, fields, None).await
+}
+
+/// As [`store_proof`], with `hash` stored in place of the text's real hash.
+pub async fn store_proof_with_hash(
+    store: &kh_store::Store,
+    request: RequestId,
+    person: PersonId,
+    fields: &[(&str, String)],
+    hash: Option<[u8; 32]>,
+) -> ProofId {
     proofs_table(store).await;
     let mut pairs: Vec<[String; 2]> = vec![
         ["action".into(), APPROVE_ACTION.into()],
@@ -44,7 +55,24 @@ pub async fn store_proof(
     let mut h = Sha256::new();
     h.update(b"keyholder.terms.v1\0");
     h.update(text.as_bytes());
-    let hash: [u8; 32] = h.finalize().into();
+    let hash: [u8; 32] = hash.unwrap_or_else(|| h.finalize().into());
+    // With the login migrations, a proof names a person who exists.
+    let has_people: bool = sqlx::query_scalar(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'persons'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    if has_people {
+        sqlx::query(
+            "INSERT OR IGNORE INTO persons (id, display_name, role, webauthn_handle, created_at)
+             VALUES (?, 'Owner', 'owner', randomblob(32), 'now')",
+        )
+        .bind(person.to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
     let id = format!("proof-{}", N.fetch_add(1, Ordering::SeqCst));
     sqlx::query(
         "INSERT INTO step_up_proofs (id, person_id, passkey_id, credential_json, action, subject,
