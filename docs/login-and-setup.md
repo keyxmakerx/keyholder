@@ -76,8 +76,10 @@ subject and the browser's `input` (for example a new passkey's nickname, kept on
 action's terms start with `action`, `person` and `person_name`. The lending core adds `request.approve` the
 same way.
 
-`keyholder verify` re-checks every proof from the database alone: the terms hash, the challenge derivation,
-and the signature against the stored public key.
+Each proof also records `uv_required`: whether the ceremony demanded user verification (a PIN or fingerprint),
+which is the instance setting at the start of the ceremony. `keyholder verify` re-checks every proof from the
+database alone: the terms hash, the challenge derivation, the UV flag in the signed authenticator data when UV
+was required, and the signature against the stored public key.
 
 ## The setup wizard
 

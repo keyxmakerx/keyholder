@@ -1773,6 +1773,7 @@ dependencies = [
 name = "kh-server"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "argon2",
  "askama",
@@ -1780,6 +1781,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "hex",
+ "hkdf",
  "http-body-util",
  "kh-core",
  "kh-store",
