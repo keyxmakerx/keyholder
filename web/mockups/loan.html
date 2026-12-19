@@ -44,12 +44,15 @@
         <dl class="kh-facts">
           <div><dt>Tier</dt><dd><span class="kh-tier kh-tier--exposed">Exposed</span> <span class="kh-muted">Read once, so it is marked for rotation even though it failed.</span></dd></div>
           <div><dt>Loan</dt><dd>2 h, 10 reads · 1 read used <span class="kh-muted">Taken back at 02:31 by the agent's report.</span></dd></div>
-          <div><dt>Command</dt><dd><code>git push origin release/2026.12</code></dd></div>
-          <div><dt>Exit</dt><dd><code>exit 128</code> after 0.4 s</dd></div>
         </dl>
         <div class="kh-claim">
           <h3 class="kh-claim__label">What the agent reported. This is its claim.</h3>
           <blockquote>403 from the server: token lacks permission to push to infra/edge-config.</blockquote>
+          <dl class="kh-facts kh-small">
+            <div><dt>Command</dt><dd><code>git push origin release/2026.12</code></dd></div>
+            <div><dt>Exit</dt><dd><code>exit 128</code> after 0.4 s</dd></div>
+          </dl>
+          <p class="kh-hint">The command and exit code come from <code>kh</code> on the agent's machine, so they are part of its claim too.</p>
         </div>
       </section>
 
@@ -57,7 +60,7 @@
         <h2 id="hist-h" class="kh-eyebrow">What happened</h2>
         <ol class="kh-feed">
           <li><time>02:17</time><p>You approved 2 h, 10 reads</p><p>passkey · 7f3a…c91e</p></li>
-          <li><time>02:30</time><p>Claude (build box) read the key</p><p>“push the fixed proxy config”</p></li>
+          <li><time>02:30</time><p>Claude (build box) read the key</p><p>its claim: “push the fixed proxy config”</p></li>
           <li class="kh-needs"><time>02:31</time><p>It reported that the key didn't work</p><p>loan taken back at the vault</p></li>
         </ol>
       </section>

@@ -36,7 +36,7 @@
     <p class="kh-muted kh-small">Keyholder walks you through making it. You save and approve in one step.</p>
   </section>
 
-  <div class="kh-req-grid">
+  <form class="kh-req-grid" action="#" method="post" aria-labelledby="req-h">
     <div class="kh-req-facts">
       <section class="kh-panel" aria-labelledby="fit-h">
         <h2 id="fit-h" class="kh-eyebrow">What it needs, from the Forgejo guide</h2>
@@ -53,7 +53,7 @@
           <div>
             <dt>Tier</dt>
             <dd><span class="kh-tier kh-tier--minted">Minted</span>
-              <span class="kh-muted">With the Forgejo issuer, each loan gets its own token, deleted when the loan ends.</span></dd>
+              <span class="kh-muted">With the Forgejo issuer, each loan gets its own token, deleted when the loan ends. If you paste a token instead, this becomes Exposed and the terms your passkey signs change to match.</span></dd>
           </div>
         </dl>
         <div class="kh-flag">
@@ -100,7 +100,7 @@
       </section>
     </div>
 
-    <form class="kh-req-side" action="#" method="post" aria-labelledby="terms-h">
+    <div class="kh-req-side">
       <section class="kh-stack" aria-labelledby="terms-h">
         <h2 id="terms-h" class="kh-eyebrow">Terms</h2>
         <div class="kh-terms">
@@ -127,8 +127,8 @@
           <button class="kh-btn kh-btn--big kh-btn--solid" type="submit">Save and approve</button>
         </div>
       </div>
-    </form>
-  </div>
+    </div>
+  </form>
 </main>
 </body>
 </html>

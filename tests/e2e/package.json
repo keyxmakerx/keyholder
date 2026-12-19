@@ -1,0 +1,12 @@
+{
+  "name": "keyholder-e2e",
+  "private": true,
+  "description": "Browser tests for Keyholder with a virtual authenticator.",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}
