@@ -1,0 +1,235 @@
+name: Release
+
+# Runs only when a version tag is pushed. It does nothing on branches or pull requests; pull requests that touch
+# the release files are checked by release-check.yml, which publishes nothing.
+#
+# The tag is the release decision. Nobody pushes one without the Director's approval (docs/releasing.md).
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE: ghcr.io/keyxmakerx/keyholder
+
+jobs:
+  verify-tag:
+    name: verify tag
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # The binaries report the workspace version, so the tag must match it.
+          crate="$(cargo metadata --no-deps --locked --format-version 1 \
+            | jq -r '.packages[] | select(.name == "kh-cli") | .version')"
+          if [ "$version" != "$crate" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $crate"
+            exit 1
+          fi
+          # Releases come from main only.
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, musl: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, musl: true }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: musl toolchain
+        if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: scripts/release/package.sh ${{ matrix.target }} out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: build-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    name: assemble
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: build-*
+          path: in/
+      - run: scripts/release/assemble.sh in assets
+      # The image build context: the two server binaries and the client hash list.
+      - name: image context
+        run: |
+          mkdir -p image/linux/amd64 image/linux/arm64
+          cp in/build-x86_64-unknown-linux-musl/keyholder image/linux/amd64/keyholder
+          cp in/build-aarch64-unknown-linux-musl/keyholder image/linux/arm64/keyholder
+          cp assets/clients.json image/clients.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: assets
+          path: assets/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-context
+          path: image/
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    name: image
+    needs: [verify-tag, assemble]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: image-context
+          path: image/
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: image
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # One tag, the version. There is no `latest`, on purpose: users pin the digest.
+          tags: ${{ env.IMAGE }}:${{ needs.verify-tag.outputs.version }}
+          build-args: |
+            VERSION=${{ needs.verify-tag.outputs.version }}
+            REVISION=${{ github.sha }}
+          provenance: mode=max
+          sbom: false
+      - name: SBOM of the pushed image
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: cyclonedx-json
+          output-file: image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Sign the image and attest its SBOM
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate image.cdx.json "$REF"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-sbom
+          path: image.cdx.json
+          retention-days: 7
+
+  publish:
+    name: publish release
+    needs: [verify-tag, assemble, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release
+      id-token: write # cosign keyless
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: assets
+          path: assets/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: image-sbom
+          path: assets/
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: SBOM of the sources and dependencies
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: assets/keyholder-${{ needs.verify-tag.outputs.version }}.source.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Sign every asset
+        working-directory: assets
+        run: |
+          mv image.cdx.json "keyholder-image-${{ needs.verify-tag.outputs.version }}.cdx.json"
+          # Each file gets its own Sigstore bundle (signature, certificate and transparency log entry).
+          for f in kh-* SHA256SUMS clients.json keyholder-*; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+          ls -l
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          cat > notes.md <<EOF
+          ## Server image
+
+          \`\`\`
+          ${IMAGE}@${DIGEST}
+          \`\`\`
+
+          Pin this digest in your compose file. Do not use a tag, and do not turn on automatic updates.
+          Signed with cosign keyless; the SBOM is attached to the image and to this release.
+
+          ## kh client
+
+          Download the archive for your system, check it against \`SHA256SUMS\`, and verify the signature.
+          Steps: [docs/verify-release.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/verify-release.md).
+          \`clients.json\` lists the SHA-256 of each \`kh\` binary; it is also baked into the server image
+          and served by \`GET /api/v1/client\`.
+          EOF
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" assets/* \
+            --title "Keyholder $VERSION" --notes-file notes.md --verify-tag "${prerelease[@]}"

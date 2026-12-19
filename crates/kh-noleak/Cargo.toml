@@ -19,6 +19,7 @@ kh-cli = { version = "0.0.0", path = "../kh-cli" }
 kh-core = { version = "0.0.0", path = "../kh-core" }
 kh-lend = { version = "0.0.0", path = "../kh-lend" }
 kh-store = { version = "0.0.0", path = "../kh-store" }
+kh-vault = { version = "0.0.0", path = "../kh-vault" }
 serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 tempfile = "3.27.0"
