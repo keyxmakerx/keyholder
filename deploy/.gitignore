@@ -1,0 +1,4 @@
+# Generated locally; never commit keys, tokens or unseal material.
+tls/
+secrets/
+dev/.state/
