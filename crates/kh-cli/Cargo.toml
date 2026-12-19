@@ -19,7 +19,7 @@ name = "kh_cli"
 path = "src/lib.rs"
 
 [dependencies]
-kh-core = { path = "../kh-core" }
+kh-core = { version = "0.0.0", path = "../kh-core" }
 aho-corasick = "1"
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "blocking"] }
