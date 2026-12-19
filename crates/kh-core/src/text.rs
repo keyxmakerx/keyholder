@@ -21,7 +21,9 @@
 //!   variation selectors, and the remaining default-ignorable range;
 //! - private-use characters and noncharacters;
 //! - leading or trailing whitespace;
-//! - more than [`MAX_COMBINING_RUN`] combining marks in a row.
+//! - more than [`MAX_COMBINING_RUN`] combining marks in a row;
+//! - more than [`MAX_WHITESPACE_RUN`] whitespace characters in a row, which
+//!   could push the end of a sentence out of sight on an approval card.
 
 use std::fmt;
 
@@ -29,6 +31,10 @@ use std::fmt;
 /// scripts these ranges serve uses one or two; long runs are used to draw
 /// over neighbouring parts of a page.
 pub const MAX_COMBINING_RUN: usize = 3;
+
+/// The most whitespace characters allowed one after another, of any kind
+/// (spaces, no-break spaces, the U+2000 to U+200A spaces, ideographic space).
+pub const MAX_WHITESPACE_RUN: usize = 3;
 
 /// Which piece of AI-written text this is. Each has its own bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -120,6 +126,13 @@ pub enum TextError {
         /// Where the run reached the limit, counted in characters from 0.
         position: usize,
     },
+    /// Too many whitespace characters in a row.
+    WhitespaceRun {
+        /// The field.
+        field: TextField,
+        /// Where the run passed the limit, counted in characters from 0.
+        position: usize,
+    },
 }
 
 /// The kinds of character that are refused.
@@ -181,6 +194,11 @@ impl fmt::Display for TextError {
             Self::CombiningRun { field, position } => write!(
                 f,
                 "the {} has more than {MAX_COMBINING_RUN} combining marks in a row at position {position}",
+                field.name()
+            ),
+            Self::WhitespaceRun { field, position } => write!(
+                f,
+                "the {} has more than {MAX_WHITESPACE_RUN} whitespace characters in a row at position {position}",
                 field.name()
             ),
         }
@@ -259,6 +277,7 @@ pub fn validate(field: TextField, text: &str) -> Result<(), TextError> {
     }
     let mut chars = 0usize;
     let mut combining_run = 0usize;
+    let mut whitespace_run = 0usize;
     for (position, c) in text.chars().enumerate() {
         chars += 1;
         if let Some(class) = forbidden_class(c) {
@@ -276,6 +295,14 @@ pub fn validate(field: TextField, text: &str) -> Result<(), TextError> {
             }
         } else {
             combining_run = 0;
+        }
+        if c.is_whitespace() {
+            whitespace_run += 1;
+            if whitespace_run > MAX_WHITESPACE_RUN {
+                return Err(TextError::WhitespaceRun { field, position });
+            }
+        } else {
+            whitespace_run = 0;
         }
     }
     if chars > field.max_chars() {
@@ -500,6 +527,38 @@ mod tests {
             validate(R, "e\u{301}\u{302}\u{303}\u{304} four marks are not"),
             Err(TextError::CombiningRun { position: 4, .. })
         ));
+    }
+
+    #[test]
+    fn caps_whitespace_runs() {
+        assert!(validate(R, "three   spaces are fine here").is_ok());
+        assert!(validate(R, "mixed\u{A0}\u{2003} spaces are fine too").is_ok());
+        assert_eq!(
+            validate(R, "four    spaces push text away"),
+            Err(TextError::WhitespaceRun {
+                field: R,
+                position: 7
+            })
+        );
+        for c in ['\u{A0}', '\u{2000}', '\u{2007}', '\u{200A}', '\u{3000}'] {
+            let s = format!("deploy the release{c}{c}{c}{c}then delete everything");
+            assert_eq!(
+                validate(R, &s),
+                Err(TextError::WhitespaceRun {
+                    field: R,
+                    position: 21
+                }),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        let msg = validate(R, "four    spaces push text away")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            msg,
+            "the reason has more than 3 whitespace characters in a row at position 7"
+        );
     }
 
     #[test]

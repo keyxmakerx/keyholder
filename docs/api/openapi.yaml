@@ -290,9 +290,10 @@ paths:
         SHA-256 of the full command are kept.
 
         The use itself (loan, number, reason, time) is recorded before the vault is asked. The redacted
-        command line can only be formed once the value is known, so it is stored beside the use after the
-        read has answered. If that write fails, the use still stands without a command line, an event says so,
-        and the value is still returned.
+        command line can only be formed once the value is known, so it is stored beside the use, once, after
+        the read has answered; nothing of the command line is written before then. If the read fails, the line
+        is stored with only the patterns redacted. If that write fails, the use still stands without a command
+        line, an event says so, and the value is still returned.
       requestBody:
         required: true
         content:
@@ -612,9 +613,9 @@ components:
       properties:
         duration_secs:
           type: integer
-          minimum: 1
+          minimum: 60
           maximum: 86400
-          description: How long the loan lasts. The vault's loan role caps every loan at 24 hours.
+          description: How long the loan lasts, from one minute to 24 hours (the vault's limits).
         uses:
           type: integer
           minimum: 1
@@ -764,7 +765,7 @@ components:
           $ref: "#/components/schemas/KeyRef"
         duration_secs:
           type: integer
-          minimum: 1
+          minimum: 60
           maximum: 86400
         uses:
           type: integer
@@ -792,7 +793,7 @@ components:
           description: What access the agent says it needs, for example `read-only`.
         duration_secs:
           type: integer
-          minimum: 1
+          minimum: 60
           maximum: 86400
         uses:
           type: integer
@@ -1084,6 +1085,7 @@ components:
                 - rate_limited
                 - vault_failed
                 - lending_halted
+                - internal
             message:
               type: string
               description: For a person. Never contains a value, a token or a character that was refused.
