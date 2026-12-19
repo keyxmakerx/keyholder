@@ -19,6 +19,7 @@ pub mod health;
 pub mod layout;
 mod loan;
 mod secret;
+pub mod snapshot;
 pub mod tokenfile;
 
 pub use client::VaultClient;

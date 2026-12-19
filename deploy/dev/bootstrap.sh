@@ -27,5 +27,6 @@ printf '%s' "$root" > "$state/root-token"
 set --
 [ -e "$deploy/secrets/vault-token" ] || set -- "$@" --token-out "$deploy/secrets/vault-token"
 [ -e "$deploy/secrets/observer-token" ] || set -- "$@" --observer-token-out "$deploy/secrets/observer-token"
+[ -e "$deploy/secrets/snapshot-token" ] || set -- "$@" --snapshot-token-out "$deploy/secrets/snapshot-token"
 BAO_TOKEN=$root "$deploy/openbao/setup.sh" "$@"
-echo "unsealed and laid out; tokens are in deploy/secrets/vault-token and observer-token"
+echo "unsealed and laid out; tokens are in deploy/secrets/ (vault-token, observer-token, snapshot-token)"

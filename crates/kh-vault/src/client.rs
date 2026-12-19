@@ -41,8 +41,8 @@ impl std::fmt::Debug for VaultClient {
 
 /// The body and status of a vault answer.
 pub(crate) struct Answer {
-    pub status: StatusCode,
-    pub body: Zeroizing<Vec<u8>>,
+    pub(crate) status: StatusCode,
+    pub(crate) body: Zeroizing<Vec<u8>>,
 }
 
 #[derive(Deserialize)]
