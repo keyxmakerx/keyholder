@@ -5,6 +5,6 @@
 kh-core: tests/store.rs
 kh-store: tests/store.rs
 kh-noleak: tests/detector.rs
-kh-vault: pending scenarios against the dev stack when the vault client's mint and read paths are merged
+kh-vault: tests/vault.rs
 kh-server: pending pages, API errors, logs and alerts once the server exists
 kh-cli: pending kh run and kh get output and error text once the CLI exists

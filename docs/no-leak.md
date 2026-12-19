@@ -45,5 +45,8 @@ crate.
 
 - Covered: `kh-core` and `kh-store`: identifier and text errors do not echo their input, refused events do not
   echo their data, and a full lifecycle on disk leaves no marker in `/data` or in events.
-- Pending (listed in `coverage.txt`): the vault client's mint and read paths against the dev stack, the
-  server's pages, API, logs and alerts, and `kh run` output.
+- Covered: `kh-vault` (`tests/vault.rs`): secret types' `Debug`, every error from an unreachable vault and from
+  unsafe settings, token files at rest with a negative control, and, in the `real-vault` CI job against each
+  server, the full write, mint, unwrap, read, refuse and take-back path, the drift report, and the vault's own
+  audit log (file device and stdout).
+- Pending (listed in `coverage.txt`): the server's pages, API, logs and alerts, and `kh run` output.

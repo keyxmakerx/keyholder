@@ -104,5 +104,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cargo build --locked -p kh-vault --tests
+      - run: cargo build --locked -p kh-vault -p kh-noleak --tests
       - run: tests/vault-probe/run.sh ${{ matrix.target }}

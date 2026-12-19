@@ -911,11 +911,13 @@ version = "0.0.0"
 dependencies = [
  "kh-core",
  "kh-store",
+ "kh-vault",
  "serde_json",
  "sha2",
  "sqlx",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]
