@@ -32,5 +32,6 @@ jq -e '(.clients | length > 0)
        and (.clients | all(.sha256 | test("^[0-9a-f]{64}$")))
        and ([.clients[].version] | unique | length == 1)' "$out/clients.json" > /dev/null
 
-(cd "$out" && LC_ALL=C ls -1 | grep -v '^SHA256SUMS$' | xargs sha256sum > SHA256SUMS)
+# Archives and clients.json, in a fixed order.
+(cd "$out" && LC_ALL=C sha256sum clients.json kh-* > SHA256SUMS)
 cat "$out/SHA256SUMS"
