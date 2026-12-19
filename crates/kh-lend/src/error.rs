@@ -1,0 +1,170 @@
+//! The lending core's errors, each with the stable API code from `docs/api/openapi.yaml`.
+
+use crate::backend::VaultFailure;
+use kh_core::ceiling::{ApprovalError, Refusal};
+use kh_core::id::RequestId;
+use kh_core::text::TextError;
+use kh_store::StoreError;
+
+/// Why lending is stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Halt {
+    /// The vault is sealed.
+    Sealed,
+    /// The vault cannot be reached, or Keyholder's token is not valid.
+    VaultUnreachable,
+    /// Someone pressed "Shut it all down" and nobody has reopened lending.
+    ShutDown,
+    /// Take-backs are still waiting for the vault.
+    RevocationsPending,
+}
+
+impl Halt {
+    /// The API's `halted.reason`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sealed => "sealed",
+            Self::VaultUnreachable => "vault_unreachable",
+            Self::ShutDown => "shut_down",
+            Self::RevocationsPending => "revocations_pending",
+        }
+    }
+
+    /// A sentence for a person.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Sealed => "the vault is sealed; nothing is lent until it is unsealed",
+            Self::VaultUnreachable => "the vault cannot be reached; nothing is lent until it is",
+            Self::ShutDown => "lending was shut down; a person must reopen it",
+            Self::RevocationsPending => {
+                "take-backs are still waiting for the vault; nothing is lent until they finish"
+            }
+        }
+    }
+}
+
+/// What can go wrong.
+#[derive(Debug, thiserror::Error)]
+pub enum LendError {
+    /// A piece of AI-written text was refused.
+    #[error("{error}")]
+    InvalidText {
+        /// The rule it broke.
+        error: TextError,
+        /// For a command line, which argument.
+        argv_index: Option<usize>,
+    },
+    /// A number or shape in the input is out of range.
+    #[error("{0}")]
+    BadInput(&'static str),
+    /// The ceiling refused the request. The request was stored as refused.
+    #[error("{refusal}")]
+    Refused {
+        /// The rule.
+        refusal: Refusal,
+        /// The stored request.
+        request: RequestId,
+    },
+    /// The identity is paused.
+    #[error("this identity is paused; a person must resume it")]
+    IdentityPaused {
+        /// When, in Unix milliseconds.
+        at_ms: i64,
+        /// Why.
+        reason: String,
+    },
+    /// No such request or loan for this caller.
+    #[error("not found")]
+    NotFound,
+    /// The request is already decided.
+    #[error("the request is already decided")]
+    RequestDecided,
+    /// The loan has already ended.
+    #[error("the loan has already ended")]
+    LoanEnded,
+    /// A read named a key with no usable loan, a key that does not exist, or a canary.
+    #[error("this identity has no usable loan for that key")]
+    NoUsableLoan,
+    /// A read named a loan that is issuing, ended or spent.
+    #[error("that loan cannot be read now")]
+    LoanNotUsable,
+    /// A read named a paused loan.
+    #[error("that loan is paused; a person must let it go on")]
+    LoanPaused {
+        /// Why.
+        reason: String,
+    },
+    /// Lending is stopped.
+    #[error("{}", .0.message())]
+    Halted(Halt),
+    /// An approver's terms were refused.
+    #[error("{0}")]
+    Approval(ApprovalError),
+    /// The step-up's terms no longer match the records.
+    #[error("the request changed since the passkey tap; look again and approve again")]
+    TermsChanged,
+    /// The vault failed after the use was recorded, or while issuing.
+    #[error("the vault failed: {0}")]
+    Vault(VaultFailure),
+    /// The database failed.
+    #[error("{0}")]
+    Store(#[from] StoreError),
+}
+
+impl From<sqlx::Error> for LendError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Store(StoreError::Db(e))
+    }
+}
+
+impl LendError {
+    /// The API's error `code`.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidText { .. } => "invalid_text",
+            Self::BadInput(_) | Self::Approval(_) | Self::TermsChanged => "bad_request",
+            Self::Refused { .. } => "refused",
+            Self::IdentityPaused { .. } => "identity_paused",
+            Self::NotFound => "not_found",
+            Self::RequestDecided => "request_decided",
+            Self::LoanEnded => "loan_ended",
+            Self::NoUsableLoan => "no_usable_loan",
+            Self::LoanNotUsable => "loan_not_usable",
+            Self::LoanPaused { .. } => "loan_paused",
+            Self::Halted(_) => "lending_halted",
+            Self::Vault(_) => "vault_failed",
+            Self::Store(_) => "internal",
+        }
+    }
+
+    /// The HTTP status the API answers with.
+    #[must_use]
+    pub const fn status(&self) -> u16 {
+        match self {
+            Self::BadInput(_) | Self::Approval(_) | Self::TermsChanged => 400,
+            Self::Refused { .. } | Self::IdentityPaused { .. } => 403,
+            Self::NotFound => 404,
+            Self::RequestDecided
+            | Self::LoanEnded
+            | Self::NoUsableLoan
+            | Self::LoanNotUsable
+            | Self::LoanPaused { .. } => 409,
+            Self::InvalidText { .. } => 422,
+            Self::Vault(_) => 502,
+            Self::Halted(_) => 503,
+            Self::Store(_) => 500,
+        }
+    }
+}
+
+impl From<TextError> for LendError {
+    fn from(error: TextError) -> Self {
+        Self::InvalidText {
+            error,
+            argv_index: None,
+        }
+    }
+}

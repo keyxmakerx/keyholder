@@ -1,0 +1,565 @@
+//! Approving: the step-up fields, the approval itself with lowering, and minting the loan token.
+//! Spec 4.3 and 6.1.
+//!
+//! Approval runs in two parts. [`Lender::approve_in`] runs inside the step-up's finish
+//! transaction, after the server has rebuilt [`Lender::approval_fields`] on the same connection
+//! and checked that their hash is the one the passkey signed. It writes the approval, any new
+//! key, and the loan row in state `issuing`. After that transaction commits, [`Lender::issue`]
+//! mints the token: the accessor is stored before the token is unwrapped, the token is checked
+//! by accessor, encrypted into its file, and only then is the loan active. Any failure after a
+//! token exists ends the loan as `lost` and queues its revocation.
+
+use kh_core::ceiling::{self, ApprovalError, Ask, Asked};
+use kh_core::event::Actor;
+use kh_core::id::{FolderId, KeyId, LoanId, PersonId, RequestId};
+use kh_core::model::{ExposureTier, LoanEnd, LoanState, RequestState, Terms};
+use kh_store::WriteTx;
+use kh_store::rows::{self, NewKey, NewLoan};
+use sqlx::sqlite::SqliteConnection;
+use zeroize::Zeroizing;
+
+use crate::backend::{FailureKind, MintTerms};
+use crate::error::LendError;
+use crate::views::{self, LoanView};
+use crate::{
+    Backend, Lender, bounded_terms, event, find_key, halted_in, identity_row, open_loans, ulid,
+};
+
+/// Where a new key's value comes from. The value itself never enters the step-up input, the
+/// fields or any event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueSource {
+    /// The approver typed or pasted it.
+    Entered,
+    /// Keyholder generated it.
+    Generated,
+    /// An issuer mints it (phase 5).
+    Issuer(String),
+}
+
+impl ValueSource {
+    fn as_field(&self) -> String {
+        match self {
+            Self::Entered => "entered".into(),
+            Self::Generated => "generated".into(),
+            Self::Issuer(name) => format!("issuer:{name}"),
+        }
+    }
+}
+
+/// What the approver chose for a new key, saved in the same step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewKeyInput {
+    /// The key's name.
+    pub name: String,
+    /// Its folder.
+    pub folder: Option<FolderId>,
+    /// Its tier.
+    pub tier: ExposureTier,
+    /// Whether it gives admin access.
+    pub admin: bool,
+    /// Where its value comes from.
+    pub value_source: ValueSource,
+}
+
+/// What the approver chose: the terms, which may be lower than asked, and for a new key, the
+/// key. This is the step-up's stored input, so it never holds a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalInput {
+    /// The terms.
+    pub terms: Terms,
+    /// For a new-key request.
+    pub new_key: Option<NewKeyInput>,
+}
+
+/// An approval written; the loan is `issuing` until [`Lender::issue`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Approved {
+    /// The request.
+    pub request: RequestId,
+    /// The loan.
+    pub loan: LoanId,
+    /// The key.
+    pub key: KeyId,
+}
+
+/// The facts an approval is checked against, read from the records.
+struct Facts {
+    request: views::RequestView,
+    identity_name: String,
+    ceiling: kh_core::ceiling::Ceiling,
+    asked: Asked,
+    key_name: String,
+    key_id: Option<KeyId>,
+    kind: kh_core::model::KeyKind,
+    tier: ExposureTier,
+    open: u32,
+}
+
+impl<B: Backend> Lender<B> {
+    async fn approval_facts(
+        &self,
+        conn: &mut SqliteConnection,
+        id: RequestId,
+        input: &ApprovalInput,
+    ) -> Result<Facts, LendError> {
+        let request = views::request(conn, id).await?.ok_or(LendError::NotFound)?;
+        if request.state != RequestState::Pending {
+            return Err(LendError::RequestDecided);
+        }
+        let who = identity_row(conn, request.identity).await?;
+        if let Some(p) = who.paused {
+            return Err(LendError::IdentityPaused {
+                at_ms: p.at_ms,
+                reason: p.reason,
+            });
+        }
+        let open = open_loans(conn, request.identity).await?;
+        let (asked, key_name, key_id, kind, tier) = match (&request.new_key, &request.key) {
+            (Some(n), _) => {
+                let nk = input.new_key.as_ref().ok_or(LendError::BadInput(
+                    "a new key needs a name, a tier and a source",
+                ))?;
+                if nk.name.is_empty() || nk.name.chars().count() > 120 {
+                    return Err(LendError::BadInput("a key name is 1 to 120 characters"));
+                }
+                (Asked::New(n.kind), nk.name.clone(), None, n.kind, nk.tier)
+            }
+            (None, Some(k)) => {
+                if input.new_key.is_some() {
+                    return Err(LendError::BadInput("this request is for an existing key"));
+                }
+                let found = find_key(conn, &k.id.to_string()).await?;
+                let facts = found.as_ref().map(|f| f.facts);
+                match found {
+                    Some(f) => (
+                        Asked::Existing(facts),
+                        f.name,
+                        Some(f.facts.id),
+                        f.facts.kind,
+                        f.facts.tier,
+                    ),
+                    // Deleted since it was asked for.
+                    None => {
+                        return Err(LendError::Approval(ApprovalError::Ceiling(
+                            kh_core::ceiling::Refusal::KeyNotAllowed,
+                        )));
+                    }
+                }
+            }
+            (None, None) => return Err(LendError::RequestDecided),
+        };
+        Ok(Facts {
+            request,
+            identity_name: who.name,
+            ceiling: who.ceiling,
+            asked,
+            key_name,
+            key_id,
+            kind,
+            tier,
+            open,
+        })
+    }
+
+    /// The fields a passkey signs to approve `id` with `input`, built from the records on
+    /// `conn`. The server calls this at the start of the step-up and again inside the finish
+    /// transaction, and refuses if the two differ. The approver's own fields come first, added by
+    /// the server.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::NotFound`], [`LendError::RequestDecided`], [`LendError::IdentityPaused`],
+    /// [`LendError::BadInput`].
+    pub async fn approval_fields(
+        &self,
+        conn: &mut SqliteConnection,
+        id: RequestId,
+        input: &ApprovalInput,
+    ) -> Result<Vec<(&'static str, String)>, LendError> {
+        bounded_terms(input.terms.duration_secs, input.terms.uses)?;
+        let f = self.approval_facts(conn, id, input).await?;
+        let c = &f.ceiling;
+        let mut out = vec![
+            ("request", id.to_string()),
+            ("identity", f.request.identity.to_string()),
+            ("identity_name", f.identity_name.clone()),
+            (
+                "key",
+                f.key_id.map_or_else(|| "new".to_owned(), |k| k.to_string()),
+            ),
+            ("key_name", f.key_name.clone()),
+            ("kind", f.kind.as_str().to_owned()),
+            ("tier", f.tier.as_str().to_owned()),
+            ("reason", f.request.reason.clone()),
+            ("requested_at", f.request.created_ms.to_string()),
+            ("duration_secs", input.terms.duration_secs.to_string()),
+            ("uses", input.terms.uses.to_string()),
+            ("max_duration_secs", c.max_terms.duration_secs.to_string()),
+            ("max_uses", c.max_terms.uses.to_string()),
+            ("max_open_loans", c.max_open_loans.to_string()),
+            ("open_loans", f.open.to_string()),
+        ];
+        if let Some(nk) = &input.new_key {
+            out.push(("new_key_name", nk.name.clone()));
+            out.push(("value_source", nk.value_source.as_field()));
+        }
+        Ok(out)
+    }
+
+    /// Approves inside the step-up's finish transaction. Checks the approver's terms against the
+    /// request (lower, never higher) and the ceiling as it is now, saves a new key if there is
+    /// one, and writes the loan in state `issuing`. Call [`Lender::issue`] after `tx` commits.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::Approval`] if the terms are above the request or the ceiling;
+    /// [`LendError::Halted`]; and as [`Lender::approval_fields`].
+    pub async fn approve_in(
+        &self,
+        tx: &mut WriteTx,
+        id: RequestId,
+        by: PersonId,
+        input: &ApprovalInput,
+        step_up_proof: Option<&str>,
+    ) -> Result<Approved, LendError> {
+        let terms = bounded_terms(input.terms.duration_secs, input.terms.uses)?;
+        let now = self.now();
+        if let Some(h) = halted_in(tx.conn(), self.backend().state()).await? {
+            return Err(LendError::Halted(h));
+        }
+        let f = self.approval_facts(tx.conn(), id, input).await?;
+        // A new key is checked as the kind it was asked as, and its tier against the ceiling.
+        let asked = match (f.asked, &input.new_key) {
+            (Asked::New(kind), Some(nk)) => {
+                if nk.tier > f.ceiling.max_tier {
+                    return Err(LendError::Approval(ApprovalError::Ceiling(
+                        kh_core::ceiling::Refusal::TierTooExposed {
+                            max: f.ceiling.max_tier,
+                        },
+                    )));
+                }
+                if nk.admin && !f.ceiling.allow_admin {
+                    return Err(LendError::Approval(ApprovalError::Ceiling(
+                        kh_core::ceiling::Refusal::AdminNotAllowed,
+                    )));
+                }
+                Asked::New(kind)
+            }
+            (a, _) => a,
+        };
+        ceiling::check_approval(
+            &f.ceiling,
+            f.request.requested,
+            &Ask {
+                asked,
+                terms,
+                open_loans: f.open,
+                minute_of_day: self.minute(),
+            },
+        )
+        .map_err(LendError::Approval)?;
+
+        let key = match (f.key_id, &input.new_key) {
+            (Some(k), _) => k,
+            (None, Some(nk)) => {
+                let k = KeyId::from_ulid(ulid(now));
+                rows::insert_key(
+                    tx.conn(),
+                    &NewKey {
+                        id: k,
+                        name: &nk.name,
+                        folder: nk.folder,
+                        kind: f.kind,
+                        tier: nk.tier,
+                        description: "",
+                        admin: nk.admin,
+                        canary: false,
+                    },
+                    now,
+                )
+                .await?;
+                tx.append_event(
+                    event("key.created", Actor::Person(by))
+                        .subject(k)
+                        .with("name", nk.name.as_str())
+                        .with("kind", f.kind.as_str())
+                        .with("tier", nk.tier.as_str())
+                        .with("for_request", id.to_string()),
+                )
+                .await?;
+                k
+            }
+            (None, None) => return Err(LendError::BadInput("a new key needs its details")),
+        };
+        let new_key = input.new_key.as_ref().map(|_| key);
+        rows::approve_request(tx.conn(), id, by, terms, new_key, now).await?;
+        let mut ev = event("request.approved", Actor::Person(by))
+            .subject(id)
+            .with("identity", f.request.identity.to_string())
+            .with("key", key.to_string())
+            .with("duration_secs", terms.duration_secs)
+            .with("uses", terms.uses)
+            .with("lowered", terms != f.request.requested);
+        if let Some(p) = step_up_proof {
+            ev = ev.with("step_up", p);
+        }
+        tx.append_event(ev).await?;
+
+        let loan = LoanId::from_ulid(ulid(now));
+        rows::insert_loan(
+            tx.conn(),
+            &NewLoan {
+                id: loan,
+                request: id,
+                identity: f.request.identity,
+                key,
+                tier: f.tier,
+                terms,
+            },
+            now,
+        )
+        .await?;
+        tx.append_event(
+            event("loan.created", Actor::Person(by))
+                .subject(loan)
+                .with("request", id.to_string())
+                .with("identity", f.request.identity.to_string())
+                .with("key", key.to_string())
+                .with("tier", f.tier.as_str())
+                .with("duration_secs", terms.duration_secs)
+                .with("uses", terms.uses),
+        )
+        .await?;
+        self.inner.decided.notify_waiters();
+        Ok(Approved {
+            request: id,
+            loan,
+            key,
+        })
+    }
+
+    /// Mints and checks the token of an `issuing` loan, after the approval has committed. For a
+    /// new key, `new_value` is written to the vault first.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::Vault`] when the vault fails; the loan is then ended as `lost`, and any
+    /// token that exists is queued for revocation.
+    pub async fn issue(
+        &self,
+        loan: LoanId,
+        new_value: Option<Zeroizing<String>>,
+    ) -> Result<LoanView, LendError> {
+        let view = {
+            let mut conn = self.store().pool().acquire().await?;
+            views::loan(&mut conn, loan)
+                .await?
+                .ok_or(LendError::NotFound)?
+        };
+        if view.state != LoanState::Issuing {
+            return Err(LendError::LoanNotUsable);
+        }
+        self.inner.decided.notify_waiters();
+        if let Some(v) = new_value {
+            if v.is_empty() {
+                self.lose(loan, None, "the new key's value was empty")
+                    .await?;
+                return Err(LendError::BadInput("the new key's value is empty"));
+            }
+            if let Err(e) = self.backend().write_value(view.key.id, v.as_str()).await {
+                self.lose(loan, None, "the new key's value could not be written")
+                    .await?;
+                return Err(LendError::Vault(e));
+            }
+        }
+        // The token never outlives the loan's row: its TTL is what is left, but at least the
+        // vault's minimum. The expiry sweep revokes it when the row runs out.
+        let left_ms = view.expires_ms - self.now();
+        let ttl_secs = u32::try_from(left_ms / 1000)
+            .unwrap_or(0)
+            .max(crate::MIN_DURATION_SECS)
+            .min(view.terms.duration_secs);
+        let terms = MintTerms {
+            key: view.key.id,
+            loan,
+            uses: view.terms.uses,
+            ttl_secs,
+        };
+        let minted = match self.backend().mint(terms).await {
+            Ok(m) => m,
+            Err(e) => {
+                // No accessor came back. If the vault minted anyway, the audit match flags a
+                // `kh-loan` token with no active loan.
+                self.lose(loan, None, "the vault did not mint a token")
+                    .await?;
+                return Err(LendError::Vault(e));
+            }
+        };
+        // The accessor goes into the database before the token is unwrapped, so a crash from
+        // here on leaves something that can be revoked.
+        let stored = async {
+            let mut tx = self.store().begin_write().await?;
+            let done = sqlx::query(
+                "UPDATE loans SET token_accessor = ? WHERE id = ? AND state = 'issuing'",
+            )
+            .bind(&minted.accessor)
+            .bind(loan.to_string())
+            .execute(tx.conn())
+            .await?;
+            if done.rows_affected() != 1 {
+                return Err(LendError::LoanNotUsable);
+            }
+            tx.append_event(event("loan.minted", Actor::System).subject(loan))
+                .await?;
+            tx.commit().await?;
+            Ok::<(), LendError>(())
+        }
+        .await;
+        if let Err(e) = stored {
+            // Taken back while issuing, or the database failed: revoke what was minted.
+            self.revoke_orphan(loan, &minted.accessor).await;
+            return Err(e);
+        }
+        let token = match self
+            .backend()
+            .unwrap_checked(terms, &minted.accessor, minted.wrapped)
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                let already = matches!(e.kind, FailureKind::Mismatch { revoked: true });
+                self.lose(
+                    loan,
+                    (!already).then_some(minted.accessor.as_str()),
+                    "the issued token did not match the approval, or could not be checked",
+                )
+                .await?;
+                self.drain_revocations().await?;
+                return Err(LendError::Vault(e));
+            }
+        };
+        if let Err(e) = self.backend().store_token(loan, &minted.accessor, &token) {
+            drop(token);
+            self.lose(
+                loan,
+                Some(&minted.accessor),
+                "the token file could not be written",
+            )
+            .await?;
+            self.drain_revocations().await?;
+            return Err(LendError::Vault(e));
+        }
+        drop(token);
+        let mut tx = self.store().begin_write().await?;
+        match rows::activate_loan(tx.conn(), loan, &minted.accessor).await {
+            Ok(()) => {
+                tx.append_event(event("loan.active", Actor::System).subject(loan))
+                    .await?;
+                tx.commit().await?;
+            }
+            Err(_) => {
+                // Ended while issuing: its take-back queued the accessor already.
+                drop(tx);
+                let _ = self.backend().delete_token(loan);
+                self.drain_revocations().await?;
+                return Err(LendError::LoanNotUsable);
+            }
+        }
+        self.inner.decided.notify_waiters();
+        let mut conn = self.store().pool().acquire().await?;
+        views::loan(&mut conn, loan)
+            .await?
+            .ok_or(LendError::NotFound)
+    }
+
+    /// Ends an issuing loan as lost, queuing `accessor` for revocation if a token exists.
+    async fn lose(
+        &self,
+        loan: LoanId,
+        accessor: Option<&str>,
+        why: &'static str,
+    ) -> Result<(), LendError> {
+        let now = self.now();
+        let mut tx = self.store().begin_write().await?;
+        if rows::end_loan(tx.conn(), loan, LoanEnd::Lost, Actor::System, now)
+            .await
+            .is_ok()
+        {
+            // With no accessor, a token may still exist in the vault that Keyholder cannot
+            // revoke (issue 8); the alert points at the audit match, which flags it.
+            let known: Option<String> =
+                sqlx::query_scalar("SELECT token_accessor FROM loans WHERE id = ?")
+                    .bind(loan.to_string())
+                    .fetch_optional(tx.conn())
+                    .await?
+                    .flatten();
+            let accessor = accessor.map(str::to_owned).or(known);
+            tx.append_event(
+                event("loan.lost", Actor::System)
+                    .subject(loan)
+                    .with("why", why)
+                    .with("token_may_exist_unrevocable", accessor.is_none()),
+            )
+            .await?;
+            if let Some(a) = &accessor {
+                crate::takeback::queue_revocation(&mut tx, loan, a, now).await?;
+            }
+        }
+        tx.commit().await?;
+        let _ = self.backend().delete_token(loan);
+        Ok(())
+    }
+
+    /// Ends every loan still `issuing` as lost, queuing a revocation for any whose accessor was
+    /// stored. Run once at start-up, before anything else is lent: an issuing loan then can only
+    /// be left over from a crash or a failed mint, and is never retried into a second token.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn recover_issuing(&self) -> Result<u32, LendError> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM loans WHERE state = 'issuing'")
+            .fetch_all(self.store().pool())
+            .await?;
+        let mut n = 0;
+        for id in ids {
+            if let Ok(l) = LoanId::parse(&id) {
+                self.lose(l, None, "left issuing when Keyholder stopped")
+                    .await?;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.drain_revocations().await?;
+        }
+        Ok(n)
+    }
+
+    /// Revokes a token minted for a loan that was ended while it issued. The take-back that ended
+    /// it could not know the accessor if it ran before the accessor was stored.
+    async fn revoke_orphan(&self, loan: LoanId, accessor: &str) {
+        let now = self.now();
+        let queued = async {
+            let mut tx = self.store().begin_write().await?;
+            let known: Option<String> =
+                sqlx::query_scalar("SELECT token_accessor FROM loans WHERE id = ?")
+                    .bind(loan.to_string())
+                    .fetch_optional(tx.conn())
+                    .await?
+                    .flatten();
+            if known.as_deref() == Some(accessor) {
+                crate::takeback::queue_revocation(&mut tx, loan, accessor, now).await?;
+            }
+            tx.commit().await?;
+            Ok::<bool, LendError>(known.as_deref() == Some(accessor))
+        }
+        .await;
+        if !matches!(queued, Ok(true)) {
+            // Not recorded against the loan: revoke directly, and leave the audit match to flag
+            // it if that fails too.
+            let _ = self.backend().revoke(accessor).await;
+        }
+        let _ = self.drain_revocations().await;
+    }
+}

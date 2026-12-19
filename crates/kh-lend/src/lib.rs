@@ -1,0 +1,389 @@
+//! The lending core: requests, the ceiling verdict, approval, minting, uses, take-back, the
+//! revocation queue, the flood brakes, the read limit and "Shut it all down".
+//!
+//! Every change is written with its event in one `BEGIN IMMEDIATE` transaction. The order of
+//! writes follows spec 6.1:
+//!
+//! - a request is checked against the ceiling before anything reaches a person, and a refused
+//!   request is stored as refused;
+//! - a loan's row and event are written before the token is minted, its accessor before the token
+//!   is unwrapped, and the token is checked by accessor before the loan becomes active;
+//! - a use is recorded before the vault is asked, and a use that cannot be recorded is not made;
+//! - a take-back updates the database first, then deletes the token file, then revokes at the
+//!   vault, queuing the revocation if the vault cannot be reached. While anything is queued,
+//!   nothing is lent and nothing is read.
+//!
+//! The vault and the token files are reached through [`Backend`], so the rules here can be tested
+//! without a vault. Spec: sections 3, 4.2 to 4.5 and 6.1. API: `docs/api/openapi.yaml`.
+
+mod approve;
+pub mod backend;
+mod error;
+mod read;
+pub mod redact;
+mod requests;
+mod takeback;
+mod vault;
+mod views;
+
+pub use approve::{ApprovalInput, Approved, NewKeyInput, ValueSource};
+pub use backend::{
+    Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
+};
+pub use error::{Halt, LendError};
+pub use read::ReadInput;
+pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
+pub use takeback::{DrainReport, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
+pub use vault::VaultBackend;
+pub use views::{
+    CeilingView, LoanView, Named, NewKeyAsk, Paused, ReadOutput, RequestView, Revocation, Status,
+    WhoAmI, refusal_message,
+};
+
+use kh_core::ceiling::{Ceiling, KeyFacts};
+use kh_core::event::{Actor, EventKind};
+use kh_core::id::{FolderId, IdentityId, KeyId, Ulid};
+use kh_core::model::{ExposureTier, KeyKind};
+use kh_store::{NewEvent, Store, WriteTx};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use sqlx::sqlite::SqliteConnection;
+use std::sync::Arc;
+use tokio::sync::{Mutex, Notify};
+
+/// The longest loan the vault's loan role allows.
+pub const MAX_DURATION_SECS: u32 = 24 * 60 * 60;
+/// The shortest loan: the vault client refuses a TTL under a minute.
+pub const MIN_DURATION_SECS: u32 = 60;
+/// The most uses one loan may have.
+pub const MAX_USES: u32 = 1000;
+
+/// The limits the owner can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    /// Reads one loan may make in an hour before it pauses (spec 4.4).
+    pub read_limit_per_hour: u32,
+    /// Requests in the flood window that pause the identity (spec 4.3).
+    pub flood_requests: u32,
+    /// The flood window, in seconds.
+    pub flood_window_secs: u32,
+    /// Declines in a row that pause the identity.
+    pub decline_streak: u32,
+    /// How long a request waits for a person before it expires, in seconds.
+    pub request_ttl_secs: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            read_limit_per_hour: 30,
+            flood_requests: 10,
+            flood_window_secs: 600,
+            decline_streak: 3,
+            request_ttl_secs: 24 * 60 * 60,
+        }
+    }
+}
+
+/// The lending core.
+pub struct Lender<B: Backend> {
+    inner: Arc<Inner<B>>,
+}
+
+struct Inner<B> {
+    store: Store,
+    backend: B,
+    clock: Box<dyn Clock>,
+    config: Config,
+    /// Woken when any request leaves `pending`, for `kh wait`.
+    decided: Notify,
+    /// One drain of the revocation queue at a time.
+    draining: Mutex<()>,
+}
+
+impl<B: Backend> Clone for Lender<B> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<B: Backend> std::fmt::Debug for Lender<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lender")
+            .field("config", &self.inner.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<B: Backend> Lender<B> {
+    /// A lending core over `store` and `backend`.
+    pub fn new(store: Store, backend: B, clock: impl Clock, config: Config) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                backend,
+                clock: Box::new(clock),
+                config,
+                decided: Notify::new(),
+                draining: Mutex::new(()),
+            }),
+        }
+    }
+
+    /// The store.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    /// The backend.
+    #[must_use]
+    pub fn backend(&self) -> &B {
+        &self.inner.backend
+    }
+
+    /// The limits.
+    #[must_use]
+    pub fn config(&self) -> Config {
+        self.inner.config
+    }
+
+    fn now(&self) -> i64 {
+        self.inner.clock.now_ms()
+    }
+
+    fn minute(&self) -> u16 {
+        self.inner.clock.local_minute_of_day()
+    }
+
+    /// Finds the identity a `kh_` bearer token belongs to, and notes that it was seen. Only the
+    /// token's SHA-256 is compared; the token itself is never stored.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn authenticate(&self, token: &str) -> Result<Option<IdentityId>, LendError> {
+        if !token.starts_with("kh_") || token.len() > 200 {
+            return Ok(None);
+        }
+        let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let row = sqlx::query("SELECT id FROM identities WHERE token_hash = ?")
+            .bind(&hash[..])
+            .fetch_optional(self.store().pool())
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        let id: String = row.try_get("id")?;
+        let id = IdentityId::parse(&id)
+            .map_err(|_| LendError::Store(kh_store::StoreError::Corrupt("identity id")))?;
+        sqlx::query("UPDATE identities SET last_seen_at = ? WHERE id = ?")
+            .bind(self.now())
+            .bind(id.to_string())
+            .execute(self.store().pool())
+            .await?;
+        Ok(Some(id))
+    }
+
+    /// Why lending is stopped, if it is: the switch, then the revocation queue, then the vault.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn halted(&self) -> Result<Option<Halt>, LendError> {
+        let mut conn = self.store().pool().acquire().await?;
+        halted_in(&mut conn, self.backend().state()).await
+    }
+}
+
+/// Why lending is stopped, read on `conn`.
+pub(crate) async fn halted_in(
+    conn: &mut SqliteConnection,
+    vault: VaultState,
+) -> Result<Option<Halt>, LendError> {
+    let shut: Option<i64> =
+        sqlx::query_scalar("SELECT shut_down_at FROM lending_state WHERE id = 1")
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten();
+    if shut.is_some() {
+        return Ok(Some(Halt::ShutDown));
+    }
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM revocations WHERE done_at IS NULL")
+        .fetch_one(&mut *conn)
+        .await?;
+    if queued > 0 {
+        return Ok(Some(Halt::RevocationsPending));
+    }
+    Ok(match vault {
+        VaultState::Ready => None,
+        VaultState::Sealed => Some(Halt::Sealed),
+        VaultState::Unreachable => Some(Halt::VaultUnreachable),
+    })
+}
+
+/// An identity as the lending core needs it.
+#[derive(Debug, Clone)]
+pub(crate) struct IdentityRow {
+    pub name: String,
+    pub ceiling: Ceiling,
+    pub paused: Option<Paused>,
+    pub brake_from: i64,
+}
+
+pub(crate) async fn identity_row(
+    conn: &mut SqliteConnection,
+    id: IdentityId,
+) -> Result<IdentityRow, LendError> {
+    let row = sqlx::query(
+        "SELECT name, ceiling, paused_at, paused_reason, brake_from FROM identities WHERE id = ?",
+    )
+    .bind(id.to_string())
+    .fetch_optional(conn)
+    .await?
+    .ok_or(LendError::NotFound)?;
+    let ceiling: String = row.try_get("ceiling")?;
+    let ceiling: Ceiling = serde_json::from_str(&ceiling)
+        .map_err(|_| LendError::Store(kh_store::StoreError::Corrupt("ceiling")))?;
+    let paused = match (
+        row.try_get::<Option<i64>, _>("paused_at")?,
+        row.try_get::<Option<String>, _>("paused_reason")?,
+    ) {
+        (Some(at_ms), Some(reason)) => Some(Paused { at_ms, reason }),
+        _ => None,
+    };
+    Ok(IdentityRow {
+        name: row.try_get("name")?,
+        ceiling,
+        paused,
+        brake_from: row.try_get::<Option<i64>, _>("brake_from")?.unwrap_or(0),
+    })
+}
+
+/// A key, found by id or by name.
+#[derive(Debug, Clone)]
+pub(crate) struct KeyRow {
+    pub facts: KeyFacts,
+    pub name: String,
+}
+
+pub(crate) async fn find_key(
+    conn: &mut SqliteConnection,
+    key_ref: &str,
+) -> Result<Option<KeyRow>, LendError> {
+    let by_id = KeyId::parse(key_ref).ok();
+    let row = match by_id {
+        Some(id) => {
+            sqlx::query(
+                "SELECT id, name, folder_id, kind, tier, admin, canary FROM keys
+                 WHERE id = ? AND deleted_at IS NULL",
+            )
+            .bind(id.to_string())
+            .fetch_optional(conn)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                "SELECT id, name, folder_id, kind, tier, admin, canary FROM keys
+                 WHERE name = ? AND deleted_at IS NULL",
+            )
+            .bind(key_ref)
+            .fetch_optional(conn)
+            .await?
+        }
+    };
+    let Some(r) = row else { return Ok(None) };
+    let corrupt = |w| LendError::Store(kh_store::StoreError::Corrupt(w));
+    let id: String = r.try_get("id")?;
+    let folder: Option<String> = r.try_get("folder_id")?;
+    let kind: String = r.try_get("kind")?;
+    let tier: String = r.try_get("tier")?;
+    Ok(Some(KeyRow {
+        facts: KeyFacts {
+            id: KeyId::parse(&id).map_err(|_| corrupt("key id"))?,
+            folder: match folder {
+                None => None,
+                Some(f) => Some(FolderId::parse(&f).map_err(|_| corrupt("folder id"))?),
+            },
+            kind: KeyKind::parse(&kind).ok_or_else(|| corrupt("key kind"))?,
+            tier: ExposureTier::parse(&tier).ok_or_else(|| corrupt("tier"))?,
+            admin: r.try_get("admin")?,
+            canary: r.try_get("canary")?,
+        },
+        name: r.try_get("name")?,
+    }))
+}
+
+pub(crate) async fn open_loans(
+    conn: &mut SqliteConnection,
+    identity: IdentityId,
+) -> Result<u32, LendError> {
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM loans WHERE identity_id = ? AND state <> 'ended'")
+            .bind(identity.to_string())
+            .fetch_one(conn)
+            .await?;
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Pauses an identity that is not paused yet. Returns whether it changed.
+pub(crate) async fn pause_identity_in(
+    tx: &mut WriteTx,
+    identity: IdentityId,
+    actor: Actor,
+    reason: &str,
+    now: i64,
+) -> Result<bool, LendError> {
+    let done = sqlx::query(
+        "UPDATE identities SET paused_at = ?, paused_reason = ? WHERE id = ? AND paused_at IS NULL",
+    )
+    .bind(now)
+    .bind(reason)
+    .bind(identity.to_string())
+    .execute(tx.conn())
+    .await?;
+    if done.rows_affected() == 1 {
+        tx.append_event(
+            event("identity.paused", actor)
+                .subject(identity)
+                .with("reason", reason),
+        )
+        .await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// A new event of `kind`. Every kind used here is a valid literal.
+pub(crate) fn event(kind: &'static str, actor: Actor) -> NewEvent {
+    #[allow(clippy::expect_used)]
+    let kind = EventKind::new(kind).expect("event kinds in kh-lend are valid");
+    NewEvent::new(kind, actor)
+}
+
+/// A fresh ULID.
+pub(crate) fn ulid(now_ms: i64) -> Ulid {
+    let mut random = [0u8; 10];
+    // getrandom only fails when the OS has no entropy source; there is no safe fallback.
+    #[allow(clippy::expect_used)]
+    getrandom::fill(&mut random).expect("the OS random source is available");
+    let ms = u64::try_from(now_ms).unwrap_or(0);
+    #[allow(clippy::expect_used)]
+    Ulid::from_parts(ms, random).expect("a current time fits a ULID")
+}
+
+/// Checks terms against the fixed bounds every loan has.
+pub(crate) fn bounded_terms(
+    duration_secs: u32,
+    uses: u32,
+) -> Result<kh_core::model::Terms, LendError> {
+    if !(MIN_DURATION_SECS..=MAX_DURATION_SECS).contains(&duration_secs) {
+        return Err(LendError::BadInput(
+            "duration_secs must be from 60 to 86400",
+        ));
+    }
+    if !(1..=MAX_USES).contains(&uses) {
+        return Err(LendError::BadInput("uses must be from 1 to 1000"));
+    }
+    kh_core::model::Terms::new(duration_secs, uses).ok_or(LendError::BadInput("terms out of range"))
+}
