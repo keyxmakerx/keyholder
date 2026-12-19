@@ -20,10 +20,10 @@ well as `web/`.
 
 Each request goes through these checks, in order:
 
-1. **Host.** The `Host` header must equal the host of `KH_ORIGIN`. Anything else gets 421, which stops DNS
+1. **Host.** The `Host` header must equal the host of `KEYHOLDER_ORIGIN`. Anything else gets 421, which stops DNS
    rebinding.
 2. **Origin.** A request that changes something (anything but GET, HEAD and OPTIONS) must carry
-   `Origin: <KH_ORIGIN>`, and `Sec-Fetch-Site: same-origin` when the browser sends that header.
+   `Origin: <KEYHOLDER_ORIGIN>`, and `Sec-Fetch-Site: same-origin` when the browser sends that header.
 3. **Credentials apart.** `/api/` requests lose their `Cookie` header; every other request loses
    `Authorization`. The API ignores cookies and the UI ignores bearer tokens.
 4. **Body size.** At most 16 KiB.
@@ -33,7 +33,7 @@ Each request goes through these checks, in order:
 6. **CSRF.** Every session has a token. A changing request must send it as `X-CSRF-Token` (from scripts) or as
    the `_csrf` form field, and it is compared in constant time.
 
-`KH_ORIGIN` must be `https://…`. Plain `http://` is accepted only for `localhost`, because browsers allow
+`KEYHOLDER_ORIGIN` must be `https://…`. Plain `http://` is accepted only for `localhost`, because browsers allow
 passkeys nowhere else without TLS.
 
 ## Passkeys
@@ -109,7 +109,7 @@ All run inside the container, print to the terminal that ran them, write an even
 | `keyholder no-pin` / `--restore` | Stops requiring a PIN or fingerprint on each tap, after typing `no-pin` to confirm, or requires it again. |
 | `keyholder verify` | Walks the event chain and re-verifies every step-up proof. |
 | `keyholder setup-code` | See above. |
-| `keyholder reset-owner` | The last resort when every passkey and the recovery sheet are lost. After typing `reset-owner` to confirm, it ends every loan (`shutdown`, by `recovery`), expires pending requests, pauses every AI identity, removes every person, passkey, session and unused recovery code, sets setup back to not complete, writes `recovery.owner_reset`, alerts every channel and prints a fresh setup code. Alert channels and history are kept. It does not revoke vault tokens yet. |
+| `keyholder reset-owner` | The last resort when every passkey and the recovery sheet are lost. After typing `reset-owner` to confirm, it ends every loan (`shutdown`, by `recovery`), expires pending requests, pauses every AI identity, removes every person, passkey, session and unused recovery code, sets setup back to not complete, writes `recovery.owner_reset`, alerts every channel and prints a fresh setup code. Alert channels and history are kept. With a vault configured it first runs "Shut it all down": every loan token is revoked (or queued), and the vault is sealed. Lending stays shut down until an owner reopens it. |
 
 ## Storage
 
@@ -121,9 +121,8 @@ ceiling.
 
 ## Known gaps
 
-- `keyholder reset-owner` ends loans in the database only. Revoking their vault tokens arrives with the lending
-  core. Until then, revoke them in the vault by hand after a reset.
-
+- Without a vault configured, `keyholder reset-owner` ends loans in the database only; there are no tokens it can
+  reach. With one, it revokes them (see `docs/lending.md`).
 - Rate limits key on the socket address. Behind a reverse proxy that is the proxy, until trusted-proxy settings
   exist.
 - The event head is not yet sent to alert channels as an outside anchor; that comes with the alerts wave.

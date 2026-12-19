@@ -3,11 +3,13 @@
 //! Spec: sections 4.1 and 6.2. Threat model: `docs/threat-model.md`.
 
 pub mod alerts;
+pub mod api;
 pub mod auth;
 pub mod config;
 pub mod db;
 pub mod events;
 pub mod home;
+pub mod lending;
 pub mod recovery;
 pub mod reset;
 pub mod sealed;
@@ -29,7 +31,13 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         );
     }
     let bind = cfg.bind;
-    let app = web::App::new(cfg, store)?;
+    let Some(built) = lending::connect(&cfg, &store).await? else {
+        anyhow::bail!(
+            "Keyholder needs a vault: set KEYHOLDER_VAULT_ADDR and KEYHOLDER_VAULT_TOKEN_FILE \
+             (and KEYHOLDER_VAULT_CA_FILE for https)"
+        );
+    };
+    let app = web::App::with_lending(cfg, store, Some(built.lending), Some(built.seal))?;
     let purge = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));

@@ -583,7 +583,9 @@ components:
       enum: [expired, spent, taken_back, returned, shutdown, lost]
     RefusalRule:
       type: string
-      description: The ceiling rule a request broke. Stable; branch on it.
+      description: |
+        The ceiling rule a request broke. Stable; branch on it. `flood_brake` marks the stored request that
+        tripped a flood brake; its call was answered `403 identity_paused`.
       enum:
         - key_not_allowed
         - tier_too_exposed
@@ -594,6 +596,7 @@ components:
         - too_many_uses
         - too_many_open_loans
         - outside_hours
+        - flood_brake
 
     Reason:
       type: string

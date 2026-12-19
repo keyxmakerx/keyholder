@@ -7,5 +7,6 @@ kh-store: tests/store.rs
 kh-lend: tests/lend.rs
 kh-noleak: tests/detector.rs
 kh-vault: tests/vault.rs
-kh-server: pending pages, API errors, logs and alerts once the server exists
+kh-server: tests/server.rs
+kh-testkit: none test-only helpers used as a dev-dependency; never built into a shipped binary
 kh-cli: tests/kh_cli.rs

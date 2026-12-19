@@ -239,7 +239,9 @@ async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
     if answer != "reset-owner" {
         anyhow::bail!("Nothing was changed.");
     }
-    let s = kh_server::reset::reset_owner(&store).await?;
+    let lending = kh_server::lending::build(cfg, &store)?;
+    let s =
+        kh_server::reset::reset_owner(&store, lending.as_ref().map(|b| b.lending.as_ref())).await?;
     alert(
         &store,
         "Keyholder: owner reset",
@@ -258,10 +260,28 @@ async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
         s.people_removed,
         s.passkeys_removed
     );
-    if s.loans_ended > 0 {
-        println!(
-            "Note: this version ends loans in Keyholder's records only. Vault tokens are not revoked yet: revoke them in the vault by hand."
-        );
+    match s.shutdown {
+        Some(d) => {
+            println!(
+                "Lending is shut down: {} token(s) revoked at the vault, the vault {}.",
+                d.revoked,
+                if d.sealed {
+                    "is sealed"
+                } else {
+                    "could not be sealed: seal it by hand"
+                }
+            );
+            if (d.revoked as usize) < s.loans_ended {
+                println!(
+                    "The other tokens are queued and revoked once the vault answers; lending stays halted until then."
+                );
+            }
+            println!("After setup, unseal the vault and reopen lending from the web UI.");
+        }
+        None if s.loans_ended > 0 => println!(
+            "No vault is configured, so loans ended in Keyholder's records only. Revoke their tokens in the vault by hand."
+        ),
+        None => {}
     }
     let code = setup::issue_code(store.pool()).await?;
     store

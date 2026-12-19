@@ -1,0 +1,313 @@
+//! Step-up actions over the lending core: approving a request, and setting an identity's ceiling.
+//!
+//! Approving runs in three parts. The fields come from [`kh_lend::Lender::approval_fields`] (at
+//! start, and again inside the finish transaction); `apply` is
+//! [`kh_lend::Lender::approve_in`], which checks the proof row the finish just wrote; and once the
+//! transaction commits, `after_commit` mints the token with [`kh_lend::Lender::issue`]. A new
+//! key's value arrives only with the finish, goes straight to `issue`, and is never stored.
+
+use std::sync::Arc;
+
+use kh_core::ceiling::Ceiling;
+use kh_core::event::Actor;
+use kh_core::id::{FolderId, IdentityId, LoanId, RequestId};
+use kh_core::model::{ExposureTier, Terms};
+use kh_lend::{ApprovalInput, LendError, NewKeyInput, ProofId, ValueSource};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::SqliteConnection;
+use zeroize::Zeroizing;
+
+use super::stepup::{BoxFut, StepUpAction, StepUpCtx};
+use crate::events::{WriteTx, ev};
+use crate::lending::Lending;
+use crate::web::error::{AppError, AppResult};
+
+fn lending(ctx: &StepUpCtx) -> AppResult<&Arc<dyn Lending>> {
+    ctx.lending
+        .as_ref()
+        .ok_or_else(|| AppError::Conflict("No vault is configured, so nothing can be lent.".into()))
+}
+
+/// The lending core's error for a person approving.
+pub fn app_error(e: LendError) -> AppError {
+    match e {
+        LendError::Store(err) => AppError::Internal(err.into()),
+        LendError::NotFound => AppError::NotFound,
+        LendError::Vault(f) => {
+            tracing::warn!(error = %f, "the vault failed while lending");
+            AppError::Conflict(
+                "The vault failed, so the loan was not issued. Its token, if any, is revoked."
+                    .into(),
+            )
+        }
+        LendError::BadInput(m) => AppError::bad(m),
+        e @ (LendError::Approval(_) | LendError::InvalidText { .. }) => {
+            AppError::bad(e.to_string())
+        }
+        e => AppError::Conflict(e.to_string()),
+    }
+}
+
+/// What the approver chose, as the browser sends it at start.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveBody {
+    duration_secs: u32,
+    uses: u32,
+    #[serde(default)]
+    new_key: Option<NewKeyBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewKeyBody {
+    name: String,
+    #[serde(default)]
+    folder: Option<FolderId>,
+    tier: ExposureTier,
+    #[serde(default)]
+    admin: bool,
+    /// `entered` (the approver gives the value with the finish) or `generated`.
+    value_source: String,
+}
+
+fn approval_input(input: &Value) -> AppResult<ApprovalInput> {
+    let b: ApproveBody = serde_json::from_value(input.clone())
+        .map_err(|_| AppError::bad("The approval's terms are not valid."))?;
+    let terms = Terms::new(b.duration_secs, b.uses)
+        .ok_or_else(|| AppError::bad("A loan needs at least one second and one use."))?;
+    let new_key = match b.new_key {
+        None => None,
+        Some(n) => {
+            let value_source = match n.value_source.as_str() {
+                "entered" => ValueSource::Entered,
+                "generated" => ValueSource::Generated,
+                _ => return Err(AppError::bad("A new key's value is entered or generated.")),
+            };
+            let name = crate::util::clean_line(&n.name, 120)
+                .ok_or_else(|| AppError::bad("Give the new key a name, up to 120 characters."))?;
+            Some(NewKeyInput {
+                name,
+                folder: n.folder,
+                tier: n.tier,
+                admin: n.admin,
+                value_source,
+            })
+        }
+    };
+    Ok(ApprovalInput { terms, new_key })
+}
+
+fn input_json(a: &ApprovalInput) -> Value {
+    let mut v = json!({ "duration_secs": a.terms.duration_secs, "uses": a.terms.uses });
+    if let Some(n) = &a.new_key {
+        v["new_key"] = json!({
+            "name": n.name,
+            "folder": n.folder.map(|f| f.to_string()),
+            "tier": n.tier.as_str(),
+            "admin": n.admin,
+            "value_source": match n.value_source {
+                ValueSource::Entered => "entered",
+                _ => "generated",
+            },
+        });
+    }
+    v
+}
+
+fn request_id(ctx: &StepUpCtx) -> AppResult<RequestId> {
+    ctx.subject
+        .as_deref()
+        .and_then(|s| RequestId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+/// Approve a pending request, perhaps with lower terms, and for a new key, save it.
+#[derive(Debug)]
+pub struct RequestApprove;
+
+impl StepUpAction for RequestApprove {
+    fn name(&self) -> &'static str {
+        kh_lend::APPROVE_ACTION
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .as_deref()
+            .and_then(|s| RequestId::parse(s).ok())
+            .ok_or_else(|| AppError::bad("Which request?"))?;
+        let a = approval_input(&input)?;
+        Ok((Some(id.to_string()), input_json(&a)))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let input = approval_input(&ctx.input)?;
+            l.approval_fields(conn, request_id(ctx)?, &input)
+                .await
+                .map_err(app_error)
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let input = approval_input(&ctx.input)?;
+            let proof = ProofId::new(proof_id).map_err(app_error)?;
+            let a = l
+                .approve_in(tx, request_id(ctx)?, ctx.person, &input, &proof)
+                .await
+                .map_err(app_error)?;
+            Ok(json!({
+                "request": a.request.to_string(),
+                "loan": a.loan.to_string(),
+                "key": a.key.to_string(),
+            }))
+        })
+    }
+
+    fn takes_value(&self, ctx: &StepUpCtx) -> bool {
+        approval_input(&ctx.input).is_ok_and(|a| {
+            a.new_key
+                .is_some_and(|n| n.value_source == ValueSource::Entered)
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        mut reply: Value,
+        value: Option<Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let input = approval_input(&ctx.input)?;
+            let loan = reply["loan"]
+                .as_str()
+                .and_then(|s| LoanId::parse(s).ok())
+                .ok_or_else(|| AppError::Internal(anyhow::anyhow!("approval gave no loan")))?;
+            // The finish already checked that a value came exactly when one is entered.
+            let value = match input.new_key.as_ref().map(|n| &n.value_source) {
+                Some(ValueSource::Generated) => Some(Zeroizing::new(crate::util::b64url(
+                    &crate::util::random_bytes::<32>(),
+                ))),
+                _ => value,
+            };
+            // A failure here has already ended the loan as lost (and removed a valueless new
+            // key); the approval itself stands in the records.
+            let issued = l.issue(loan, value).await;
+            match issued {
+                Ok(v) => {
+                    reply["state"] = json!(v.state.as_str());
+                    Ok(reply)
+                }
+                Err(e) => Err(app_error(e)),
+            }
+        })
+    }
+}
+
+/// The limits a ceiling may hold, the vault's own.
+fn check_ceiling(c: &Ceiling) -> AppResult<()> {
+    let t = c.max_terms;
+    if !(kh_lend::MIN_DURATION_SECS..=kh_lend::MAX_DURATION_SECS).contains(&t.duration_secs)
+        || !(1..=kh_lend::MAX_USES).contains(&t.uses)
+    {
+        return Err(AppError::bad(
+            "A ceiling's longest loan is 1 minute to 24 hours, and its uses 1 to 1000.",
+        ));
+    }
+    if c.max_open_loans > 100 {
+        return Err(AppError::bad("A ceiling allows at most 100 open loans."));
+    }
+    Ok(())
+}
+
+fn identity_id(ctx: &StepUpCtx) -> AppResult<IdentityId> {
+    ctx.subject
+        .as_deref()
+        .and_then(|s| IdentityId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+/// Set an identity's ceiling. The signed terms hold the ceiling now and the one it becomes.
+#[derive(Debug)]
+pub struct IdentityCeiling;
+
+impl StepUpAction for IdentityCeiling {
+    fn name(&self) -> &'static str {
+        "identity.ceiling"
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .as_deref()
+            .and_then(|s| IdentityId::parse(s).ok())
+            .ok_or_else(|| AppError::bad("Which identity?"))?;
+        let c: Ceiling = serde_json::from_value(input)
+            .map_err(|_| AppError::bad("That ceiling is not valid."))?;
+        check_ceiling(&c)?;
+        Ok((Some(id.to_string()), serde_json::to_value(&c)?))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = identity_id(ctx)?;
+            let row: Option<(String, String)> =
+                sqlx::query_as("SELECT name, ceiling FROM identities WHERE id = ?")
+                    .bind(id.to_string())
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let (name, was) = row.ok_or(AppError::NotFound)?;
+            // Both in canonical form, so the same ceiling always signs the same.
+            let was: Ceiling = serde_json::from_str(&was)?;
+            let to: Ceiling = serde_json::from_value(ctx.input.clone())?;
+            Ok(vec![
+                ("identity", id.to_string()),
+                ("identity_name", name),
+                ("ceiling_was", serde_json::to_string(&was)?),
+                ("ceiling", serde_json::to_string(&to)?),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let id = identity_id(ctx)?;
+            let to: Ceiling = serde_json::from_value(ctx.input.clone())?;
+            sqlx::query("UPDATE identities SET ceiling = ? WHERE id = ?")
+                .bind(serde_json::to_string(&to)?)
+                .bind(id.to_string())
+                .execute(tx.conn())
+                .await?;
+            tx.append_event(ev(
+                "identity.ceiling_set",
+                Actor::Person(ctx.person),
+                Some(id.to_string()),
+                json!({ "proof": proof_id }),
+            ))
+            .await?;
+            Ok(json!({ "identity": id.to_string() }))
+        })
+    }
+}

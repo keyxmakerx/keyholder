@@ -54,6 +54,11 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      # The one address the UI is served on; passkeys are bound to its host. Plain http works for
+      # localhost only. Behind a reverse proxy, set it to the proxy's https origin.
+      KEYHOLDER_ORIGIN: "http://localhost:8080"
+      # Inside the container; the port is published on 127.0.0.1 only, below.
+      KEYHOLDER_BIND: "0.0.0.0:8080"
       KEYHOLDER_VAULT_ADDR: "https://openbao:8200"
       KEYHOLDER_VAULT_CA_FILE: "/run/keyholder/ca.crt"
       # Outside /data on purpose: it is also the key for the token files in /data.

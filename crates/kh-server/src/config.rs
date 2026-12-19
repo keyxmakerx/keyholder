@@ -14,26 +14,50 @@ pub struct Config {
     pub bind: SocketAddr,
     /// Where the database lives. Nothing in it can read a key on its own.
     pub data_dir: PathBuf,
+    /// The vault, when one is configured. Without it the UI works and nothing is lent.
+    pub vault: Option<kh_vault::VaultConfig>,
+    /// The owner's time zone as minutes east of UTC, for a ceiling's hours.
+    pub utc_offset_minutes: i32,
+    /// The release's `clients.json`: the SHA-256 of each `kh` build, served at `/api/v1/client`.
+    pub clients_file: Option<PathBuf>,
 }
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
-        let origin = std::env::var("KH_ORIGIN")
-            .context("KH_ORIGIN must be set, for example https://keyholder.internal")?;
-        let bind = std::env::var("KH_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
-        let data_dir = std::env::var("KH_DATA_DIR").unwrap_or_else(|_| "/data".into());
-        Self::new(&origin, &bind, data_dir.into())
+        let origin = std::env::var("KEYHOLDER_ORIGIN")
+            .context("KEYHOLDER_ORIGIN must be set, for example https://keyholder.internal")?;
+        let bind = std::env::var("KEYHOLDER_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+        let data_dir = std::env::var("KEYHOLDER_DATA_DIR").unwrap_or_else(|_| "/data".into());
+        let mut cfg = Self::new(&origin, &bind, data_dir.into())?;
+        cfg.vault = vault_from_env(&cfg.data_dir)?;
+        cfg.clients_file = std::env::var("KEYHOLDER_CLIENTS_FILE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        if let Ok(v) = std::env::var("KEYHOLDER_UTC_OFFSET_MINUTES") {
+            cfg.utc_offset_minutes = v
+                .parse()
+                .ok()
+                .filter(|m: &i32| m.abs() <= 14 * 60)
+                .context(
+                    "KEYHOLDER_UTC_OFFSET_MINUTES must be minutes east of UTC, such as -360",
+                )?;
+        }
+        Ok(cfg)
     }
 
     pub fn new(origin: &str, bind: &str, data_dir: PathBuf) -> anyhow::Result<Self> {
         let origin = parse_origin(origin)?;
         let bind = bind
             .parse()
-            .context("KH_BIND must be an address and port, such as 10.0.0.5:8080")?;
+            .context("KEYHOLDER_BIND must be an address and port, such as 10.0.0.5:8080")?;
         Ok(Self {
             origin,
             bind,
             data_dir,
+            vault: None,
+            utc_offset_minutes: 0,
+            clients_file: None,
         })
     }
 
@@ -61,20 +85,51 @@ impl Config {
     }
 }
 
+/// The vault settings: `KEYHOLDER_VAULT_ADDR`, `KEYHOLDER_VAULT_TOKEN_FILE` and, for https, `KEYHOLDER_VAULT_CA_FILE`.
+/// Both of the first two or neither.
+fn vault_from_env(data_dir: &std::path::Path) -> anyhow::Result<Option<kh_vault::VaultConfig>> {
+    let addr = std::env::var("KEYHOLDER_VAULT_ADDR")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let token = std::env::var("KEYHOLDER_VAULT_TOKEN_FILE")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let (addr, token) = match (addr, token) {
+        (None, None) => return Ok(None),
+        (Some(a), Some(t)) => (a, t),
+        _ => bail!("set both KEYHOLDER_VAULT_ADDR and KEYHOLDER_VAULT_TOKEN_FILE, or neither"),
+    };
+    let vc = kh_vault::VaultConfig {
+        addr: Url::parse(&addr).context("KEYHOLDER_VAULT_ADDR is not a URL")?,
+        ca_file: std::env::var("KEYHOLDER_VAULT_CA_FILE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        token_file: PathBuf::from(token),
+        data_dir: data_dir.to_path_buf(),
+        timeout: std::time::Duration::from_secs(10),
+    };
+    vc.validate()
+        .map_err(|e| anyhow::anyhow!("vault settings: {e}"))?;
+    Ok(Some(vc))
+}
+
 fn parse_origin(s: &str) -> anyhow::Result<Url> {
-    let u = Url::parse(s).context("KH_ORIGIN is not a URL")?;
+    let u = Url::parse(s).context("KEYHOLDER_ORIGIN is not a URL")?;
     if u.path() != "/" || u.query().is_some() || u.fragment().is_some() || !u.username().is_empty()
     {
-        bail!("KH_ORIGIN must be a bare origin such as https://keyholder.internal, with no path");
+        bail!(
+            "KEYHOLDER_ORIGIN must be a bare origin such as https://keyholder.internal, with no path"
+        );
     }
     let Some(host) = u.host_str() else {
-        bail!("KH_ORIGIN has no host")
+        bail!("KEYHOLDER_ORIGIN has no host")
     };
     match u.scheme() {
         "https" => {}
         // Browsers only allow passkeys over plain HTTP on localhost, so allow nothing else.
         "http" if host == "localhost" => {}
-        _ => bail!("KH_ORIGIN must use https (plain http is only allowed for localhost)"),
+        _ => bail!("KEYHOLDER_ORIGIN must use https (plain http is only allowed for localhost)"),
     }
     Ok(u)
 }

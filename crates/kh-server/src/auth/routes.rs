@@ -215,6 +215,7 @@ async fn step_up_start(
         subject,
         input,
         session_hash: s.id_hash,
+        lending: app.lending.clone(),
     };
     let mut conn = app.store.pool().acquire().await?;
     let terms = stepup::build_terms(action, &mut conn, &ctx).await?;
@@ -255,13 +256,26 @@ struct StepUpFinish {
     action: String,
     ceremony: String,
     credential: PublicKeyCredential,
+    /// A new key's value, for an action that takes one. Never stored with the ceremony or the proof.
+    #[serde(default)]
+    value: Option<String>,
+}
+
+impl std::fmt::Debug for StepUpFinish {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepUpFinish")
+            .field("action", &self.action)
+            .field("value", &self.value.as_ref().map(|_| "[redacted]"))
+            .finish_non_exhaustive()
+    }
 }
 
 async fn step_up_finish(
     State(app): State<AppState>,
     s: Session,
-    Json(body): Json<StepUpFinish>,
+    Json(mut body): Json<StepUpFinish>,
 ) -> AppResult<Response> {
+    let value = body.value.take().map(zeroize::Zeroizing::new);
     let person = require_person(&s)?;
     let action = actions::find(&body.action).ok_or_else(|| AppError::bad("Unknown action."))?;
     let purpose = format!("step_up.{}", action.name());
@@ -304,7 +318,16 @@ async fn step_up_finish(
         subject: c.subject.clone(),
         input,
         session_hash: s.id_hash,
+        lending: app.lending.clone(),
     };
+    match (action.takes_value(&ctx), value.as_ref()) {
+        (false, Some(_)) => return Err(AppError::bad("This approval does not take a value.")),
+        (true, None) => return Err(AppError::bad("Give the new key's value.")),
+        (true, Some(v)) if v.is_empty() => {
+            return Err(AppError::bad("Give the new key's value."));
+        }
+        _ => {}
+    }
     let mut tx = app.store.begin_write().await?;
     let terms = stepup::build_terms(action, tx.conn(), &ctx).await?;
     if terms.hash() != stored_th {
@@ -353,6 +376,7 @@ async fn step_up_finish(
     .await?;
     let reply = action.apply(&mut tx, &ctx, &proof_id).await?;
     tx.commit().await?;
+    let reply = action.after_commit(&ctx, reply, value).await?;
     Ok(Json(reply).into_response())
 }
 

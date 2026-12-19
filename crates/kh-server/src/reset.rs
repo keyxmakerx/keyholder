@@ -18,6 +18,8 @@ pub const PAUSE_REASON: &str = "Paused by keyholder reset-owner";
 /// What a reset did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Summary {
+    /// What "Shut it all down" did first, when a vault is configured.
+    pub shutdown: Option<kh_lend::ShutdownReport>,
     /// Loans ended.
     pub loans_ended: usize,
     /// Pending requests expired.
@@ -30,14 +32,24 @@ pub struct Summary {
     pub passkeys_removed: u64,
 }
 
-/// Does the reset in one write transaction and records a `recovery.owner_reset` event.
+/// Runs "Shut it all down" first when a vault is configured: every loan is taken back and its
+/// token revoked (or queued), every identity paused, every pending request swept, and the vault
+/// sealed. Then removes the people in one write transaction and records a
+/// `recovery.owner_reset` event. Lending stays shut down until the new owner reopens it.
 ///
-/// Loans end in the database only. Vault tokens are not revoked here yet: that comes with the lending core.
+/// Without a vault, loans end in the database only: there are no tokens to revoke.
 ///
 /// # Errors
 ///
-/// Fails, changing nothing, if any step fails.
-pub async fn reset_owner(store: &Store) -> anyhow::Result<Summary> {
+/// Fails if any step fails; the database part changes nothing then.
+pub async fn reset_owner(
+    store: &Store,
+    lending: Option<&dyn crate::lending::Lending>,
+) -> anyhow::Result<Summary> {
+    let shutdown = match lending {
+        Some(l) => Some(l.shut_down(Actor::Recovery).await?),
+        None => None,
+    };
     let ms = kh_store::now_ms();
     let mut tx = store.begin_write().await?;
 
@@ -95,10 +107,12 @@ pub async fn reset_owner(store: &Store) -> anyhow::Result<Summary> {
         .rows_affected();
     settings::set(tx.conn(), settings::SETUP_COMPLETE, "false").await?;
 
+    let shut = shutdown.unwrap_or_default();
     let summary = Summary {
-        loans_ended: loans.len(),
-        requests_expired: requests.len(),
-        identities_paused,
+        shutdown,
+        loans_ended: loans.len() + shut.loans as usize,
+        requests_expired: requests.len() + shut.requests as usize,
+        identities_paused: identities_paused + u64::from(shut.identities),
         people_removed,
         passkeys_removed,
     };
@@ -112,7 +126,9 @@ pub async fn reset_owner(store: &Store) -> anyhow::Result<Summary> {
             "identities_paused": summary.identities_paused,
             "people_removed": summary.people_removed,
             "passkeys_removed": summary.passkeys_removed,
-            "vault_tokens_revoked": false,
+            "shut_down": summary.shutdown.is_some(),
+            "vault_tokens_revoked": shut.revoked,
+            "vault_sealed": shut.sealed,
         }),
     ))
     .await?;

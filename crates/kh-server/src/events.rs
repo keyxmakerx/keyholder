@@ -53,6 +53,7 @@ pub const KINDS: &[&str] = &[
     "auth.pin_not_required",
     "auth.pin_required",
     "auth.step_up",
+    "identity.ceiling_set",
     "identity.created",
     "recovery.code_created",
     "recovery.code_replaced",
