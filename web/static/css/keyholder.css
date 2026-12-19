@@ -226,6 +226,7 @@ pre {
 @media (max-width: 720px) {
   .kh-bar__in { flex-wrap: wrap; gap: 0 var(--kh-s3); padding-top: var(--kh-s2); }
   .kh-nav { order: 3; flex-basis: 100%; margin: 0 calc(-1 * var(--kh-s2)); }
+  .kh-nav a { padding: 0 var(--kh-s2); }
 }
 
 /* ---------- Buttons ---------- */
@@ -782,3 +783,11 @@ input[type="password"] {
   .kh-wiz { display: block; }
   .kh-panel { border: 0; padding: 0; }
 }
+
+/* ---------- Real screens ---------- */
+
+/* The hold on "Shut it all down": the square fills the button while it is held. */
+.kh-halt { position: relative; overflow: hidden; }
+.kh-halt.is-holding { border-color: var(--kh-ink); background: var(--kh-ink); color: var(--kh-bg); transition: background 2s linear; }
+.kh-halt.is-holding::before { background: var(--kh-bg); }
+.kh-keytag__foot form { display: contents; }
