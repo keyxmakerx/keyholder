@@ -16,7 +16,7 @@ work=$(mktemp -d)
 name=kh-probe-$target
 port=18200
 root=root
-export KH_PROBE_ALIAS_GLOB_KNOWN= KH_TEST_WEAK_VAULT=
+export KH_PROBE_ALIAS_GLOB_KNOWN= KH_TEST_WEAK_VAULT= KH_TEST_RAFT=
 
 OPENBAO=openbao/openbao:2.7.1@sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf
 VAULT_1_21=hashicorp/vault:1.21@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec7c48c9ee8cea56fccfd2569
@@ -25,7 +25,11 @@ VAULT_2=hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879
 cleanup() {
   [[ "${KEEP:-}" == 1 ]] && return
   docker rm -f "$name" >/dev/null 2>&1 || true
-  [[ "$target" == compose ]] && docker compose -f "$repo/deploy/compose.yaml" down -v >/dev/null 2>&1 || true
+  if [[ "$target" == compose ]]; then
+    # down -v destroys the stack, so its unseal state and tokens are useless now too.
+    docker compose -f "$repo/deploy/compose.yaml" down -v >/dev/null 2>&1 || true
+    rm -rf "$repo/deploy/dev/.state" "$repo/deploy/secrets"
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -59,6 +63,7 @@ case $target in
     export BAO_CACERT=$repo/deploy/tls/ca.crt CURL_CA_BUNDLE=$repo/deploy/tls/ca.crt KH_TEST_VAULT_CA=$repo/deploy/tls/ca.crt
     root=$(cat "$repo/deploy/dev/.state/root-token")
     cp "$repo/deploy/secrets/vault-token" "$work/lending"; cp "$repo/deploy/secrets/observer-token" "$work/observer"
+    cp "$repo/deploy/secrets/snapshot-token" "$work/snapshot"; export KH_TEST_RAFT=1
     compose="docker compose -f $repo/deploy/compose.yaml"
     audit_cmd="$compose exec -T openbao cat /openbao/logs/audit.log && $compose logs openbao" ;;
   *) echo "unknown target $target" >&2; exit 2 ;;
@@ -73,7 +78,7 @@ if [[ $target == vault-* ]]; then
 fi
 if [[ $target != compose ]]; then
   BAO_ADDR=$addr BAO_TOKEN=$root "$repo/deploy/openbao/setup.sh" \
-    --token-out "$work/lending" --observer-token-out "$work/observer"
+    --token-out "$work/lending" --observer-token-out "$work/observer" --snapshot-token-out "$work/snapshot"
 fi
 
 echo "== probe.sh against $target"
@@ -84,6 +89,7 @@ BAO_ADDR=$addr BAO_TOKEN=$root "$repo/deploy/openbao/setup.sh" >/dev/null
 echo "== kh-vault integration tests against $target"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root \
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
+  KH_TEST_VAULT_SNAPSHOT_TOKEN_FILE=$work/snapshot \
   cargo test --locked -p kh-vault --test real_vault -- --test-threads=1
 
 echo "== no-leak scenario against $target, including the vault's audit log"

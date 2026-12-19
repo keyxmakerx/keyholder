@@ -201,6 +201,43 @@ impl VaultClient {
     }
 }
 
+/// What `/metrics` needs from the vault for one token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaultMetrics {
+    /// The seal state.
+    pub seal: SealState,
+    /// Seconds left on this client's token, if the lookup worked. 0 means no expiry.
+    pub token_ttl_seconds: Option<i64>,
+    /// Whether the token can be renewed.
+    pub token_renewable: bool,
+}
+
+impl SealState {
+    /// The `kh_vault_sealed` gauge: 1 unless the vault is known to be unsealed.
+    #[must_use]
+    pub fn sealed_gauge(self) -> u8 {
+        u8::from(self != Self::Unsealed)
+    }
+}
+
+impl VaultClient {
+    /// The seal state and this client's token TTL, for `/metrics`. Never fails: an unreachable
+    /// vault or an invalid token shows as `Unreachable` or a missing TTL.
+    pub async fn metrics(&self) -> VaultMetrics {
+        let seal = self.seal_state().await;
+        let me = if seal == SealState::Unsealed {
+            self.lookup_self().await.ok()
+        } else {
+            None
+        };
+        VaultMetrics {
+            seal,
+            token_ttl_seconds: me.as_ref().map(|t| t.ttl),
+            token_renewable: me.is_some_and(|t| t.renewable),
+        }
+    }
+}
+
 /// Polls the seal state every `every` and publishes changes. The receiver starts at
 /// [`SealState::Unreachable`] until the first answer. Stop it by dropping every receiver.
 #[must_use]

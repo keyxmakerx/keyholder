@@ -37,7 +37,8 @@ which is fine for a throwaway stack and wrong for anything else. The two Keyhold
    ```sh
    BAO_ADDR=https://<vault>:8200 BAO_CACERT=ca.crt BAO_TOKEN=<admin> \
      deploy/openbao/setup.sh --token-out /srv/keyholder-secrets/vault-token \
-                             --observer-token-out /srv/keyholder-secrets/observer-token
+                             --observer-token-out /srv/keyholder-secrets/observer-token \
+                             --snapshot-token-out /srv/keyholder-secrets/snapshot-token
    ```
 
 5. Revoke the root token (`bao token revoke <root>`). Generate a new one with the unseal shares when you need one.
@@ -45,19 +46,27 @@ which is fine for a throwaway stack and wrong for anything else. The two Keyhold
 The vault comes back **sealed after every restart**, including image updates. Keyholder lends nothing until a
 person unseals it.
 
-### The two tokens
+### The three tokens
 
 | Token | Policies | Used for |
 | --- | --- | --- |
 | lending | `keyholder`, `kh-self` | writing keys, minting loans through `kh-loan`, take-back by accessor, its own renewal, sealing for "Shut it all down" |
 | observer | `kh-observe` | the hourly layout and drift check, read-only |
+| backup | `kh-snapshot` | scheduled Raft snapshots into the snapshot folder, nothing else |
 
-Both are periodic orphan tokens (7-day period) that Keyholder renews. Keep both files **outside** Keyholder's data
+All three are periodic orphan tokens (7-day period) that Keyholder renews. Keep both files **outside** Keyholder's data
 directory: the lending token is also the key that encrypts the loan token files in `/data`, so a copy of `/data`
 alone reads nothing. Keyholder refuses to start if the token file is inside it.
 
 Replacing the lending token (not renewing it) makes existing token files unreadable. Their loans can still be taken
 back, because that needs only the accessor in Keyholder's database.
+
+### Backups
+
+Keyholder takes a Raft snapshot on a schedule with the backup token, into `KEYHOLDER_SNAPSHOT_DIR` (`/snapshots`
+in the compose file), and keeps the newest few. Point your backup tool at that folder, not at `/data`. A snapshot
+is encrypted by the vault: restoring one (`bao operator raft snapshot restore`) needs the unseal keys, so keep
+those apart from the backups.
 
 ### Audit devices
 
