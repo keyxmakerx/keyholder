@@ -35,6 +35,11 @@ credential safe to lend. Read these before you use it.
 
 The full threat model is in [docs/threat-model.md](docs/threat-model.md).
 
+## Releases
+
+Images and `kh` binaries are signed; pin the image by digest and verify before you run anything. See
+[docs/verify-release.md](docs/verify-release.md). How they are built is in [docs/releasing.md](docs/releasing.md).
+
 ## Reporting a security problem
 
 See [SECURITY.md](SECURITY.md). Please do not open a public issue for a vulnerability.
