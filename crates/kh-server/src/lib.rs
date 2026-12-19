@@ -3,11 +3,13 @@
 //! Spec: sections 4.1 and 6.2. Threat model: `docs/threat-model.md`.
 
 pub mod alerts;
+pub mod api;
 pub mod auth;
 pub mod config;
 pub mod db;
 pub mod events;
 pub mod home;
+pub mod lending;
 pub mod recovery;
 pub mod reset;
 pub mod setup;
@@ -28,7 +30,8 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         );
     }
     let bind = cfg.bind;
-    let app = web::App::new(cfg, store)?;
+    let lending = lending::connect(&cfg, &store).await?;
+    let app = web::App::with_lending(cfg, store, lending)?;
     let purge = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));

@@ -1,0 +1,227 @@
+//! The lending core as the server uses it: an object-safe face over [`kh_lend::Lender`], so the
+//! web app, the agent API and the step-up actions don't depend on which vault backend is behind it,
+//! and tests can run against a fake one.
+//!
+//! [`connect`] builds the real one from the vault settings: the vault client, the seal watcher, the
+//! token files and the background sweep.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use kh_core::event::Actor;
+use kh_core::id::{IdentityId, LoanId, PersonId, RequestId};
+use kh_lend::{
+    ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender, LoanView,
+    NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, Revocation, ShutdownReport, Status,
+    WhoAmI,
+};
+use kh_store::WriteTx;
+use sqlx::SqliteConnection;
+use zeroize::Zeroizing;
+
+use crate::auth::stepup::BoxFut;
+use crate::events::Store;
+
+type R<'a, T> = BoxFut<'a, Result<T, LendError>>;
+
+/// Everything the server asks of the lending core.
+pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
+    /// The identity a `kh_` token belongs to.
+    fn authenticate<'a>(&'a self, token: &'a str) -> R<'a, Option<IdentityId>>;
+    /// Why lending is stopped, if it is.
+    fn halted(&self) -> R<'_, Option<Halt>>;
+    /// `GET /api/v1/whoami`.
+    fn whoami(&self, identity: IdentityId) -> R<'_, WhoAmI>;
+    /// `GET /api/v1/status`.
+    fn status(&self, identity: IdentityId) -> R<'_, Status>;
+    /// `POST /api/v1/requests/key`.
+    fn request_key(&self, identity: IdentityId, req: KeyRequest) -> R<'_, RequestView>;
+    /// `POST /api/v1/requests/new`.
+    fn request_new_key(&self, identity: IdentityId, req: NewKeyRequest) -> R<'_, RequestView>;
+    /// `GET /api/v1/requests/{id}?wait=`.
+    fn wait_request(
+        &self,
+        identity: IdentityId,
+        id: RequestId,
+        wait: Duration,
+    ) -> R<'_, RequestView>;
+    /// `DELETE /api/v1/requests/{id}`.
+    fn cancel_request(&self, identity: IdentityId, id: RequestId) -> R<'_, RequestView>;
+    /// `POST /api/v1/read`.
+    fn read(&self, identity: IdentityId, input: ReadInput) -> R<'_, ReadOutput>;
+    /// `POST /api/v1/loans/{id}/return`.
+    fn return_loan(&self, identity: IdentityId, loan: LoanId) -> R<'_, (LoanView, Revocation)>;
+    /// The fields a passkey signs to approve a request.
+    fn approval_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: RequestId,
+        input: &'a ApprovalInput,
+    ) -> R<'a, Vec<(&'static str, String)>>;
+    /// The approval, inside the step-up's finish transaction.
+    fn approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: RequestId,
+        by: PersonId,
+        input: &'a ApprovalInput,
+        proof: &'a ProofId,
+    ) -> R<'a, Approved>;
+    /// Mints the loan's token once the approval has committed.
+    fn issue(&self, loan: LoanId, new_value: Option<Zeroizing<String>>) -> R<'_, LoanView>;
+    /// A person declines a request.
+    fn decline(&self, id: RequestId, by: PersonId, note: Option<String>) -> R<'_, RequestView>;
+    /// A person takes a loan back.
+    fn take_back(&self, loan: LoanId, by: PersonId) -> R<'_, (LoanView, Revocation)>;
+    /// "Shut it all down".
+    fn shut_down(&self, by: Actor) -> R<'_, ShutdownReport>;
+    /// Expiry and the revocation queue.
+    fn sweep(&self) -> R<'_, DrainReport>;
+    /// Ends loans left issuing by a crash. Run once at start.
+    fn recover_issuing(&self) -> R<'_, u32>;
+}
+
+impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
+    fn authenticate<'a>(&'a self, token: &'a str) -> R<'a, Option<IdentityId>> {
+        Box::pin(Lender::authenticate(self, token))
+    }
+    fn halted(&self) -> R<'_, Option<Halt>> {
+        Box::pin(Lender::halted(self))
+    }
+    fn whoami(&self, identity: IdentityId) -> R<'_, WhoAmI> {
+        Box::pin(Lender::whoami(self, identity))
+    }
+    fn status(&self, identity: IdentityId) -> R<'_, Status> {
+        Box::pin(Lender::status(self, identity))
+    }
+    fn request_key(&self, identity: IdentityId, req: KeyRequest) -> R<'_, RequestView> {
+        Box::pin(Lender::request_key(self, identity, req))
+    }
+    fn request_new_key(&self, identity: IdentityId, req: NewKeyRequest) -> R<'_, RequestView> {
+        Box::pin(Lender::request_new_key(self, identity, req))
+    }
+    fn wait_request(
+        &self,
+        identity: IdentityId,
+        id: RequestId,
+        wait: Duration,
+    ) -> R<'_, RequestView> {
+        Box::pin(Lender::wait_request(self, identity, id, wait))
+    }
+    fn cancel_request(&self, identity: IdentityId, id: RequestId) -> R<'_, RequestView> {
+        Box::pin(Lender::cancel_request(self, identity, id))
+    }
+    fn read(&self, identity: IdentityId, input: ReadInput) -> R<'_, ReadOutput> {
+        Box::pin(Lender::read(self, identity, input))
+    }
+    fn return_loan(&self, identity: IdentityId, loan: LoanId) -> R<'_, (LoanView, Revocation)> {
+        Box::pin(Lender::return_loan(self, identity, loan))
+    }
+    fn approval_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: RequestId,
+        input: &'a ApprovalInput,
+    ) -> R<'a, Vec<(&'static str, String)>> {
+        Box::pin(Lender::approval_fields(self, conn, id, input))
+    }
+    fn approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: RequestId,
+        by: PersonId,
+        input: &'a ApprovalInput,
+        proof: &'a ProofId,
+    ) -> R<'a, Approved> {
+        Box::pin(Lender::approve_in(self, tx, id, by, input, proof))
+    }
+    fn issue(&self, loan: LoanId, new_value: Option<Zeroizing<String>>) -> R<'_, LoanView> {
+        Box::pin(Lender::issue(self, loan, new_value))
+    }
+    fn decline(&self, id: RequestId, by: PersonId, note: Option<String>) -> R<'_, RequestView> {
+        Box::pin(async move { Lender::decline(self, id, by, note.as_deref()).await })
+    }
+    fn take_back(&self, loan: LoanId, by: PersonId) -> R<'_, (LoanView, Revocation)> {
+        Box::pin(Lender::take_back(self, loan, by))
+    }
+    fn shut_down(&self, by: Actor) -> R<'_, ShutdownReport> {
+        Box::pin(Lender::shut_down(self, by))
+    }
+    fn sweep(&self) -> R<'_, DrainReport> {
+        Box::pin(Lender::sweep(self))
+    }
+    fn recover_issuing(&self) -> R<'_, u32> {
+        Box::pin(Lender::recover_issuing(self))
+    }
+}
+
+/// How often expiry and the revocation queue run.
+pub const SWEEP_EVERY: Duration = Duration::from_secs(5);
+/// How often the seal state is checked.
+pub const SEAL_EVERY: Duration = Duration::from_secs(5);
+
+/// Builds the lending core over the real vault, recovers loans left issuing, and starts the
+/// sweep. Returns `None` (and logs why) when no vault is configured: the server still serves the
+/// UI, and every lending call answers `503 lending_halted`.
+pub async fn connect(
+    cfg: &crate::config::Config,
+    store: &Store,
+) -> anyhow::Result<Option<Arc<dyn Lending>>> {
+    match build(cfg, store)? {
+        Some(l) => start(l).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Builds the lending core over the real vault without starting anything, for the host
+/// commands. `None` when no vault is configured.
+pub fn build(
+    cfg: &crate::config::Config,
+    store: &Store,
+) -> anyhow::Result<Option<Arc<dyn Lending>>> {
+    let Some(vc) = cfg.vault.as_ref() else {
+        tracing::warn!(
+            "No vault is configured (KH_VAULT_ADDR and KH_VAULT_TOKEN_FILE), so nothing can be lent."
+        );
+        return Ok(None);
+    };
+    let client = Arc::new(kh_vault::VaultClient::new(vc)?);
+    let files = kh_vault::tokenfile::TokenFiles::open(
+        cfg.data_dir.join("loan-tokens"),
+        client.token_file_key(),
+    )?;
+    let seal = kh_vault::health::watch_seal(client.clone(), SEAL_EVERY);
+    let backend = kh_lend::VaultBackend::new(client, files, seal);
+    let lender = Lender::new(
+        store.clone(),
+        backend,
+        kh_lend::SystemClock {
+            utc_offset_minutes: cfg.utc_offset_minutes,
+        },
+        kh_lend::Config::default(),
+    );
+    Ok(Some(Arc::new(lender)))
+}
+
+/// Recovers loans left issuing and starts the sweep.
+pub async fn start(lending: Arc<dyn Lending>) -> anyhow::Result<Arc<dyn Lending>> {
+    let lost = lending.recover_issuing().await?;
+    if lost > 0 {
+        tracing::warn!(
+            loans = lost,
+            "loans were left issuing by a stop; they were ended as lost"
+        );
+    }
+    let sweeper = lending.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if let Err(e) = sweeper.sweep().await {
+                tracing::warn!(error = %e, "the lending sweep failed");
+            }
+        }
+    });
+    Ok(lending)
+}

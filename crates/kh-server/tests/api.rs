@@ -1,0 +1,410 @@
+//! The agent API end to end, through a real server on a local port: an owner set up with a
+//! software passkey, an identity asking, the owner approving with a step-up, and the agent
+//! reading, returning and being refused. The vault is kh-testkit's fake.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use kh_server::config::Config;
+use kh_server::web::{App, router};
+use kh_testkit::{Agent, FakeVault, Owner, open_ceiling};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use url::Url;
+
+struct Server {
+    base: Url,
+    vault: FakeVault,
+    store: kh_store::Store,
+    dir: std::path::PathBuf,
+}
+
+async fn server() -> Server {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://localhost:{port}");
+    let dir = std::env::temp_dir().join(format!("kh-api-{}", ulid::Ulid::generate()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::new(&origin, "127.0.0.1:0", dir.clone()).unwrap();
+    let store = kh_server::db::open(&cfg.database_path()).await.unwrap();
+    let vault = FakeVault::default();
+    let lender = kh_lend::Lender::new(
+        store.clone(),
+        vault.clone(),
+        kh_lend::SystemClock::default(),
+        kh_lend::Config::default(),
+    );
+    let lending = kh_server::lending::start(Arc::new(lender)).await.unwrap();
+    let app = App::with_lending(cfg, store.clone(), Some(lending)).unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(app).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    Server {
+        base: Url::parse(&origin).unwrap(),
+        vault,
+        store,
+        dir,
+    }
+}
+
+async fn owner_and_agent(s: &Server) -> (Owner, Agent, String) {
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let id = agent.id().await.unwrap();
+    (owner, agent, id)
+}
+
+const REASON: &str = "export the uptime dashboards for the backup";
+const VALUE: &str = "grafana-value-5b7e-0c31-9d2a";
+
+fn new_key_body() -> Value {
+    json!({
+        "service": "Grafana on the lab network",
+        "kind": "api_key",
+        "access": "read-only",
+        "duration_secs": 600,
+        "uses": 2,
+        "reason": REASON,
+    })
+}
+
+#[tokio::test]
+async fn ask_approve_read_return() {
+    let s = server().await;
+    let (mut owner, agent, id) = owner_and_agent(&s).await;
+
+    // A new identity's ceiling is closed.
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body())
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let e = r.json().unwrap();
+    assert_eq!(e["error"]["code"], "refused");
+    assert_eq!(e["error"]["refusal"]["rule"], "new_kind_not_allowed");
+    assert!(e["error"]["request_id"].as_str().unwrap().starts_with("r_"));
+
+    owner
+        .set_ceiling(&id, open_ceiling(&[], &["api_key"]))
+        .await
+        .unwrap();
+    let who = agent
+        .get("/api/v1/whoami")
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(who["ceiling"]["new_key_kinds"], json!(["api_key"]));
+    assert_eq!(who["lending"], json!({ "open": true, "halted": null }));
+    assert_eq!(who["read_limit_per_hour"], 30);
+
+    // Ask for a new key, approve it with a value, read it.
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body())
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let req = r.json().unwrap();
+    let rid = req["id"].as_str().unwrap().to_owned();
+    assert_eq!(r.location(), format!("/api/v1/requests/{rid}"));
+    assert_eq!(req["state"], "pending");
+    assert_eq!(req["asks"], "new");
+    assert_eq!(req["new_key"]["access"], "read-only");
+
+    let approved = owner
+        .approve_new_key(&rid, 600, 2, "grafana-reader", "exposed", VALUE)
+        .await
+        .unwrap();
+    assert_eq!(approved["state"], "active");
+    let key_id = approved["key"].as_str().unwrap().to_owned();
+    assert_eq!(s.vault.value(&key_id).as_deref(), Some(VALUE));
+
+    let got = agent
+        .get(&format!("/api/v1/requests/{rid}?wait=5"))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(got["state"], "approved");
+    assert_eq!(got["approved"], json!({ "duration_secs": 600, "uses": 2 }));
+    assert_eq!(got["loan"]["state"], "active");
+    assert_eq!(got["key"]["name"], "grafana-reader");
+
+    let read = agent
+        .post(
+            "/api/v1/read",
+            &json!({
+                "key": "grafana-reader",
+                "reason": REASON,
+                "argv": ["curl", "-H", format!("Authorization: Bearer {VALUE}"), "https://grafana.lab/api"],
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert_eq!(read.headers["cache-control"], "no-store");
+    let out = read.json().unwrap();
+    assert_eq!(out["fields"], json!({ "value": VALUE }));
+    assert_eq!(out["kind"], "api_key");
+    assert_eq!(out["use"]["n"], 1);
+    assert_eq!(out["loan"]["uses_left"], 1);
+    let loan = out["loan"]["id"].as_str().unwrap().to_owned();
+
+    // Give it back: the token is revoked, and the key can't be read any more.
+    let ret = agent
+        .post(&format!("/api/v1/loans/{loan}/return"), &json!({}))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(ret["revocation"], "revoked");
+    assert_eq!(ret["loan"]["end_reason"], "returned");
+    assert_eq!(s.vault.revoked().len(), 1);
+    let again = agent
+        .post(&format!("/api/v1/loans/{loan}/return"), &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(again.json().unwrap()["error"]["code"], "loan_ended");
+    assert_eq!(again.json().unwrap()["error"]["loan"]["id"], loan.as_str());
+    let r = agent
+        .post(
+            "/api/v1/read",
+            &json!({ "key": "grafana-reader", "reason": REASON }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.json().unwrap()["error"]["code"], "no_usable_loan");
+
+    // An existing key, once it is in scope, with lowered terms.
+    owner
+        .set_ceiling(&id, open_ceiling(&[&key_id], &["api_key"]))
+        .await
+        .unwrap();
+    let r = agent
+        .post(
+            "/api/v1/requests/key",
+            &json!({ "key": "grafana-reader", "duration_secs": 900, "uses": 3, "reason": REASON }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let rid2 = r.json().unwrap()["id"].as_str().unwrap().to_owned();
+    // A value for an existing key is refused before anything changes.
+    let (_, fin) = owner
+        .step_up(
+            "request.approve",
+            Some(&rid2),
+            json!({ "duration_secs": 600, "uses": 1 }),
+            Some("smuggled"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::BAD_REQUEST, "{}", fin.body);
+    let (terms, fin) = owner
+        .step_up(
+            "request.approve",
+            Some(&rid2),
+            json!({ "duration_secs": 600, "uses": 1 }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    // The passkey signed the server's own facts first, then the approver's choice.
+    assert_eq!(terms[0], json!(["action", "request.approve"]));
+    let t: Vec<(String, String)> = serde_json::from_value(terms).unwrap();
+    let field = |k: &str| t.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(field("identity_name").as_deref(), Some("CI bot"));
+    assert_eq!(field("key_name").as_deref(), Some("grafana-reader"));
+    assert_eq!(field("uses").as_deref(), Some("1"));
+    let r = agent
+        .post("/api/v1/read", &json!({ "key": key_id, "reason": REASON }))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(r["loan"]["state"], "ended");
+    assert_eq!(r["loan"]["end_reason"], "spent");
+
+    // Cancelling a decided request changes nothing and says what it is.
+    let c = agent
+        .call(Method::DELETE, &format!("/api/v1/requests/{rid2}"), None)
+        .await
+        .unwrap();
+    assert_eq!(c.status, StatusCode::CONFLICT);
+    let c = c.json().unwrap();
+    assert_eq!(c["error"]["code"], "request_decided");
+    assert_eq!(c["error"]["request"]["state"], "approved");
+
+    let status = agent
+        .get("/api/v1/status")
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert!(status["loans"].as_array().unwrap().len() >= 2);
+    assert_eq!(status["paused"], Value::Null);
+    s.store.verify(&[]).await.unwrap();
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+#[tokio::test]
+async fn errors_have_the_contract_shape() {
+    let s = server().await;
+    let (_owner, agent, _) = owner_and_agent(&s).await;
+    let http = reqwest::Client::new();
+    let url = |p: &str| s.base.join(p).unwrap();
+
+    // No token, a wrong token, a cookie instead of a token: all the same 401.
+    for rb in [
+        http.get(url("/api/v1/whoami")),
+        http.get(url("/api/v1/whoami"))
+            .bearer_auth("kh_not-a-real-token"),
+        http.get(url("/api/v1/whoami"))
+            .header("cookie", "kh_session=x"),
+    ] {
+        let r = rb.send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["error"]["code"], "unauthorized");
+    }
+
+    // An unknown field, a number out of range, a body that isn't JSON.
+    for body in [
+        json!({ "key": "x", "duration_secs": 60, "uses": 1, "reason": REASON, "extra": 1 }),
+        json!({ "key": "x", "duration_secs": -1, "uses": 1, "reason": REASON }),
+    ] {
+        let r = agent.post("/api/v1/requests/key", &body).await.unwrap();
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        assert_eq!(r.json().unwrap()["error"]["code"], "bad_request");
+    }
+    // A refused character is named by code point, never echoed.
+    let r = agent
+        .post(
+            "/api/v1/requests/key",
+            &json!({ "key": "x", "duration_secs": 60, "uses": 1, "reason": "ship it \u{202e} please, now" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let e = r.json().unwrap();
+    assert_eq!(e["error"]["code"], "invalid_text");
+    assert_eq!(e["error"]["text"]["field"], "reason");
+    assert_eq!(e["error"]["text"]["code_point"], 0x202e);
+    assert!(!r.body.contains('\u{202e}'));
+
+    // Over 16 KiB.
+    let big =
+        json!({ "key": "x", "duration_secs": 60, "uses": 1, "reason": "a".repeat(17 * 1024) });
+    let r = agent.post("/api/v1/requests/key", &big).await.unwrap();
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(r.json().unwrap()["error"]["code"], "body_too_large");
+
+    // Another identity's request, a malformed id, and one that doesn't exist look the same.
+    for id in ["r_01jfz3q8w2k7m4n6p8r0s2t4v6", "nonsense"] {
+        let r = agent.get(&format!("/api/v1/requests/{id}")).await.unwrap();
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+        assert_eq!(r.json().unwrap()["error"]["code"], "not_found");
+    }
+    let r = agent.get("/api/v1/requests/x?wait=31").await.unwrap();
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // The contract itself, without a token.
+    let doc: Value = http
+        .get(url("/api/v1/openapi.json"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(doc["openapi"], "3.1.0");
+    let c = agent
+        .get("/api/v1/client")
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(c["enforce"], false);
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+#[tokio::test]
+async fn shut_it_all_down_halts_and_reset_owner_uses_it() {
+    let s = server().await;
+    let (mut owner, agent, id) = owner_and_agent(&s).await;
+    owner
+        .set_ceiling(&id, open_ceiling(&[], &["api_key"]))
+        .await
+        .unwrap();
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body())
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let rid = r["id"].as_str().unwrap();
+    owner
+        .approve_new_key(rid, 600, 2, "grafana-reader", "exposed", VALUE)
+        .await
+        .unwrap();
+
+    let lending = kh_server::lending::build(
+        &Config::new(
+            s.base.as_str().trim_end_matches('/'),
+            "127.0.0.1:0",
+            s.dir.clone(),
+        )
+        .unwrap(),
+        &s.store,
+    )
+    .unwrap();
+    assert!(lending.is_none(), "no vault settings, no lending");
+    let lender: Arc<dyn kh_server::lending::Lending> = Arc::new(kh_lend::Lender::new(
+        s.store.clone(),
+        s.vault.clone(),
+        kh_lend::SystemClock::default(),
+        kh_lend::Config::default(),
+    ));
+    let sum = kh_server::reset::reset_owner(&s.store, Some(lender.as_ref()))
+        .await
+        .unwrap();
+    let d = sum.shutdown.unwrap();
+    assert_eq!((d.loans, d.revoked, d.sealed), (1, 1, true));
+    assert_eq!(sum.loans_ended, 1);
+    assert!(s.vault.is_sealed());
+
+    // The identity is paused, and lending is halted; giving back still works.
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body())
+        .await
+        .unwrap();
+    assert!(
+        r.status == StatusCode::FORBIDDEN || r.status == StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        r.body
+    );
+    let who = agent
+        .get("/api/v1/whoami")
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(who["lending"]["open"], false);
+    assert_eq!(who["lending"]["halted"]["reason"], "shut_down");
+    assert!(who["paused"]["reason"].is_string());
+    s.store.verify(&[]).await.unwrap();
+    let _ = std::fs::remove_dir_all(&s.dir);
+}

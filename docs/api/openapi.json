@@ -1,0 +1,1600 @@
+{
+  "components": {
+    "parameters": {
+      "LoanId": {
+        "in": "path",
+        "name": "id",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/LoanId"
+        }
+      },
+      "RequestId": {
+        "in": "path",
+        "name": "id",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/RequestId"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "The body is not valid JSON, has an unknown field, or a number is out of range. Code: `bad_request`."
+      },
+      "Conflict": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "The thing exists but is not in a state that allows this. Codes:\n`request_decided` (cancel of a decided request; `request` holds it),\n`loan_ended` (return of an ended loan; `loan` holds it),\n`no_usable_loan` (a read naming a key with no active loan with uses left),\n`loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),\n`loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).\n"
+      },
+      "Forbidden": {
+        "content": {
+          "application/json": {
+            "examples": {
+              "paused": {
+                "value": {
+                  "error": {
+                    "code": "identity_paused",
+                    "message": "this identity is paused; a person must resume it",
+                    "paused": {
+                      "at": "2026-12-19T18:40:12.345Z",
+                      "reason": "more than 10 requests in 10 minutes"
+                    }
+                  }
+                }
+              },
+              "refused": {
+                "value": {
+                  "error": {
+                    "code": "refused",
+                    "message": "a loan for this identity may last at most 3600 seconds",
+                    "refusal": {
+                      "message": "a loan for this identity may last at most 3600 seconds",
+                      "rule": "too_long"
+                    },
+                    "request_id": "r_01jfz3q8w2k7m4n6p8r0s2t4v6"
+                  }
+                }
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "`refused`: the ceiling refused the request; `refusal` names the rule and `request_id` the stored request.\n`identity_paused`: the identity is paused; `paused` says when and why.\n`client_not_published`: enforcement is on and the read's `client_sha256` is not a published build.\n"
+      },
+      "InvalidText": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "invalid_text",
+                "message": "reason: a text-direction character (U+202E) at position 18",
+                "text": {
+                  "code_point": 8238,
+                  "field": "reason",
+                  "position": 18,
+                  "problem": "forbidden"
+                }
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "A piece of text the agent wrote was refused. Code: `invalid_text`; `text` says which and where."
+      },
+      "LendingHalted": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "Nothing is lent or read right now. Code: `lending_halted`; `halted` says why. Cancelling requests and\nreturning loans still work.\n"
+      },
+      "NotFound": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "No such request or loan for this identity. Code: `not_found`."
+      },
+      "RateLimited": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "Too many calls. Code: `rate_limited`. Wait `Retry-After` seconds.",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait.",
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "The body is over 16 KiB. Code: `body_too_large`."
+      },
+      "Unauthorized": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "No token, an unknown or rotated token, or a token used from somewhere it is not bound to. Code:\n`unauthorized`. The answer is the same for each, and says nothing more.\n"
+      },
+      "VaultFailed": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "The vault refused or failed the read after the use was recorded. Code: `vault_failed`. The use stays\ncounted, because the vault counts it too. Do not retry automatically.\n"
+      }
+    },
+    "schemas": {
+      "Ceiling": {
+        "description": "The most this identity may ever get. An approval above it is refused too.",
+        "properties": {
+          "allow_admin": {
+            "type": "boolean"
+          },
+          "allow_ssh": {
+            "type": "boolean"
+          },
+          "hours": {
+            "description": "When it may ask. `null` means any time.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Hours"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_open_loans": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_terms": {
+            "$ref": "#/components/schemas/Terms"
+          },
+          "max_tier": {
+            "$ref": "#/components/schemas/ExposureTier"
+          },
+          "new_key_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/KeyKind"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "description": "The folders and keys it may ask for, with their names so a client can show them.",
+            "properties": {
+              "folders": {
+                "items": {
+                  "$ref": "#/components/schemas/Named"
+                },
+                "type": "array"
+              },
+              "keys": {
+                "items": {
+                  "$ref": "#/components/schemas/Named"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "folders",
+              "keys"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "max_terms",
+          "max_open_loans",
+          "scope",
+          "max_tier",
+          "new_key_kinds",
+          "allow_ssh",
+          "allow_admin",
+          "hours"
+        ],
+        "type": "object"
+      },
+      "ClientHashes": {
+        "properties": {
+          "clients": {
+            "items": {
+              "properties": {
+                "sha256": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                "target": {
+                  "description": "A Rust target triple, for example `x86_64-unknown-linux-musl`.",
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "version",
+                "target",
+                "sha256"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "enforce": {
+            "description": "Whether the owner has turned on enforcement. When true, a client whose own hash is not listed refuses\n`kh run` and `kh get`, and the server refuses reads that send an unlisted `client_sha256`.\n",
+            "type": "boolean"
+          },
+          "server_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_version",
+          "enforce",
+          "clients"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "properties": {
+          "error": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "bad_request",
+                  "unauthorized",
+                  "refused",
+                  "identity_paused",
+                  "client_not_published",
+                  "not_found",
+                  "request_decided",
+                  "loan_ended",
+                  "no_usable_loan",
+                  "loan_not_usable",
+                  "loan_paused",
+                  "body_too_large",
+                  "invalid_text",
+                  "rate_limited",
+                  "vault_failed",
+                  "lending_halted",
+                  "internal"
+                ],
+                "type": "string"
+              },
+              "halted": {
+                "$ref": "#/components/schemas/Halted"
+              },
+              "loan": {
+                "$ref": "#/components/schemas/Loan"
+              },
+              "message": {
+                "description": "For a person. Never contains a value, a token or a character that was refused.",
+                "type": "string"
+              },
+              "paused": {
+                "$ref": "#/components/schemas/Paused"
+              },
+              "refusal": {
+                "$ref": "#/components/schemas/Refusal"
+              },
+              "request": {
+                "$ref": "#/components/schemas/Request"
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/RequestId"
+              },
+              "text": {
+                "$ref": "#/components/schemas/TextProblem"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "ExposureTier": {
+        "description": "How much a loan gives away, least to most: `brokered` (the agent never sees the value), `minted` (a\nshort-lived credential made for this loan), `exposed` (a static value).\n",
+        "enum": [
+          "brokered",
+          "minted",
+          "exposed"
+        ],
+        "type": "string"
+      },
+      "FolderId": {
+        "pattern": "^f_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "Halted": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "`sealed` (the vault is sealed), `vault_unreachable`, `shut_down` (someone pressed \"Shut it all\ndown\"), `revocations_pending` (take-backs are still queued for the vault).\n",
+            "enum": [
+              "sealed",
+              "vault_unreachable",
+              "shut_down",
+              "revocations_pending"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "message"
+        ],
+        "type": "object"
+      },
+      "Hours": {
+        "description": "Minutes from midnight in the owner's local time. `start == end` is all day; `start > end` wraps past\nmidnight.\n",
+        "properties": {
+          "end": {
+            "maximum": 1439,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "maximum": 1439,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "IdentityId": {
+        "pattern": "^i_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "KeyId": {
+        "examples": [
+          "k_01jfz3q8w2k7m4n6p8r0s2t4v6"
+        ],
+        "pattern": "^k_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "KeyKind": {
+        "enum": [
+          "password",
+          "login",
+          "api_key",
+          "token",
+          "ssh_key",
+          "certificate",
+          "env",
+          "text"
+        ],
+        "type": "string"
+      },
+      "KeyRef": {
+        "description": "A key's id (`k_…`) or its name.",
+        "maxLength": 120,
+        "minLength": 1,
+        "type": "string"
+      },
+      "KeyRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_secs": {
+            "maximum": 86400,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "key": {
+            "$ref": "#/components/schemas/KeyRef"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "uses": {
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "duration_secs",
+          "uses",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "Lending": {
+        "properties": {
+          "halted": {
+            "description": "Why not, when `open` is false.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Halted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open": {
+            "description": "Whether requests can be made and loans read right now.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "open"
+        ],
+        "type": "object"
+      },
+      "Loan": {
+        "properties": {
+          "created_at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "end_reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LoanEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ended_at": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/LoanId"
+          },
+          "key": {
+            "$ref": "#/components/schemas/Named"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/KeyKind"
+          },
+          "paused_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/LoanState"
+          },
+          "terms": {
+            "$ref": "#/components/schemas/Terms"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/ExposureTier"
+          },
+          "uses_left": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uses_made": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "request_id",
+          "key",
+          "tier",
+          "state",
+          "terms",
+          "uses_made",
+          "uses_left",
+          "created_at",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "LoanEnd": {
+        "enum": [
+          "expired",
+          "spent",
+          "taken_back",
+          "returned",
+          "shutdown",
+          "lost"
+        ],
+        "type": "string"
+      },
+      "LoanId": {
+        "pattern": "^l_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "LoanState": {
+        "description": "`issuing` until the vault's token has been checked; `ended` is final.",
+        "enum": [
+          "issuing",
+          "active",
+          "paused",
+          "ended"
+        ],
+        "type": "string"
+      },
+      "Named": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "NewKeyRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "description": "What access the agent says it needs, for example `read-only`.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "duration_secs": {
+            "maximum": 86400,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/KeyKind"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "service": {
+            "description": "The service the key is for, in the agent's words.",
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "uses": {
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "service",
+          "kind",
+          "duration_secs",
+          "uses",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "Paused": {
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "reason": {
+            "description": "Written by Keyholder or a person, never by the agent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ReadBody": {
+        "additionalProperties": false,
+        "properties": {
+          "argv": {
+            "description": "The command the value is for. Each argument is checked as text; together, joined by single spaces,\nthey may be at most 2000 characters. Redacted before it is stored (see the route). Leave it out for\n`kh get --to-file`.\n",
+            "items": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "client_sha256": {
+            "description": "The SHA-256 of the client binary making the call. Stored with the use. When the owner turns on\nenforcement, a read from a hash that is not published is refused with `403 client_not_published`.\n",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/KeyRef"
+          },
+          "loan": {
+            "$ref": "#/components/schemas/LoanId"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          }
+        },
+        "required": [
+          "key",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ReadResult": {
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The key's value, by field. Put it where it is needed and nowhere else; never print it. A `login`\nhas `username` and `password`. Every other kind has one field, `value`; an `env` blob comes as one\n`value` for the client to parse.\n",
+            "examples": [
+              {
+                "value": "<the value>"
+              },
+              {
+                "password": "<the password>",
+                "username": "<the username>"
+              }
+            ],
+            "minProperties": 1,
+            "type": "object"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/KeyKind"
+          },
+          "loan": {
+            "$ref": "#/components/schemas/Loan"
+          },
+          "use": {
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/UseId"
+              },
+              "n": {
+                "description": "Which use of the loan this was, from 1.",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "n"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "fields",
+          "kind",
+          "loan",
+          "use"
+        ],
+        "type": "object"
+      },
+      "Reason": {
+        "description": "Why this is needed. One line. Shown to the approver as the agent's claim.",
+        "maxLength": 500,
+        "minLength": 15,
+        "type": "string"
+      },
+      "Refusal": {
+        "properties": {
+          "message": {
+            "description": "Names the rule and its limit. Never says whether a key exists.",
+            "type": "string"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/RefusalRule"
+          }
+        },
+        "required": [
+          "rule",
+          "message"
+        ],
+        "type": "object"
+      },
+      "RefusalRule": {
+        "description": "The ceiling rule a request broke. Stable; branch on it. `flood_brake` marks the stored request that\ntripped a flood brake; its call was answered `403 identity_paused`.\n",
+        "enum": [
+          "key_not_allowed",
+          "tier_too_exposed",
+          "ssh_not_allowed",
+          "admin_not_allowed",
+          "new_kind_not_allowed",
+          "too_long",
+          "too_many_uses",
+          "too_many_open_loans",
+          "outside_hours",
+          "flood_brake"
+        ],
+        "type": "string"
+      },
+      "Request": {
+        "properties": {
+          "approved": {
+            "description": "The terms the approver chose, which may be lower than asked. Set when `approved`.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Terms"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asks": {
+            "enum": [
+              "existing",
+              "new"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "decided_at": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision_note": {
+            "description": "The approver's note on an approval or decline, if any. Written by a person.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "key": {
+            "description": "The key this request is for. For `existing` it is set only when the reference named a key inside the\nceiling. For `new` it is set once the key is saved at approval.\n",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Named"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key_ref": {
+            "description": "For `existing`, the key as the agent named it.",
+            "type": "string"
+          },
+          "loan": {
+            "description": "Set when `approved`.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Loan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "new_key": {
+            "description": "For `new`, what was asked for.",
+            "properties": {
+              "access": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/KeyKind"
+              },
+              "service": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "service",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "refusal": {
+            "description": "Set when `refused`.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Refusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested": {
+            "$ref": "#/components/schemas/Terms"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "asks",
+          "requested",
+          "reason",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "RequestId": {
+        "pattern": "^r_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "RequestState": {
+        "description": "Every state but `pending` is final.",
+        "enum": [
+          "pending",
+          "approved",
+          "declined",
+          "refused",
+          "cancelled",
+          "expired"
+        ],
+        "type": "string"
+      },
+      "ReturnResult": {
+        "properties": {
+          "loan": {
+            "$ref": "#/components/schemas/Loan"
+          },
+          "revocation": {
+            "description": "`revoked` at the vault now, or `queued` until the vault can be reached.",
+            "enum": [
+              "revoked",
+              "queued"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "loan",
+          "revocation"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "lending": {
+            "$ref": "#/components/schemas/Lending"
+          },
+          "loans": {
+            "description": "Open loans by expiry, then loans ended in the last hour, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/Loan"
+            },
+            "type": "array"
+          },
+          "paused": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Paused"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requests": {
+            "description": "Pending requests, then requests decided in the last hour, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/Request"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paused",
+          "lending",
+          "requests",
+          "loans"
+        ],
+        "type": "object"
+      },
+      "Terms": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_secs": {
+            "description": "How long the loan lasts, from one minute to 24 hours (the vault's limits).",
+            "maximum": 86400,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "uses": {
+            "description": "How many reads the loan allows.",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "duration_secs",
+          "uses"
+        ],
+        "type": "object"
+      },
+      "TextProblem": {
+        "properties": {
+          "argv_index": {
+            "description": "Which argument, when the field is `command_line`.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "code_point": {
+            "description": "The refused character's code point, for `forbidden`. The character itself is never echoed.",
+            "type": "integer"
+          },
+          "field": {
+            "enum": [
+              "key",
+              "reason",
+              "command_line",
+              "service",
+              "access"
+            ],
+            "type": "string"
+          },
+          "position": {
+            "description": "Where, counted in characters from 0, for `forbidden`, `combining_run` and `whitespace_run`.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problem": {
+            "enum": [
+              "too_short",
+              "too_long",
+              "edge_whitespace",
+              "forbidden",
+              "combining_run",
+              "whitespace_run"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "problem"
+        ],
+        "type": "object"
+      },
+      "Time": {
+        "description": "RFC 3339, UTC, millisecond precision, for example `2026-12-19T18:40:12.345Z`.",
+        "format": "date-time",
+        "type": "string"
+      },
+      "UseId": {
+        "pattern": "^u_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "WhoAmI": {
+        "properties": {
+          "ceiling": {
+            "$ref": "#/components/schemas/Ceiling"
+          },
+          "identity": {
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/IdentityId"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "lending": {
+            "$ref": "#/components/schemas/Lending"
+          },
+          "paused": {
+            "description": "`null` unless the identity is paused.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Paused"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "read_limit_per_hour": {
+            "description": "Reads one loan may make in an hour before it pauses.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "identity",
+          "ceiling",
+          "paused",
+          "lending",
+          "read_limit_per_hour"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "agentToken": {
+        "bearerFormat": "kh_",
+        "description": "An identity's enrollment token, `kh_` followed by the token. Keyholder stores only its SHA-256. A token\nmay be bound to a source address or mesh peer; a call from elsewhere is `401`, exactly like an unknown\ntoken.\n",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "This is the contract between Keyholder's server and its agents: the `kh` CLI, `kh mcp`, and anything\nelse that holds a `kh_` token. It covers spec section 7 and the v2 additions.\n\n## Rules that hold for every route\n\n- Every call except `GET /api/v1/openapi.json` takes `Authorization: Bearer kh_…`. Cookies are ignored.\n- A `kh_` token is only ever sent in that header. A token in a query string, a body or a cookie is never\n  read, and a request carrying one in the query string is refused with `400 bad_request` without being\n  logged. The server stores only a SHA-256 of each token, never the token itself.\n- Request bodies are JSON, at most 16 KiB. Unknown fields are refused with `400 bad_request`, so a client\n  typo never silently drops a limit.\n- Times are RFC 3339 in UTC with a `Z`, to the millisecond. Durations are whole seconds.\n- Ids are a type prefix plus a lower-case ULID (`k_`, `r_`, `l_`, `u_`, `i_`, `f_`). Upper case is refused.\n- Every piece of text the agent writes (key references, service names, access wanted, reasons, command\n  lines) is checked on the server. It must be one line, inside its length bounds, with no control,\n  zero-width, text-direction or private-use characters, no whitespace at either end, and no run of more than\n  three whitespace characters. A refusal names the field and the position, never the character itself.\n- Errors always have the `Error` shape, with a stable `code` to branch on and a `message` a person can read.\n- `POST /api/v1/read` is the only route that ever returns a secret value. Its answer carries\n  `Cache-Control: no-store`. No route echoes a value back in an error.\n- Rate limits: 60 calls a minute per identity, and 10 unknown tokens per 5 minutes per address. Past either,\n  the answer is `429` with `Retry-After`. Repeated refusals raise an `api.slowed` event for the owner.\n\n## What the agent is told, and what it is not\n\nA key the identity may not ask for, a key that does not exist and a canary are indistinguishable on the\nwire. A request for any of them gets the same `403 refused` with the rule `key_not_allowed`, the same body\nshape (including the id of the refused request, which is stored in all three cases) and the same headers.\nA read naming any of them gets the same `409 no_usable_loan`. The answer never says whether a key exists.\n\nAsking for a canary, or naming one in a read, also pauses the identity, takes back every loan it holds and\ncancels its requests. The pause is written with the refusal; the take-backs are queued and run after the\nanswer is formed, so they do not change its timing. The agent learns of the trip only from its next call,\nwhich gets `403 identity_paused`.\n\n## Lending can stop\n\nWhile the vault is sealed or unreachable, after \"Shut it all down\", or while revocations are still queued,\nnothing is lent and nothing is read: those calls get `503 lending_halted`. `GET /api/v1/whoami` says\nwhether lending is open, so a client can explain itself before it asks.\n",
+    "license": {
+      "identifier": "AGPL-3.0-only",
+      "name": "AGPL-3.0-only"
+    },
+    "summary": "The bearer API that AI agents and the kh CLI use to ask for, use and give back keys.",
+    "title": "Keyholder agent API",
+    "version": "1.0.0-draft"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/client": {
+      "get": {
+        "description": "The client checks its own SHA-256 against this list and refuses to run if it is not on it (spec 4.4).\nThis is a convenience that catches an accidentally modified binary; a modified client can skip the\ncheck, so nothing on the server relies on it.\n",
+        "operationId": "clientHashes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientHashes"
+                }
+              }
+            },
+            "description": "The server's version and the client builds it accepts."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "The published hashes of the kh client builds (new in v2)",
+        "tags": [
+          "meta"
+        ]
+      }
+    },
+    "/api/v1/loans/{id}/return": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/LoanId"
+        }
+      ],
+      "post": {
+        "description": "Ends the loan with `returned`. Keyholder's database is updated first, then the token file is deleted,\nthen the vault revokes the token by accessor. If the vault cannot be reached the revocation is queued;\nthe loan is ended either way, and `revocation` says which happened.\n\nReturning works while the identity is paused and while lending is halted. Returning a loan that has\nalready ended gets `409 loan_ended` with the loan as it is.\n",
+        "operationId": "returnLoan",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnResult"
+                }
+              }
+            },
+            "description": "The loan, now `ended`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Give a loan back early (new in v2)",
+        "tags": [
+          "loans"
+        ]
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The OpenAPI document the server was built with."
+          }
+        },
+        "security": [],
+        "summary": "This document, as JSON (new in v2)",
+        "tags": [
+          "meta"
+        ]
+      }
+    },
+    "/api/v1/read": {
+      "post": {
+        "description": "Spends one use of a loan and returns the key's value.\n\nThe use is recorded, with its reason and redacted command line, before the vault is asked. A use that\ncannot be recorded is not made. One call is exactly one read at the vault, and that read spends one of\nthe loan token's uses whatever its answer. **Never retry this call automatically**: a call that timed\nout may already have spent its use. Look at `GET /api/v1/status` instead.\n\nThe key may be named by id or by name. If `loan` is left out, the server picks the identity's active loan\nfor that key that expires first. Naming a key the identity has no usable loan for gets\n`409 no_usable_loan`, the same whether or not the key exists. Naming a canary gets the same answer and\ntrips the canary.\n\nEach loan may be read at most 30 times an hour (the owner can change this). Past it, the loan pauses\nuntil a person lets it go on, and the read gets `409 loan_paused`.\n\n`argv` is the command the value is for, as the client is about to run it. The server redacts it before\nstoring: values of known secret flags and headers (`-p…`, `--password=…`, `Authorization: …`,\n`token=…` and similar) are replaced with `[redacted]`, and so is any part that matches the value\nreturned by this read, or its base64, hex or URL encoding. Keyholder's own vault token cannot read\nvalues, so this read's value is the only one it can compare against. Only the redacted form and a\nSHA-256 of the full command are kept.\n\nThe use itself (loan, number, reason, time) is recorded before the vault is asked. The redacted\ncommand line can only be formed once the value is known, so it is stored beside the use, once, after\nthe read has answered; nothing of the command line is written before then. If the read fails, the line\nis stored with only the patterns redacted. If that write fails, the use still stands without a command\nline, an event says so, and the value is still returned.\n",
+        "operationId": "read",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "argv": [
+                  "git",
+                  "push",
+                  "origin",
+                  "v0.4.1"
+                ],
+                "key": "forgejo-ci-token",
+                "reason": "Push the release tag for v0.4.1 to the forge"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ReadBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadResult"
+                }
+              }
+            },
+            "description": "The value, and what is left of the loan.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/VaultFailed"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "summary": "One use; the only route that ever returns a value",
+        "tags": [
+          "loans"
+        ]
+      }
+    },
+    "/api/v1/requests/key": {
+      "post": {
+        "description": "The ceiling is checked before anything reaches a person. A request inside it is stored as `pending` and\nshown to the approvers. A request outside it is stored as `refused` and never becomes a card; the\nanswer is `403 refused` naming the rule it broke and the stored request's id.\n\nMore than 10 requests in 10 minutes, or 3 declines in a row, pause the identity (the flood brakes). The\nrequest that trips the brake is stored and refused, and the answer is `403 identity_paused`.\n",
+        "operationId": "requestKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "duration_secs": 7200,
+                "key": "forgejo-ci-token",
+                "reason": "Push the release tag for v0.4.1 to the forge",
+                "uses": 5
+              },
+              "schema": {
+                "$ref": "#/components/schemas/KeyRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Request"
+                }
+              }
+            },
+            "description": "The request is pending.",
+            "headers": {
+              "Location": {
+                "description": "`/api/v1/requests/{id}`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "summary": "Ask for an existing key",
+        "tags": [
+          "requests"
+        ]
+      }
+    },
+    "/api/v1/requests/new": {
+      "post": {
+        "description": "The approver fills in the value, generates it, or picks an issuer, and saves and approves in one step.\nThe ceiling's `new_key_kinds` decides which kinds may be asked for. Ceiling refusals and flood brakes\nwork as for `POST /api/v1/requests/key`.\n",
+        "operationId": "requestNewKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "access": "read-only, dashboards only",
+                "duration_secs": 3600,
+                "kind": "api_key",
+                "reason": "Export the uptime dashboards as JSON for the backup",
+                "service": "Grafana on the lab network",
+                "uses": 2
+              },
+              "schema": {
+                "$ref": "#/components/schemas/NewKeyRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Request"
+                }
+              }
+            },
+            "description": "The request is pending.",
+            "headers": {
+              "Location": {
+                "description": "`/api/v1/requests/{id}`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "summary": "Ask for a key that doesn't exist yet",
+        "tags": [
+          "requests"
+        ]
+      }
+    },
+    "/api/v1/requests/{id}": {
+      "delete": {
+        "description": "Only a `pending` request can be cancelled. Cancelling one that is already decided gets\n`409 request_decided` with the request as it is, and changes nothing. Cancelling works while the\nidentity is paused and while lending is halted, because giving things up never needs to wait.\n",
+        "operationId": "cancelRequest",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Request"
+                }
+              }
+            },
+            "description": "The request, now `cancelled`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Cancel your own pending request (new in v2)",
+        "tags": [
+          "requests"
+        ]
+      },
+      "get": {
+        "description": "With `wait`, the server holds the call open until the request leaves `pending` or the wait runs out,\nthen answers with the request as it is. A client that waits longer calls again.\n\nA request that belongs to another identity, and one that does not exist, both get `404 not_found`.\n",
+        "operationId": "getRequest",
+        "parameters": [
+          {
+            "description": "Seconds to wait for the request to leave `pending`. 0 answers at once.",
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 30,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Request"
+                }
+              }
+            },
+            "description": "The request. Once approved, it names its loan."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "The request's state; kh wait polls this",
+        "tags": [
+          "requests"
+        ]
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RequestId"
+        }
+      ]
+    },
+    "/api/v1/status": {
+      "get": {
+        "description": "Pending requests, and loans that are issuing, active or paused. Requests decided and loans ended in the\nlast hour are listed too, so `kh status` can say what just happened.\n",
+        "operationId": "status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "Open and recent requests and loans."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "The identity's open requests and loans",
+        "tags": [
+          "identity"
+        ]
+      }
+    },
+    "/api/v1/whoami": {
+      "get": {
+        "operationId": "whoami",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoAmI"
+                }
+              }
+            },
+            "description": "The calling identity."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "The identity, its ceiling, and whether it is paused and why",
+        "tags": [
+          "identity"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "agentToken": []
+    }
+  ],
+  "servers": [
+    {
+      "description": "The Keyholder instance itself. It is only ever reached over a private network.",
+      "url": "/"
+    }
+  ],
+  "tags": [
+    {
+      "description": "Who the caller is and what it may have.",
+      "name": "identity"
+    },
+    {
+      "description": "Asking for a key, waiting for the answer, and cancelling.",
+      "name": "requests"
+    },
+    {
+      "description": "Using a loan and giving it back.",
+      "name": "loans"
+    },
+    {
+      "description": "The API document and the client hashes.",
+      "name": "meta"
+    }
+  ]
+}

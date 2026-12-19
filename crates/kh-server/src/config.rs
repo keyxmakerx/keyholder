@@ -14,6 +14,10 @@ pub struct Config {
     pub bind: SocketAddr,
     /// Where the database lives. Nothing in it can read a key on its own.
     pub data_dir: PathBuf,
+    /// The vault, when one is configured. Without it the UI works and nothing is lent.
+    pub vault: Option<kh_vault::VaultConfig>,
+    /// The owner's time zone as minutes east of UTC, for a ceiling's hours.
+    pub utc_offset_minutes: i32,
 }
 
 impl Config {
@@ -22,7 +26,16 @@ impl Config {
             .context("KH_ORIGIN must be set, for example https://keyholder.internal")?;
         let bind = std::env::var("KH_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
         let data_dir = std::env::var("KH_DATA_DIR").unwrap_or_else(|_| "/data".into());
-        Self::new(&origin, &bind, data_dir.into())
+        let mut cfg = Self::new(&origin, &bind, data_dir.into())?;
+        cfg.vault = vault_from_env(&cfg.data_dir)?;
+        if let Ok(v) = std::env::var("KH_UTC_OFFSET_MINUTES") {
+            cfg.utc_offset_minutes = v
+                .parse()
+                .ok()
+                .filter(|m: &i32| m.abs() <= 14 * 60)
+                .context("KH_UTC_OFFSET_MINUTES must be minutes east of UTC, such as -360")?;
+        }
+        Ok(cfg)
     }
 
     pub fn new(origin: &str, bind: &str, data_dir: PathBuf) -> anyhow::Result<Self> {
@@ -34,6 +47,8 @@ impl Config {
             origin,
             bind,
             data_dir,
+            vault: None,
+            utc_offset_minutes: 0,
         })
     }
 
@@ -59,6 +74,35 @@ impl Config {
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("keyholder.sqlite3")
     }
+}
+
+/// The vault settings: `KH_VAULT_ADDR`, `KH_VAULT_TOKEN_FILE` and, for https, `KH_VAULT_CA_FILE`.
+/// Both of the first two or neither.
+fn vault_from_env(data_dir: &std::path::Path) -> anyhow::Result<Option<kh_vault::VaultConfig>> {
+    let addr = std::env::var("KH_VAULT_ADDR")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let token = std::env::var("KH_VAULT_TOKEN_FILE")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let (addr, token) = match (addr, token) {
+        (None, None) => return Ok(None),
+        (Some(a), Some(t)) => (a, t),
+        _ => bail!("set both KH_VAULT_ADDR and KH_VAULT_TOKEN_FILE, or neither"),
+    };
+    let vc = kh_vault::VaultConfig {
+        addr: Url::parse(&addr).context("KH_VAULT_ADDR is not a URL")?,
+        ca_file: std::env::var("KH_VAULT_CA_FILE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        token_file: PathBuf::from(token),
+        data_dir: data_dir.to_path_buf(),
+        timeout: std::time::Duration::from_secs(10),
+    };
+    vc.validate()
+        .map_err(|e| anyhow::anyhow!("vault settings: {e}"))?;
+    Ok(Some(vc))
 }
 
 fn parse_origin(s: &str) -> anyhow::Result<Url> {

@@ -35,12 +35,22 @@ pub struct App {
     pub origin: String,
     /// The exact `Host` header value every request must carry.
     pub host_header: String,
+    /// The lending core. `None` when no vault is configured: every lending call is halted.
+    pub lending: Option<Arc<dyn crate::lending::Lending>>,
 }
 
 pub type AppState = Arc<App>;
 
 impl App {
     pub fn new(cfg: Config, store: Store) -> anyhow::Result<AppState> {
+        Self::with_lending(cfg, store, None)
+    }
+
+    pub fn with_lending(
+        cfg: Config,
+        store: Store,
+        lending: Option<Arc<dyn crate::lending::Lending>>,
+    ) -> anyhow::Result<AppState> {
         let http = crate::alerts::http_client()?;
         Ok(Arc::new(App {
             passkeys: Passkeys::new(&cfg),
@@ -50,6 +60,7 @@ impl App {
             http,
             cfg,
             store,
+            lending,
         }))
     }
 }
@@ -63,12 +74,16 @@ pub fn router(app: AppState) -> Router {
         .merge(crate::setup::routes::routes())
         .merge(crate::recovery::routes())
         .fallback(not_found);
-    pages
+    let pages = pages
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             session::layer,
         ))
-        .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
+        .layer(RequestBodyLimitLayer::new(BODY_LIMIT));
+    // The agent API has no session and reads its own bodies, so its errors keep the contract's
+    // shape; it shares the host check, the cookie stripping and the headers.
+    pages
+        .nest("/api", crate::api::routes())
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             security::origin_check,

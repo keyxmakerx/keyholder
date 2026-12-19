@@ -761,7 +761,9 @@ async fn wizard_steps_four_to_six() {
     );
 
     // reset-owner: everyone and every passkey gone, identities paused, setup starts again.
-    let s = kh_server::reset::reset_owner(&app.store).await.unwrap();
+    let s = kh_server::reset::reset_owner(&app.store, None)
+        .await
+        .unwrap();
     assert_eq!(
         (s.people_removed, s.passkeys_removed, s.identities_paused),
         (1, 1, 1)

@@ -34,6 +34,8 @@ pub struct StepUpCtx {
     pub input: serde_json::Value,
     /// The session the step-up belongs to.
     pub session_hash: [u8; 32],
+    /// The lending core, for actions about requests and loans. `None` when no vault is configured.
+    pub lending: Option<std::sync::Arc<dyn crate::lending::Lending>>,
 }
 
 /// One kind of action that needs a fresh passkey tap. Taking access away never does.
@@ -67,6 +69,25 @@ pub trait StepUpAction: Send + Sync + 'static {
         ctx: &'a StepUpCtx,
         proof_id: &'a str,
     ) -> BoxFut<'a, AppResult<serde_json::Value>>;
+
+    /// Whether the finish must carry a secret value for [`StepUpAction::after_commit`]: a new key's
+    /// value, which is never part of the stored input, the terms or any event. A finish with a
+    /// value when none is wanted, or without one when it is, is refused before anything changes.
+    fn takes_value(&self, _ctx: &StepUpCtx) -> bool {
+        false
+    }
+
+    /// Runs after the finish transaction has committed, with what `apply` returned and the value
+    /// from the finish body, if [`StepUpAction::takes_value`]. Returns the JSON for the browser.
+    fn after_commit<'a>(
+        &'a self,
+        _ctx: &'a StepUpCtx,
+        reply: serde_json::Value,
+        value: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<serde_json::Value>> {
+        drop(value);
+        Box::pin(async move { Ok(reply) })
+    }
 }
 
 /// The exact terms of one step-up, in a fixed order.

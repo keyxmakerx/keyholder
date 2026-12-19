@@ -30,6 +30,26 @@ impl RateLimiter {
         q.push_back(now);
         true
     }
+
+    /// Whether `bucket` already holds `max` hits in `window`, without recording one.
+    pub fn exhausted(
+        &self,
+        bucket: &'static str,
+        ip: IpAddr,
+        max: usize,
+        window: Duration,
+    ) -> bool {
+        let now = Instant::now();
+        let Ok(map) = self.hits.lock() else {
+            return true;
+        };
+        map.get(&(bucket, ip)).is_some_and(|q| {
+            q.iter()
+                .filter(|t| now.duration_since(**t) < window)
+                .count()
+                >= max
+        })
+    }
 }
 
 #[cfg(test)]

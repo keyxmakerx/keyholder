@@ -10,7 +10,13 @@ use crate::events::{Actor, WriteTx, ev};
 use crate::util::clean_line;
 use crate::web::error::{AppError, AppResult};
 
-pub static ALL: &[&dyn StepUpAction] = &[&PasskeyAdd, &PasskeyRemove, &RecoveryRotate];
+pub static ALL: &[&dyn StepUpAction] = &[
+    &PasskeyAdd,
+    &PasskeyRemove,
+    &RecoveryRotate,
+    &super::lend_actions::RequestApprove,
+    &super::lend_actions::IdentityCeiling,
+];
 
 pub fn find(name: &str) -> Option<&'static dyn StepUpAction> {
     ALL.iter().copied().find(|a| a.name() == name)
@@ -211,6 +217,7 @@ mod tests {
             assert!(seen.insert(a.name()), "duplicate {}", a.name());
             assert!(find(a.name()).is_some());
         }
-        assert!(find("request.approve").is_none());
+        assert!(find("request.approve").is_some());
+        assert!(find("request.unknown").is_none());
     }
 }
