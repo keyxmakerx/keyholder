@@ -12,6 +12,7 @@ ARG DISTROLESS_DEBUG=gcr.io/distroless/static-debian12:debug-nonroot@sha256:d556
 
 # distroless has no shell, so a throwaway stage makes the empty data directory.
 FROM ${DISTROLESS_DEBUG} AS prep
+USER 0
 SHELL ["/busybox/sh", "-c"]
 RUN mkdir /data
 
