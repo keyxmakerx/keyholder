@@ -11,10 +11,12 @@ use kh_vault::health::watch_seal;
 use serde_json::json;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::events::{Actor, Store, ev};
+use crate::sealed::AlertKey;
 
 /// What runs after the vault unseals, such as the lending core's sweep.
 pub type OnUnseal = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
@@ -85,10 +87,11 @@ pub fn effects(prev: Option<SealState>, next: SealState) -> Effects {
 pub fn start(
     rx: watch::Receiver<SealState>,
     store: Store,
+    alert_key: Option<Arc<AlertKey>>,
     on_unseal: OnUnseal,
 ) -> anyhow::Result<()> {
     let http = crate::alerts::http_client()?;
-    tokio::spawn(follow(rx, store, http, on_unseal));
+    tokio::spawn(follow(rx, store, http, alert_key, on_unseal));
     Ok(())
 }
 
@@ -97,10 +100,12 @@ pub fn start(
 pub const UNREACHABLE_GRACE: Duration = Duration::from_secs(30);
 
 /// Acts on every change `rx` publishes until its sender stops. Public for tests, which drive `rx` by hand.
+/// `alert_key` opens the sealed channel URLs; without it no channel can be reached.
 pub async fn follow(
     mut rx: watch::Receiver<SealState>,
     store: Store,
     http: reqwest::Client,
+    alert_key: Option<Arc<AlertKey>>,
     on_unseal: OnUnseal,
 ) {
     let mut prev: Option<SealState> = None;
@@ -123,7 +128,14 @@ pub async fn follow(
             on_unseal().await;
         }
         if let Some((title, message)) = fx.alert {
-            let (_, failed) = crate::alerts::notify_all(store.pool(), &http, title, message).await;
+            let (_, failed) = crate::alerts::notify_all(
+                store.pool(),
+                alert_key.as_deref(),
+                &http,
+                title,
+                message,
+            )
+            .await;
             if failed > 0 {
                 tracing::warn!(
                     failed,

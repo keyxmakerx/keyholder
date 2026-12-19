@@ -198,6 +198,7 @@ pub async fn connect(cfg: &crate::config::Config, store: &Store) -> anyhow::Resu
             crate::seal::start(
                 b.seal.clone(),
                 store.clone(),
+                cfg.alert_key()?.map(Arc::new),
                 Box::new(move || {
                     let sweeper = sweeper.clone();
                     Box::pin(async move {

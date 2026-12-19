@@ -73,6 +73,16 @@ async fn server() -> Server {
                 std::env::var("KH_REQUIRE_VAULT").is_err(),
                 "KH_REQUIRE_VAULT is set but KH_TEST_VAULT_ADDR is not"
             );
+            // The vault is fake, but Keyholder's token file is still the key for sealed alert URLs.
+            let token = dir.path().join("vault-token");
+            std::fs::write(&token, "s.test-vault-token\n").unwrap();
+            cfg.vault = Some(kh_vault::VaultConfig {
+                addr: "http://127.0.0.1:9".parse().unwrap(),
+                ca_file: None,
+                token_file: token,
+                data_dir: data.clone(),
+                timeout: Duration::from_secs(1),
+            });
             false
         }
     };

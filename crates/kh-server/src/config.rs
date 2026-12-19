@@ -87,16 +87,6 @@ impl Config {
 
 /// The vault settings: `KEYHOLDER_VAULT_ADDR`, `KEYHOLDER_VAULT_TOKEN_FILE` and, for https, `KEYHOLDER_VAULT_CA_FILE`.
 /// Both of the first two or neither.
-impl Config {
-    /// The key that seals alert channel URLs, from Keyholder's vault token file. `None` without a vault.
-    pub fn alert_key(&self) -> anyhow::Result<Option<crate::sealed::AlertKey>> {
-        self.vault
-            .as_ref()
-            .map(|v| crate::sealed::AlertKey::from_token_file(&v.token_file, &self.data_dir))
-            .transpose()
-    }
-}
-
 fn vault_from_env(data_dir: &std::path::Path) -> anyhow::Result<Option<kh_vault::VaultConfig>> {
     let addr = std::env::var("KEYHOLDER_VAULT_ADDR")
         .ok()
@@ -122,6 +112,16 @@ fn vault_from_env(data_dir: &std::path::Path) -> anyhow::Result<Option<kh_vault:
     vc.validate()
         .map_err(|e| anyhow::anyhow!("vault settings: {e}"))?;
     Ok(Some(vc))
+}
+
+impl Config {
+    /// The key that seals alert channel URLs, from Keyholder's vault token file. `None` without a vault.
+    pub fn alert_key(&self) -> anyhow::Result<Option<crate::sealed::AlertKey>> {
+        self.vault
+            .as_ref()
+            .map(|v| crate::sealed::AlertKey::from_token_file(&v.token_file, &self.data_dir))
+            .transpose()
+    }
 }
 
 fn parse_origin(s: &str) -> anyhow::Result<Url> {
