@@ -295,13 +295,14 @@ impl VaultClient {
         };
         let keyed: Vec<&String> = list
             .iter()
-            .filter(|(_, info)| {
-                info.aliases
-                    .iter()
-                    .any(|a| a.mount_accessor == token_accessor && a.name.starts_with("k_"))
-            })
+            .filter(|(_, info)| is_key_entity(info, token_accessor))
             .map(|(id, _)| id)
             .collect();
+        for id in &keyed {
+            for problem in alias_problems(&list[*id], token_accessor) {
+                report.add(format!("entity {}", printable(id)), problem);
+            }
+        }
         if keyed.len() > MAX_ENTITIES {
             report.add(
                 "identity entities",
@@ -338,6 +339,49 @@ impl VaultClient {
             }
         }
     }
+}
+
+/// Whether an entity belongs to a key: it has a token-mount alias in the key namespace. Alias names
+/// are matched case-insensitively by the vault, so the prefix test is too.
+fn is_key_entity(info: &EntityInfo, token_accessor: &str) -> bool {
+    info.aliases.iter().any(|a| {
+        a.mount_accessor == token_accessor && a.name.to_ascii_lowercase().starts_with("k_")
+    })
+}
+
+/// What is wrong with a key entity's aliases. A key entity must have exactly one alias, on the
+/// token mount, whose name is a canonical key id, so the loan policy template resolves to exactly
+/// `kv/data/kh/<that key id>`. Keyholder's own token cannot read the identity store, so this is the
+/// only place the alias name behind a loan's entity is confirmed.
+fn alias_problems(info: &EntityInfo, token_accessor: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if info.aliases.len() != 1 {
+        out.push(format!(
+            "a key's entity has {} aliases; it must have exactly one",
+            info.aliases.len()
+        ));
+    }
+    for a in &info.aliases {
+        if a.mount_accessor != token_accessor {
+            out.push("a key's entity has an alias on another auth mount".to_owned());
+        } else if kh_core::id::KeyId::parse(&a.name)
+            .map(|k| k.to_string())
+            .ok()
+            .as_deref()
+            != Some(a.name.as_str())
+        {
+            out.push(format!(
+                "alias {:?} is not a canonical key id, so its loans would not resolve to one key path",
+                printable(&a.name)
+            ));
+        }
+    }
+    out
+}
+
+/// A name from the vault, cut to 64 characters with control characters dropped, for a report.
+fn printable(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
 /// Whether two policy lists hold the same names, ignoring order.
@@ -404,6 +448,54 @@ fn compare_audit(
     }
 }
 
+/// One scheduled drift check.
+#[derive(Debug, Clone)]
+pub struct DriftRun {
+    /// When the check finished.
+    pub at: std::time::SystemTime,
+    /// What it found.
+    pub report: DriftReport,
+    /// Whether the findings differ from the previous run (the first run counts as changed when it
+    /// is not clean). Alert when this is true and the report is not clean; record "drift cleared"
+    /// when it is true and the report is clean.
+    pub changed: bool,
+}
+
+/// Runs the layout check every `every` (hourly in production) with the observer client, and sends
+/// each result. Stops when the receiver is dropped.
+#[must_use]
+pub fn schedule_drift(
+    observer: std::sync::Arc<VaultClient>,
+    expected: Layout,
+    every: std::time::Duration,
+) -> tokio::sync::mpsc::Receiver<DriftRun> {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(async move {
+        let mut last: Option<DriftReport> = None;
+        loop {
+            let report = observer.check_layout(&expected).await;
+            let changed = match &last {
+                Some(prev) => prev != &report,
+                None => !report.is_clean(),
+            };
+            last = Some(report.clone());
+            let run = DriftRun {
+                at: std::time::SystemTime::now(),
+                report,
+                changed,
+            };
+            if tx.send(run).await.is_err() {
+                return;
+            }
+            tokio::select! {
+                () = tokio::time::sleep(every) => {}
+                () = tx.closed() => return,
+            }
+        }
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +517,42 @@ mod tests {
         got.remove("token_explicit_max_ttl");
         compare_role(&want, &got, &mut r);
         assert_eq!(r.drift.len(), 3, "{r:?}");
+    }
+
+    #[test]
+    fn key_entity_aliases_must_be_one_canonical_key_id() {
+        let alias = |acc: &str, name: &str| EntityAlias {
+            mount_accessor: acc.into(),
+            name: name.into(),
+        };
+        let good = EntityInfo {
+            aliases: vec![alias("tok", "k_01jfq2z8x3m4n5p6q7r8s9t0vw")],
+        };
+        assert!(is_key_entity(&good, "tok"));
+        assert!(alias_problems(&good, "tok").is_empty());
+        for bad in [
+            "k_*",
+            "K_01JFQ2Z8X3M4N5P6Q7R8S9T0VW",
+            "k_a/x",
+            "k_01jfq2z8x3m4n5p6q7r8s9t0vw/..",
+        ] {
+            let e = EntityInfo {
+                aliases: vec![alias("tok", bad)],
+            };
+            assert!(is_key_entity(&e, "tok"), "{bad}");
+            assert_eq!(alias_problems(&e, "tok").len(), 1, "{bad}");
+        }
+        let two = EntityInfo {
+            aliases: vec![
+                alias("tok", "k_01jfq2z8x3m4n5p6q7r8s9t0vw"),
+                alias("userpass", "alice"),
+            ],
+        };
+        assert_eq!(alias_problems(&two, "tok").len(), 2);
+        let person = EntityInfo {
+            aliases: vec![alias("userpass", "k_alice")],
+        };
+        assert!(!is_key_entity(&person, "tok"));
     }
 
     #[test]

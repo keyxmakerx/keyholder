@@ -14,7 +14,7 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
 
 - **Strict CSP.** No inline `<script>`, no `<style>` blocks, no `style` attributes, no event-handler attributes.
   Dynamic values (a countdown, a meter) go in HTML or SVG attributes such as `value` or `stroke-dasharray`, never in
-  `style`. `tests/web/check-static.sh` checks this in CI.
+  `style`. `tests/web/check-static.sh` checks this in CI, for `web/` and every `crates/*/templates/` directory.
 - **Nothing from another origin.** Keyholder never reaches the public internet, so fonts, scripts and images are
   bundled. No CDN, no web fonts service.
 - **One accent.** Orange (`--kh-accent`) means "needs you": a waiting request, a flag an approver should read, a

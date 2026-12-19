@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ c.csrf }}">
+<meta name="referrer" content="same-origin">
+<title>{{ c.title }} · Keyholder</title>
+<link rel="stylesheet" href="/assets/css/app.css">
+<script src="/assets/js/webauthn.js" defer></script>
+<script src="/assets/js/pages.js" defer></script>
+</head>
+<body data-page="{{ c.page }}">
+<header class="top">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Keyholder</a>
+  {% if c.signed_in %}
+  <nav aria-label="Main">
+    <a href="/">Now</a>
+    <a href="/settings">Settings</a>
+    <form method="post" action="/logout" class="inline">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <button type="submit" class="link">Log out</button>
+    </form>
+  </nav>
+  {% endif %}
+</header>
+<main id="main">
+{% block content %}{% endblock %}
+</main>
+<noscript><p class="notice">Keyholder needs JavaScript for passkeys.</p></noscript>
+</body>
+</html>

@@ -8,3 +8,9 @@ target/
 # Local data and environment
 /data/
 .env*
+*.sqlite3*
+
+# Browser tests
+tests/e2e/node_modules/
+tests/e2e/test-results/
+tests/e2e/playwright-report/
