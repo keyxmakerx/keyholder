@@ -1,0 +1,41 @@
+# The Keyholder server image. It packages binaries that the release workflow already built; it compiles nothing.
+#
+# Build context layout (the release workflow and release-check.yml make it):
+#   linux/amd64/keyholder   linux/arm64/keyholder   the static musl server binaries
+#   clients.json            the SHA-256 of every kh build of this release (see docs/releasing.md)
+#
+#   docker buildx build -f deploy/Dockerfile --platform linux/amd64,linux/arm64 <context>
+
+# distroless static, Debian 12, pinned by digest. Bump it by hand and say so in the pull request.
+ARG DISTROLESS=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+ARG DISTROLESS_DEBUG=gcr.io/distroless/static-debian12:debug-nonroot@sha256:d5563cc7f2f44313f332e91138cc8c6a158899afeeeab2fce3b0f9ccdb3cf9ee
+
+# distroless has no shell, so a throwaway stage makes the empty data directory.
+FROM ${DISTROLESS_DEBUG} AS prep
+USER 0
+SHELL ["/busybox/sh", "-c"]
+RUN mkdir /data
+
+FROM ${DISTROLESS}
+ARG TARGETARCH
+ARG VERSION=unknown
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="keyholder" \
+      org.opencontainers.image.description="Keyholder server: approval desk in front of OpenBao" \
+      org.opencontainers.image.source="https://github.com/keyxmakerx/keyholder" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
+COPY --from=prep --chown=65532:65532 /data /data
+COPY --chmod=0555 linux/${TARGETARCH}/keyholder /usr/local/bin/keyholder
+COPY --chmod=0444 clients.json /usr/share/keyholder/clients.json
+
+# 65532 is distroless's `nonroot`. The image needs no writable path except /data, so it runs with a read-only
+# root filesystem (compose: read_only: true).
+USER 65532:65532
+ENV KEYHOLDER_DATA_DIR=/data \
+    KEYHOLDER_CLIENTS_FILE=/usr/share/keyholder/clients.json
+VOLUME ["/data"]
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/keyholder"]

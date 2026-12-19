@@ -45,11 +45,14 @@ crate.
 
 - Covered: `kh-core` and `kh-store`: identifier and text errors do not echo their input, refused events do not
   echo their data, and a full lifecycle on disk leaves no marker in `/data` or in events.
+- Covered: `kh-vault` (`tests/vault.rs`): secret types' `Debug`, every error from an unreachable vault and from
+  unsafe settings, token files at rest with a negative control, and, in the `real-vault` CI job against each
+  server, the full write, mint, unwrap, read, refuse and take-back path, the drift report, and the vault's own
+  audit log (file device and stdout).
 - Covered: `kh-cli` (`tests/kh_cli.rs`, against the mock server from kh-cli's tests): `kh run` masks a value
   printed whole, split across writes, one byte per write, mid-line, after a long prefix ordinary output shares,
   and in a dump of the environment, for single values, login fields and `.env` values. `kh`'s notes, its
   errors (including a wrong token and an `.env` line that is really a value) and the `Debug` output of
   everything holding a value carry no marker, and nor does a file `kh get` refused to write or removed.
   Masking does not promise to catch encoded or partial values, so they are not tested (spec 6.4).
-- Pending (listed in `coverage.txt`): the vault client's mint and read paths against the dev stack, and the
-  server's pages, API, logs and alerts.
+- Pending (listed in `coverage.txt`): the server's pages, API, logs and alerts.

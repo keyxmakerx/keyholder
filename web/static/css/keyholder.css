@@ -704,3 +704,61 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-gallery span { color: var(--kh-muted); font-size: var(--kh-t-sm); }
 .kh-theme-switch { display: inline-flex; gap: var(--kh-s1); }
 .kh-h3 { font-size: var(--kh-t-lg); }
+
+/*
+ * Request page layout. Phone: one column in reading order (facts, terms,
+ * claim, decision). Desktop: the facts on the left, and the terms, claim and
+ * decision in a narrower column on the right that stays in view, so nothing is
+ * stretched to the full width and the whole request fits on one screen.
+ */
+.kh-req { max-width: 560px; gap: var(--kh-s5); }
+.kh-req-grid { display: flex; flex-direction: column; gap: var(--kh-s5); }
+.kh-req-facts, .kh-req-side { display: flex; flex-direction: column; gap: var(--kh-s5); }
+@media (min-width: 960px) {
+  .kh-req { max-width: 1080px; }
+  .kh-req-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 1fr);
+    gap: var(--kh-s6);
+    align-items: start;
+  }
+  .kh-req-side { position: sticky; top: var(--kh-s5); }
+  .kh-req .kh-key { font-size: var(--kh-t-xl); }
+  .kh-req .kh-decide__row { grid-template-columns: 1fr 1.6fr; }
+}
+
+/* Service guide: numbered steps for making a credential at a service. */
+.kh-guide { list-style: none; margin: 0; padding: 0; counter-reset: g; display: flex; flex-direction: column; }
+.kh-guide li {
+  counter-increment: g;
+  display: grid; grid-template-columns: 28px 1fr; gap: 2px var(--kh-s3);
+  padding: var(--kh-s3) 0; border-top: 1px solid var(--kh-line);
+}
+.kh-guide li:first-child { border-top: 0; }
+.kh-guide li::before {
+  content: counter(g);
+  grid-row: 1 / span 2;
+  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
+  border: 1.5px solid var(--kh-line-firm);
+  font: 500 var(--kh-t-sm)/1 var(--kh-mono); color: var(--kh-ink);
+}
+.kh-guide li > p { grid-column: 2; }
+.kh-guide li > p + p { color: var(--kh-muted); font-size: var(--kh-t-sm); }
+input[type="password"] {
+  font: inherit; font-size: 16px; min-height: var(--kh-hit);
+  padding: var(--kh-s2) var(--kh-s3);
+  border: 1px solid var(--kh-line-firm); border-radius: var(--kh-r1);
+  background: var(--kh-surface); color: var(--kh-ink);
+}
+
+/* "Didn't work" and retries */
+.kh-retry {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--kh-s2) var(--kh-s3);
+  padding: var(--kh-s3) var(--kh-s4);
+  border: 1px dashed var(--kh-line-firm); border-radius: var(--kh-r1);
+  font-size: var(--kh-t-sm);
+}
+.kh-retry b { font-size: var(--kh-t-md); }
+.kh-diff { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--kh-s1); font-size: var(--kh-t-sm); }
+.kh-diff li { display: flex; gap: var(--kh-s2); }
+.kh-diff li::before { content: "\2192"; color: var(--kh-muted); font-family: var(--kh-mono); }
