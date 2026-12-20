@@ -19,6 +19,7 @@
 mod approve;
 pub mod backend;
 mod error;
+mod keys;
 mod read;
 pub mod redact;
 mod requests;
@@ -32,6 +33,7 @@ pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
 };
 pub use error::{Halt, LendError};
+pub use keys::{AddKey, REPLACE_ACTION};
 pub use read::ReadInput;
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
 pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};

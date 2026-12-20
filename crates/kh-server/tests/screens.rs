@@ -328,13 +328,17 @@ async fn rotate_retry_reopen_and_resume() {
         .unwrap();
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
 
-    // While the key is out, it can't be marked rotated.
-    let r = owner
-        .browser
-        .post_form(&format!("/keys/{key}/rotated"), &[("back", "/keys")])
+    // While the key is out, its value can't be replaced: the step-up is refused at its start.
+    let e = owner
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("too-early-value"),
+        )
         .await
-        .unwrap();
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        .unwrap_err();
+    assert!(e.to_string().contains("out on a loan"), "{e}");
 
     // The agent says it didn't work: the loan ends, and Now offers one retry and a rotation.
     let note = "Grafana answered 401 to the export call";
@@ -350,7 +354,7 @@ async fn rotate_retry_reopen_and_resume() {
     let now = page(&mut owner, "/").await;
     at(&now, note);
     at(&now, &format!(r#"action="/loans/{loan}/retry""#));
-    at(&now, &format!(r#"action="/keys/{key}/rotated""#));
+    at(&now, &format!(r#"href="/keys/{key}/replace""#));
     at(&now, "used, consider rotating");
 
     let r = owner
@@ -387,15 +391,38 @@ async fn rotate_retry_reopen_and_resume() {
     at(&card, "You invited this retry.");
     assert!(at(&card, "This is its claim") < at(&card, note));
 
-    // Mark rotated, from Now: no passkey, and the key no longer counts as seen.
-    let r = owner
-        .browser
-        .post_form(&format!("/keys/{key}/rotated"), &[("back", "/")])
+    // Replace the value, from Now: a passkey signs the key's facts, the value comes only with
+    // the finish, and the key no longer counts as seen.
+    let now = page(&mut owner, "/").await;
+    at(&now, &format!(r#"href="/keys/{key}/replace""#));
+    let replace = page(&mut owner, &format!("/keys/{key}/replace")).await;
+    at(&replace, "Replace with passkey");
+    let (_, fin) = owner
+        .step_up("key.replace_value", Some(&key), json!({}), None)
         .await
         .unwrap();
-    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
-    assert_eq!(r.location(), "/");
-    assert_eq!(event_count(&s, "key.rotated").await, 1);
+    assert_eq!(fin.status, StatusCode::BAD_REQUEST, "{}", fin.body);
+    let (terms, fin) = owner
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("a-new-value-77e1-4b02"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let t: Vec<(String, String)> = serde_json::from_value(terms).unwrap();
+    let field = |k: &str| t.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(field("key").as_deref(), Some(key.as_str()));
+    assert_eq!(field("key_name").as_deref(), Some("grafana/api_key"));
+    assert_eq!(field("tier").as_deref(), Some("exposed"));
+    assert_eq!(field("rotated_at").as_deref(), Some("never"));
+    assert_eq!(
+        s.vault.value(&key).as_deref(),
+        Some("a-new-value-77e1-4b02")
+    );
+    assert_eq!(event_count(&s, "key.value_replaced").await, 1);
     let keys = page(&mut owner, "/keys").await;
     assert!(!keys.contains("used, consider rotating"));
     at(&keys, "just now");
@@ -453,5 +480,220 @@ async fn rotate_retry_reopen_and_resume() {
     let ident = page(&mut owner, &format!("/identities/{identity}")).await;
     assert!(!ident.contains(r#"id="resume""#));
     ask(&agent, 1).await;
+    s.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn add_a_key_and_replace_its_value() {
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let identity = agent.id().await.unwrap();
+    let keys = page(&mut owner, "/keys").await;
+    at(&keys, r#"href="/keys/new""#);
+    at(&page(&mut owner, "/keys/new").await, "Add the key");
+    let count = |s: &Server| {
+        let pool = s.store.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM keys")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    // A form that is not complete keeps what was typed, except the value.
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "entered"),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    at(&r.body, "Give the value, or choose Generate one.");
+    at(&r.body, r#"value="forge/deploy""#);
+
+    // The vault does not take it: no key is left.
+    s.vault.set_unreachable(true);
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "entered"),
+                ("value", "a-value-that-never-lands"),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    at(&r.body, "the key was not saved");
+    assert!(!r.body.contains("a-value-that-never-lands"));
+    assert_eq!(count(&s).await, 0);
+    s.vault.set_unreachable(false);
+
+    // Added, with no passkey.
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("description", "Pushes tags to the forge"),
+                ("value_source", "entered"),
+                ("value", "forge-value-1-2f9c"),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), "/keys");
+    let key: String = sqlx::query_scalar("SELECT id FROM keys WHERE name = 'forge/deploy'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(s.vault.value(&key).as_deref(), Some("forge-value-1-2f9c"));
+    assert_eq!(event_count(&s, "key.created").await, 1);
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "generated"),
+            ],
+        )
+        .await
+        .unwrap();
+    at(&r.body, "A key with that name already exists.");
+
+    // A generated login keeps its username.
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "db/reader"),
+                ("kind", "login"),
+                ("username", "reader"),
+                ("value_source", "generated"),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let login: String = sqlx::query_scalar("SELECT id FROM keys WHERE name = 'db/reader'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&s.vault.value(&login).unwrap()).unwrap();
+    assert_eq!(v["username"], "reader");
+    assert!(v["password"].as_str().unwrap().len() >= 32);
+
+    // Lend it, and while it is out its value cannot be replaced.
+    owner
+        .set_ceiling(&identity, open_ceiling(&[&key], &["api_key"]))
+        .await
+        .unwrap();
+    let r = agent
+        .post(
+            "/api/v1/requests/key",
+            &json!({ "key": "forge/deploy", "duration_secs": 600, "uses": 2, "reason": REASON }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let rid = r.json().unwrap()["id"].as_str().unwrap().to_owned();
+    let a = owner.approve(&rid, 600, 2).await.unwrap();
+    let loan = a["loan"].as_str().unwrap().to_owned();
+    at(
+        &page(&mut owner, &format!("/keys/{key}/replace")).await,
+        "out on a loan",
+    );
+    let keys = page(&mut owner, "/keys").await;
+    assert!(!keys.contains(&format!("/keys/{key}/replace")));
+    let e = owner
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("forge-value-2-8d1e"),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("out on a loan"), "{e}");
+    assert_eq!(s.vault.value(&key).as_deref(), Some("forge-value-1-2f9c"));
+
+    // Taken back, replaced, and the next loan reads the new value.
+    let r = owner
+        .browser
+        .post_form(&format!("/loans/{loan}/take-back"), &[])
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    s.vault.set_unreachable(true);
+    let (_, fin) = owner
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("forge-value-2-8d1e"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::CONFLICT, "{}", fin.body);
+    assert_eq!(event_count(&s, "key.value_replaced").await, 0);
+    s.vault.set_unreachable(false);
+    let (_, fin) = owner
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("forge-value-2-8d1e"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let r = agent
+        .post(
+            "/api/v1/requests/key",
+            &json!({ "key": "forge/deploy", "duration_secs": 600, "uses": 1, "reason": REASON }),
+        )
+        .await
+        .unwrap();
+    let rid = r.json().unwrap()["id"].as_str().unwrap().to_owned();
+    owner.approve(&rid, 600, 1).await.unwrap();
+    let read = agent
+        .post(
+            "/api/v1/read",
+            &json!({ "key": "forge/deploy", "reason": REASON }),
+        )
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(read["fields"]["value"], "forge-value-2-8d1e");
+
+    // No value is in any event.
+    let events: Vec<String> = sqlx::query_scalar("SELECT data FROM events")
+        .fetch_all(s.store.pool())
+        .await
+        .unwrap();
+    for e in &events {
+        assert!(!e.contains("forge-value"), "{e}");
+    }
     s.store.verify(&[]).await.unwrap();
 }

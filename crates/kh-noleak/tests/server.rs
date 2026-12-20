@@ -1,5 +1,6 @@
-//! No-leak scenarios for `kh-server`: a new key's value given at the step-up finish, and secrets on
-//! a read's command line, must reach no log line, no row (ceremonies, proofs, events, uses), no
+//! No-leak scenarios for `kh-server`: a new key's value given at the step-up finish, a key added on
+//! the Keys screen, a value replaced with a passkey (each also when the vault refuses it), and
+//! secrets on a read's command line, must reach no log line, no row (ceremonies, proofs, events, uses), no
 //! file in the data directory and no error, whether the finish fails or succeeds. Only the read's
 //! own answer carries the value.
 
@@ -60,6 +61,10 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
     let value = h.plant("new key's value", Shape::Secret);
     let failed_value = h.plant("value of a finish that failed", Shape::Secret);
     let flag = h.plant("password on the command line", Shape::Secret);
+    let added = h.plant("value of a key added on the Keys screen", Shape::Secret);
+    let added_failed = h.plant("value of an add the vault refused", Shape::Secret);
+    let replaced = h.plant("replaced value", Shape::Secret);
+    let replaced_failed = h.plant("replaced value the vault refused", Shape::Secret);
 
     let logs = Capture::new();
     let writer = logs.clone();
@@ -224,6 +229,70 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
         .unwrap();
     assert_eq!(refused.status, StatusCode::CONFLICT);
     h.observe_str("refused read answer", &refused.body);
+    // Keys added on the Keys screen, once refused by the vault and once taken.
+    vault.set_unreachable(true);
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "entered"),
+                ("value", added_failed.value()),
+            ],
+        )
+        .await
+        .unwrap();
+    h.observe_str("refused add answer", &r.body);
+    vault.set_unreachable(false);
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "entered"),
+                ("value", added.value()),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    h.observe_str("add answer", &r.body);
+    // A value replaced with a passkey, once refused by the vault and once taken.
+    let key = ok["key"].as_str().unwrap().to_owned();
+    vault.set_unreachable(true);
+    let (_, fin) = owner
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some(replaced_failed.value()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::CONFLICT, "{}", fin.body);
+    h.observe_str("refused replace answer", &fin.body);
+    vault.set_unreachable(false);
+    let (_, fin) = owner
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some(replaced.value()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    h.observe_str("replace answer", &fin.body);
+    assert_eq!(vault.value(&key).as_deref(), Some(replaced.value()));
+    for p in ["/keys", "/keys/new"] {
+        let page = owner.browser.get(p).await.unwrap();
+        h.observe_str(&format!("page {p}"), &page.body);
+    }
+
     let status = agent.get("/api/v1/status").await.unwrap();
     h.observe_str("status", &status.body);
     for p in ["/", "/settings"] {

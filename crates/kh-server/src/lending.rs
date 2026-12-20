@@ -11,9 +11,9 @@ use std::time::Duration;
 use kh_core::event::Actor;
 use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId};
 use kh_lend::{
-    ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender, LoanView,
-    NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, RetryInvitation, Revocation,
-    ShutdownReport, Status, WhoAmI,
+    AddKey, ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender,
+    LoanView, NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, RetryInvitation,
+    Revocation, ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use sqlx::SqliteConnection;
@@ -95,8 +95,22 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
         identity: IdentityId,
         by: PersonId,
     ) -> R<'a, bool>;
-    /// Records that a key was rotated at its service.
-    fn mark_rotated(&self, key: KeyId, by: PersonId) -> R<'_, ()>;
+    /// Adds a key with its value, from the Keys screen.
+    fn add_key(&self, by: PersonId, key: AddKey, value: Zeroizing<String>) -> R<'_, KeyId>;
+    /// The fields a passkey signs to replace a key's value.
+    fn replace_value_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+    ) -> R<'a, Vec<(&'static str, String)>>;
+    /// Replaces a key's value, after the step-up's finish stored `proof`.
+    fn replace_value<'a>(
+        &'a self,
+        key: KeyId,
+        by: PersonId,
+        proof: &'a ProofId,
+        value: Zeroizing<String>,
+    ) -> R<'a, ()>;
     /// Expiry and the revocation queue.
     fn sweep(&self) -> R<'_, DrainReport>;
     /// Ends loans left issuing by a crash. Run once at start.
@@ -194,8 +208,24 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     ) -> R<'a, bool> {
         Box::pin(Lender::resume_identity_in(self, tx, identity, by))
     }
-    fn mark_rotated(&self, key: KeyId, by: PersonId) -> R<'_, ()> {
-        Box::pin(Lender::mark_rotated(self, key, by))
+    fn add_key(&self, by: PersonId, key: AddKey, value: Zeroizing<String>) -> R<'_, KeyId> {
+        Box::pin(Lender::add_key(self, by, key, value))
+    }
+    fn replace_value_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+    ) -> R<'a, Vec<(&'static str, String)>> {
+        Box::pin(Lender::replace_value_fields(self, conn, key))
+    }
+    fn replace_value<'a>(
+        &'a self,
+        key: KeyId,
+        by: PersonId,
+        proof: &'a ProofId,
+        value: Zeroizing<String>,
+    ) -> R<'a, ()> {
+        Box::pin(Lender::replace_value(self, key, by, proof, value))
     }
     fn sweep(&self) -> R<'_, DrainReport> {
         Box::pin(Lender::sweep(self))

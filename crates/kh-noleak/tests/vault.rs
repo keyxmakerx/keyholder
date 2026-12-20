@@ -224,6 +224,7 @@ async fn a_real_vault_round_trip_leaks_nothing() {
     let mut h = Harness::new();
     let value = h.plant("secret value", Shape::Secret);
     let other_value = h.plant("other secret value", Shape::Secret);
+    let replaced = h.plant("replaced value", Shape::Secret);
 
     let data = tempfile::tempdir().unwrap();
     let lending = std::env::var("KH_TEST_VAULT_TOKEN_FILE").unwrap();
@@ -279,6 +280,29 @@ async fn a_real_vault_round_trip_leaks_nothing() {
         &kh.read_with_loan(&token, &k, use_id()).await.unwrap_err(),
     );
     files.delete(terms.loan).unwrap();
+
+    // The value is replaced (Keys, "Replace value"), and the next loan reads only the new one.
+    kh.write_key(&k, &SecretValue::new(replaced.value().into()))
+        .await
+        .unwrap();
+    let terms = LoanTerms {
+        key: k,
+        loan: loan_id(),
+        uses: 1,
+        ttl: Duration::from_secs(120),
+    };
+    let wrapped = kh.mint_loan(&terms).await.unwrap();
+    let issued = kh.unwrap_loan(&terms, wrapped).await.unwrap();
+    let got = kh
+        .read_with_loan(&issued.token, &k, use_id())
+        .await
+        .unwrap();
+    assert_eq!(
+        got.expose(),
+        replaced.value(),
+        "the read must return the new value"
+    );
+    kh.revoke_accessor(&issued.accessor).await.unwrap();
 
     let layout = Layout {
         token_auth_accessor: obs.token_auth_accessor().await.unwrap(),

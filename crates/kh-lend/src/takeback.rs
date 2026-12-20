@@ -7,7 +7,7 @@
 //! anything is queued, nothing is lent or read.
 
 use kh_core::event::Actor;
-use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId};
+use kh_core::id::{IdentityId, LoanId, PersonId, RequestId};
 use kh_core::model::{LoanEnd, LoanState};
 use kh_store::WriteTx;
 use kh_store::rows::{self, RequestEnd};
@@ -517,44 +517,6 @@ impl<B: Backend> Lender<B> {
                 .await?;
         }
         Ok(changed)
-    }
-
-    /// Records that a key's value was rotated at its service, so it no longer counts as seen.
-    /// Refused while the key is out: the holder of the loan could read the new value.
-    ///
-    /// # Errors
-    ///
-    /// [`LendError::NotFound`], or [`LendError::BadInput`] while a loan of the key is open.
-    pub async fn mark_rotated(&self, key: KeyId, by: PersonId) -> Result<(), LendError> {
-        let now = self.now();
-        let mut tx = self.store().begin_write().await?;
-        let exists: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM keys WHERE id = ? AND deleted_at IS NULL")
-                .bind(key.to_string())
-                .fetch_optional(tx.conn())
-                .await?;
-        if exists.is_none() {
-            return Err(LendError::NotFound);
-        }
-        let out: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM loans WHERE key_id = ? AND state <> 'ended'")
-                .bind(key.to_string())
-                .fetch_one(tx.conn())
-                .await?;
-        if out > 0 {
-            return Err(LendError::BadInput(
-                "this key is out on a loan; take it back before marking it rotated",
-            ));
-        }
-        sqlx::query("UPDATE keys SET rotated_at = ?, used_since_rotation = 0 WHERE id = ?")
-            .bind(now)
-            .bind(key.to_string())
-            .execute(tx.conn())
-            .await?;
-        tx.append_event(event("key.rotated", Actor::Person(by)).subject(key))
-            .await?;
-        tx.commit().await?;
-        Ok(())
     }
 }
 

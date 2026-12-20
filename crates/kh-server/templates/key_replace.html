@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-ident-head">
+  <div class="kh-stack">
+    <p class="kh-eyebrow"><a href="/keys">Keys</a> / replace a value</p>
+    <h1>Replace the value of <code>{{ name }}</code></h1>
+    <p class="kh-muted">After you rotate this key at its service, put the new value here. The vault keeps only the new one. It is never shown again.</p>
+  </div>
+</div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
+
+<section class="kh-panel" aria-labelledby="key-h">
+  <h2 id="key-h" class="kh-eyebrow">The key</h2>
+  <dl class="kh-facts">
+    <div><dt>Folder</dt><dd>{{ folder }}</dd></div>
+    <div><dt>Kind</dt><dd>{{ kind }}</dd></div>
+    <div><dt>Tier</dt><dd><span class="kh-tier kh-tier--{{ tier.class }}">{{ tier.word }}</span></dd></div>
+    <div><dt>Last rotated</dt><dd>{{ rotated }}</dd></div>
+  </dl>
+</section>
+
+{% if out_now %}
+<p class="kh-flag">This key is out on a loan. Take it back first, so nobody holding it can read the new value.</p>
+{% else %}
+<form class="kh-stack" id="replace" data-key="{{ id }}" data-login="{% if login %}1{% else %}0{% endif %}" autocomplete="off">
+  {% if login %}
+  <div class="kh-field">
+    <label for="r-user">Username</label>
+    <input id="r-user" type="text" maxlength="200" spellcheck="false" required>
+  </div>
+  <div class="kh-field">
+    <label for="r-pass">New password</label>
+    <input id="r-pass" type="password" autocomplete="off" spellcheck="false" required>
+  </div>
+  {% else %}
+  <div class="kh-field">
+    <label for="r-value">New value</label>
+    <input id="r-value" type="password" autocomplete="off" spellcheck="false" required>
+  </div>
+  {% endif %}
+  <p class="kh-hint">A changed value can send an agent somewhere else, so this needs your passkey. The key then counts as rotated now.</p>
+  <div class="kh-row"><button class="kh-btn kh-btn--solid" type="submit" id="replace-btn">Replace with passkey</button><a class="kh-btn kh-btn--quiet" href="/keys">Cancel</a></div>
+</form>
+<section class="kh-panel" id="replace-terms" aria-labelledby="replace-signs-h" hidden>
+  <h2 id="replace-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+  <dl class="kh-facts kh-small" id="replace-terms-list"></dl>
+</section>
+{% endif %}
+{% endblock %}
