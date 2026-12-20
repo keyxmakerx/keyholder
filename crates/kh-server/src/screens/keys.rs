@@ -4,9 +4,11 @@ use askama::Template;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use kh_core::id::KeyId;
-use kh_core::model::ExposureTier;
+use kh_core::id::{FolderId, KeyId};
+use kh_core::model::{ExposureTier, KeyKind};
+use kh_lend::{AddKey, LendError};
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 use super::lending;
 use super::query;
@@ -20,8 +22,10 @@ use crate::web::{AppState, Chrome, page, see_other};
 #[derive(Debug)]
 pub struct KeyView {
     pub id: String,
-    /// Offer "Mark rotated": an Exposed key read since its last rotation, and not out now.
-    pub rotate: bool,
+    /// Offer "Replace value": not out now. Marked as needed for an Exposed key read since its
+    /// last rotation.
+    pub replace: bool,
+    pub rotate_needed: bool,
     pub name: String,
     pub description: String,
     pub tier: Tier,
@@ -86,7 +90,8 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
         }
         let view = KeyView {
             id: k.id.clone(),
-            rotate: k.tier == ExposureTier::Exposed && k.used_since_rotation && !k.out_now,
+            replace: !k.out_now && !k.canary,
+            rotate_needed: k.tier == ExposureTier::Exposed && k.used_since_rotation,
             name: k.name.clone(),
             description: k.description.clone(),
             tier: k.tier.into(),
@@ -110,7 +115,7 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
         g.count = count(g.keys.len(), "key", "keys");
     }
     let summary = if keys.is_empty() {
-        "No keys yet. A key is added when you approve an AI's request for a new one.".into()
+        "No keys yet. Add one here, or approve an AI's request for a new one.".into()
     } else {
         format!(
             "{} in {}. Values are never shown here.",
@@ -125,26 +130,261 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
     })
 }
 
-#[derive(Debug, Deserialize)]
-pub struct RotatedForm {
-    /// Where to go after: Now or Keys.
-    #[serde(default)]
-    back: String,
+/// A folder choice in a form.
+#[derive(Debug)]
+pub struct FolderOpt {
+    pub id: String,
+    pub name: String,
+    pub selected: bool,
 }
 
-/// `POST /keys/{id}/rotated`, a plain form. Recording a rotation takes nothing away from anyone
-/// and gives nothing, so it needs no passkey.
-pub async fn mark_rotated(
+/// A kind choice in a form.
+#[derive(Debug)]
+pub struct KindOpt {
+    pub value: &'static str,
+    pub label: &'static str,
+    pub selected: bool,
+}
+
+const KINDS: &[KeyKind] = &[
+    KeyKind::ApiKey,
+    KeyKind::Token,
+    KeyKind::Password,
+    KeyKind::Login,
+    KeyKind::SshKey,
+    KeyKind::Certificate,
+    KeyKind::Env,
+    KeyKind::Text,
+];
+
+#[derive(Template)]
+#[template(path = "key_new.html")]
+struct NewKeyPage {
+    c: Chrome,
+    error: Option<String>,
+    name: String,
+    description: String,
+    admin: bool,
+    generated: bool,
+    folders: Vec<FolderOpt>,
+    kinds: Vec<KindOpt>,
+}
+
+/// What the Add a key form sends. The value fields are only ever passed on to the vault.
+#[derive(Deserialize)]
+pub struct NewKeyForm {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    folder: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    admin: Option<String>,
+    #[serde(default)]
+    value_source: String,
+    #[serde(default)]
+    value: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+impl std::fmt::Debug for NewKeyForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewKeyForm")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+async fn new_key_page(
+    app: &AppState,
+    s: &Session,
+    form: Option<&NewKeyForm>,
+    error: Option<String>,
+) -> AppResult<Response> {
+    let folders = query::folders(app.store.pool()).await?;
+    let chosen_folder = form.map(|f| f.folder.as_str()).unwrap_or_default();
+    let chosen_kind = form.map_or("api_key", |f| f.kind.as_str());
+    page(&NewKeyPage {
+        c: chrome(app, "Add a key", "key-new", s).await?,
+        error,
+        name: form.map(|f| f.name.clone()).unwrap_or_default(),
+        description: form.map(|f| f.description.clone()).unwrap_or_default(),
+        admin: form.is_some_and(|f| f.admin.is_some()),
+        generated: form.is_some_and(|f| f.value_source == "generated"),
+        folders: folders
+            .into_iter()
+            .map(|f| FolderOpt {
+                selected: f.id == chosen_folder,
+                id: f.id,
+                name: f.name,
+            })
+            .collect(),
+        kinds: KINDS
+            .iter()
+            .map(|k| KindOpt {
+                value: k.as_str(),
+                label: fmt::kind(*k),
+                selected: k.as_str() == chosen_kind,
+            })
+            .collect(),
+    })
+}
+
+/// "a key with that name already exists" as a sentence.
+fn sentence(m: &str) -> String {
+    let mut c = m.chars();
+    match c.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), c.as_str()),
+        None => String::new(),
+    }
+}
+
+/// `GET /keys/new`.
+pub async fn new_form(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    new_key_page(&app, &s, None, None).await
+}
+
+/// The value a form describes, as the vault stores it: a login as JSON, anything else as given.
+/// `generated` makes a random value (a login keeps its username and gets a random password).
+fn form_value(
+    kind: KeyKind,
+    generated: bool,
+    value: &Zeroizing<String>,
+    username: &str,
+    password: &Zeroizing<String>,
+) -> Result<Zeroizing<String>, &'static str> {
+    let random = || Zeroizing::new(crate::util::b64url(&crate::util::random_bytes::<32>()));
+    if kind == KeyKind::Login {
+        if username.is_empty() {
+            return Err("A login needs a username.");
+        }
+        let pw = if generated { random() } else { password.clone() };
+        if pw.is_empty() {
+            return Err("Give the password, or choose Generate one.");
+        }
+        let json = serde_json::json!({ "username": username, "password": pw.as_str() });
+        return Ok(Zeroizing::new(json.to_string()));
+    }
+    if generated {
+        return Ok(random());
+    }
+    if value.is_empty() {
+        return Err("Give the value, or choose Generate one.");
+    }
+    Ok(value.clone())
+}
+
+/// `POST /keys`, a plain form: adds a key and writes its value to the vault. Needs no passkey,
+/// because nothing is lent without an approval. If the vault does not take the value, no key is
+/// saved.
+pub async fn add(
+    State(app): State<AppState>,
+    s: Session,
+    Form(mut f): Form<NewKeyForm>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    // The secret fields leave the form at once, so they are wiped however this ends.
+    let entered = Zeroizing::new(std::mem::take(&mut f.value));
+    let password = Zeroizing::new(std::mem::take(&mut f.password));
+    let Some(kind) = KeyKind::parse(&f.kind) else {
+        return new_key_page(&app, &s, Some(&f), Some("Choose what kind of key it is.".into()))
+            .await;
+    };
+    let folder = if f.folder.is_empty() {
+        None
+    } else {
+        match FolderId::parse(&f.folder) {
+            Ok(id) => Some(id),
+            Err(_) => {
+                return new_key_page(&app, &s, Some(&f), Some("Choose a folder.".into())).await;
+            }
+        }
+    };
+    let generated = f.value_source == "generated";
+    let value = match form_value(kind, generated, &entered, f.username.trim(), &password) {
+        Ok(v) => v,
+        Err(m) => return new_key_page(&app, &s, Some(&f), Some(m.into())).await,
+    };
+    let key = AddKey {
+        name: f.name.trim().to_owned(),
+        folder,
+        kind,
+        tier: ExposureTier::Exposed,
+        admin: f.admin.is_some(),
+        description: f.description.trim().to_owned(),
+        generated,
+    };
+    match lending(&app)?.add_key(person, key, value).await {
+        Ok(_) => Ok(see_other("/keys")),
+        Err(LendError::InvalidText { error, .. }) => {
+            new_key_page(&app, &s, Some(&f), Some(format!("Agents could not ask for that name: {error}."))).await
+        }
+        Err(LendError::BadInput(m)) => {
+            new_key_page(&app, &s, Some(&f), Some(sentence(m))).await
+        }
+        Err(LendError::Vault(err)) => {
+            tracing::warn!(error = %err, "the vault did not take a new key's value");
+            new_key_page(
+                &app,
+                &s,
+                Some(&f),
+                Some("The vault did not take the value, so the key was not saved. Try again.".into()),
+            )
+            .await
+        }
+        Err(e) => Err(app_error(e)),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "key_replace.html")]
+struct ReplacePage {
+    c: Chrome,
+    id: String,
+    name: String,
+    folder: String,
+    tier: Tier,
+    kind: &'static str,
+    login: bool,
+    rotated: String,
+    out_now: bool,
+}
+
+/// `GET /keys/{id}/replace`: put a new value in the vault after rotating the key at its service.
+/// The change itself is the `key.replace_value` step-up.
+pub async fn replace_page(
     State(app): State<AppState>,
     s: Session,
     Path(id): Path<String>,
-    Form(f): Form<RotatedForm>,
 ) -> AppResult<Response> {
-    let person = require_person(&s)?;
-    let key = KeyId::parse(&id).map_err(|_| AppError::NotFound)?;
-    lending(&app)?
-        .mark_rotated(key, person)
-        .await
-        .map_err(app_error)?;
-    Ok(see_other(if f.back == "/keys" { "/keys" } else { "/" }))
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let id = KeyId::parse(&id).map_err(|_| AppError::NotFound)?.to_string();
+    let keys = query::keys(app.store.pool()).await?;
+    let k = keys.into_iter().find(|k| k.id == id).ok_or(AppError::NotFound)?;
+    let now = fmt::now_ms();
+    page(&ReplacePage {
+        c: chrome(&app, format!("Replace the value of {}", k.name), "key-replace", &s).await?,
+        id: k.id,
+        name: k.name,
+        folder: k.folder.unwrap_or_else(|| "No folder".into()),
+        tier: k.tier.into(),
+        kind: fmt::kind(k.kind),
+        login: k.kind == KeyKind::Login,
+        rotated: k
+            .rotated_ms
+            .map_or_else(|| "never".into(), |t| fmt::ago(t, now)),
+        out_now: k.out_now,
+    })
 }

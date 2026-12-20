@@ -115,7 +115,7 @@ pub struct Back {
     pub tier: Tier,
     pub note: &'static str,
     pub needs: bool,
-    /// Offer "Mark rotated": an Exposed key that was read and not rotated since.
+    /// Offer "Replace value": an Exposed key that was read and not rotated since.
     pub rotate: bool,
     pub who: String,
     pub reads: String,

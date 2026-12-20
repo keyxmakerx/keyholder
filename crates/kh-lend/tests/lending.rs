@@ -51,6 +51,7 @@ struct Fake {
     mismatch: Arc<AtomicBool>,
     fail_read: Arc<AtomicBool>,
     fail_revoke: Arc<AtomicBool>,
+    fail_write: Arc<AtomicBool>,
     next: Arc<AtomicU32>,
 }
 
@@ -79,6 +80,9 @@ impl Backend for Fake {
     }
 
     async fn write_value(&self, key: KeyId, value: &str) -> Result<(), VaultFailure> {
+        if self.fail_write.load(Ordering::SeqCst) {
+            return Err(down("write"));
+        }
         self.s
             .lock()
             .unwrap()
@@ -1853,4 +1857,169 @@ async fn the_database_refuses_a_retry_for_another_key() {
         .execute(w.store.pool())
         .await
         .unwrap();
+}
+
+// ---- adding keys and replacing values ----
+
+fn add(name: &str, kind: KeyKind) -> kh_lend::AddKey {
+    kh_lend::AddKey {
+        name: name.into(),
+        folder: None,
+        kind,
+        tier: ExposureTier::Exposed,
+        admin: false,
+        description: String::new(),
+        generated: false,
+    }
+}
+
+async fn replace_proof(w: &World, key: KeyId) -> kh_lend::ProofId {
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    let fields = w
+        .lender
+        .replace_value_fields(&mut conn, key)
+        .await
+        .unwrap();
+    drop(conn);
+    common::store_proof_as(
+        &w.store,
+        kh_lend::REPLACE_ACTION,
+        &key.to_string(),
+        w.person,
+        &fields,
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_added_key_is_kept_only_once_the_vault_has_its_value() {
+    let w = world().await;
+    let v = || Zeroizing::new("added-value-31c9-aa07".to_owned());
+    for (k, why) in [
+        (add("", KeyKind::ApiKey), "empty name"),
+        (add("k_01jfz3q8w2k7m4n6p8r0s2t4v6", KeyKind::ApiKey), "id-like name"),
+        (add("forge-token", KeyKind::ApiKey), "taken name"),
+        (
+            kh_lend::AddKey {
+                tier: ExposureTier::Minted,
+                ..add("minted", KeyKind::ApiKey)
+            },
+            "minted",
+        ),
+    ] {
+        assert!(w.lender.add_key(w.person, k, v()).await.is_err(), "{why}");
+    }
+    assert!(matches!(
+        w.lender
+            .add_key(w.person, add("db-admin", KeyKind::Login), v())
+            .await,
+        Err(LendError::BadInput(_))
+    ));
+    let keys = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM keys")
+            .fetch_one(w.store.pool())
+            .await
+            .unwrap()
+    };
+    let before = keys().await;
+    w.fake.fail_write.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        w.lender
+            .add_key(w.person, add("new-token", KeyKind::ApiKey), v())
+            .await,
+        Err(LendError::Vault(_))
+    ));
+    assert_eq!(keys().await, before);
+    assert!(events(&w.store, "key.created").await.is_empty());
+    w.fake.fail_write.store(false, Ordering::SeqCst);
+    let id = w
+        .lender
+        .add_key(w.person, add("new-token", KeyKind::ApiKey), v())
+        .await
+        .unwrap();
+    assert_eq!(
+        w.fake.s.lock().unwrap().values[&id.to_string()],
+        "added-value-31c9-aa07"
+    );
+    assert_eq!(events(&w.store, "key.created").await[0]["value_source"], "entered");
+    assert!(!all_text(&w.store).await.contains("added-value"));
+    w.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_replaced_value_needs_a_proof_of_the_key_as_it_is() {
+    let w = world().await;
+    let new = || Zeroizing::new("replaced-value-5d2e-0b41".to_owned());
+    // While it is out, there are no fields to sign.
+    let loan = lend(&w, "forge-token", 3).await;
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    assert!(matches!(
+        w.lender.replace_value_fields(&mut conn, w.key).await,
+        Err(LendError::BadInput(_))
+    ));
+    drop(conn);
+    w.lender
+        .read(w.bot, read_input("forge-token"))
+        .await
+        .unwrap();
+    w.lender.return_loan(w.bot, loan).await.unwrap();
+
+    let p = replace_proof(&w, w.key).await;
+    // Another person's proof, or one for another key, does nothing.
+    assert!(matches!(
+        w.lender
+            .replace_value(w.key, PersonId::from_parts(1, rnd()).unwrap(), &p, new())
+            .await,
+        Err(LendError::TermsChanged)
+    ));
+    assert!(matches!(
+        w.lender.replace_value(w.outside, w.person, &p, new()).await,
+        Err(LendError::TermsChanged)
+    ));
+    // The vault fails: nothing changes.
+    w.fake.fail_write.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        w.lender.replace_value(w.key, w.person, &p, new()).await,
+        Err(LendError::Vault(_))
+    ));
+    assert!(events(&w.store, "key.value_replaced").await.is_empty());
+    w.fake.fail_write.store(false, Ordering::SeqCst);
+    w.advance(1);
+    w.lender
+        .replace_value(w.key, w.person, &p, new())
+        .await
+        .unwrap();
+    assert_eq!(
+        w.fake.s.lock().unwrap().values[&w.key.to_string()],
+        "replaced-value-5d2e-0b41"
+    );
+    let (rotated, used): (Option<i64>, i64) =
+        sqlx::query_as("SELECT rotated_at, used_since_rotation FROM keys WHERE id = ?")
+            .bind(w.key.to_string())
+            .fetch_one(w.store.pool())
+            .await
+            .unwrap();
+    assert_eq!((rotated, used), (Some(T0 + 1000), 0));
+    let ev = events(&w.store, "key.value_replaced").await;
+    assert_eq!(ev[0]["step_up"], p.as_str());
+    // The same proof is spent: the key's rotation time is in its terms.
+    w.advance(1);
+    assert!(matches!(
+        w.lender.replace_value(w.key, w.person, &p, new()).await,
+        Err(LendError::TermsChanged)
+    ));
+    // A login keeps its shape.
+    let login: String = sqlx::query_scalar("SELECT id FROM keys WHERE name = 'db-login'")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let login = KeyId::parse(&login).unwrap();
+    let p = replace_proof(&w, login).await;
+    assert!(matches!(
+        w.lender.replace_value(login, w.person, &p, new()).await,
+        Err(LendError::BadInput(_))
+    ));
+    assert!(!all_text(&w.store).await.contains("replaced-value"));
+    w.store.verify(&[]).await.unwrap();
 }

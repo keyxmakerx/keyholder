@@ -202,6 +202,49 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  if (page === "key-new") {
+    // Show only the value fields that fit the kind and where the value comes from.
+    const kind = $("k-kind");
+    const sync = () => {
+      const login = kind.value === "login";
+      const c = document.querySelector('input[name="value_source"]:checked');
+      const entered = !c || c.value === "entered";
+      $("k-user-field").hidden = !login;
+      $("k-value-field").hidden = login || !entered;
+      $("k-pass-field").hidden = !login || !entered;
+    };
+    kind.addEventListener("change", sync);
+    for (const r of document.querySelectorAll('input[name="value_source"]')) r.addEventListener("change", sync);
+    sync();
+  }
+
+  if (page === "key-replace") {
+    const form = $("replace");
+    if (form) {
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        KH.clearError();
+        const btn = $("replace-btn");
+        let value;
+        if (form.dataset.login === "1") {
+          value = JSON.stringify({ username: $("r-user").value, password: $("r-pass").value });
+        } else {
+          value = $("r-value").value;
+        }
+        busy(btn, true);
+        try {
+          await stepUp("key.replace_value", form.dataset.key, {}, { value, box: "replace-terms", list: "replace-terms-list" });
+          for (const id of ["r-value", "r-pass"]) if ($(id)) $(id).value = "";
+          window.location.assign("/keys");
+        } catch (e) {
+          KH.showError(e);
+        } finally {
+          busy(btn, false);
+        }
+      });
+    }
+  }
+
   if (page === "identity") {
     const resume = $("resume");
     if (resume) {

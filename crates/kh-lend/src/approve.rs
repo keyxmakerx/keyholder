@@ -237,7 +237,7 @@ impl<B: Backend> Lender<B> {
     ) -> Result<Approved, LendError> {
         let terms = bounded_terms(input.terms.duration_secs, input.terms.uses)?;
         let fields = self.approval_fields(tx.conn(), id, input).await?;
-        check_proof(tx.conn(), proof, id, by, &fields).await?;
+        check_proof(tx.conn(), proof, APPROVE_ACTION, &id.to_string(), by, &fields).await?;
         let now = self.now();
         if let Some(h) = halted_in(tx.conn(), self.backend().state(), self.now()).await? {
             return Err(LendError::Halted(h));
@@ -654,13 +654,14 @@ impl ProofId {
     }
 }
 
-/// Checks, inside the approval's transaction, that `proof` is a step-up by `by` for approving
-/// `request`, that its stored terms hash matches its stored terms, and that those terms are the
+/// Checks, inside the caller's transaction, that `proof` is a step-up by `by` for `action` on
+/// `subject`, that its stored terms hash matches its stored terms, and that those terms are the
 /// fields as they are now.
-async fn check_proof(
+pub(crate) async fn check_proof(
     conn: &mut SqliteConnection,
     proof: &ProofId,
-    request: RequestId,
+    expected_action: &str,
+    subject_id: &str,
     by: PersonId,
     fields: &[(&'static str, String)],
 ) -> Result<(), LendError> {
@@ -676,8 +677,8 @@ async fn check_proof(
     let person: String = row.try_get("person_id")?;
     let text: String = row.try_get("terms_text")?;
     let hash: Vec<u8> = row.try_get("terms_hash")?;
-    if action != APPROVE_ACTION
-        || subject.as_deref() != Some(request.to_string().as_str())
+    if action != expected_action
+        || subject.as_deref() != Some(subject_id)
         || person != by.to_string()
     {
         return Err(LendError::TermsChanged);
@@ -698,7 +699,7 @@ async fn check_proof(
         .iter()
         .find(|(k, _)| k == "person")
         .map(|(_, v)| v.clone());
-    if signed_action != Some(APPROVE_ACTION) || signed_person != Some(by.to_string()) {
+    if signed_action != Some(expected_action) || signed_person != Some(by.to_string()) {
         return Err(LendError::TermsChanged);
     }
     let own: Vec<(&str, &str)> = pairs
