@@ -10,7 +10,7 @@ everything for it:
 | `openbao/config.hcl` | the server configuration, with the two audit devices Keyholder's drift check expects |
 | `openbao/policies/*.hcl`, `openbao/roles/kh-loan.json` | the vault layout from decision 0001; Keyholder compiles these same files in and compares the vault with them |
 | `openbao/setup.sh` | the owner's one-time layout script, run with an admin token Keyholder never sees |
-| `dev/make-tls.sh`, `dev/bootstrap.sh` | a throwaway CA, and init plus unseal for a development stack |
+| `dev/make-tls.sh`, `dev/bootstrap.sh` | a throwaway CA, and init plus unseal from the command line for a development stack |
 
 ## Development stack
 
@@ -21,8 +21,12 @@ deploy/dev/bootstrap.sh
 ```
 
 `bootstrap.sh` needs the `bao` CLI on your `PATH`. It keeps the unseal key and root token in `deploy/dev/.state/`,
-which is fine for a throwaway stack and wrong for anything else. The two Keyholder tokens land in
-`deploy/secrets/`. All three folders are git-ignored.
+which is fine for a throwaway stack and wrong for anything else. The three Keyholder tokens land in
+`deploy/secrets/`. All three folders are git-ignored. To run Keyholder on those tokens, start it with
+`KEYHOLDER_SECRETS=./secrets docker compose -f deploy/compose.yaml --profile app up -d`.
+
+To try the web route instead, skip `bootstrap.sh`: start both services with no `KEYHOLDER_SECRETS`, and the setup
+wizard initialises the new vault (see below).
 
 `tests/vault-probe/run.sh compose` does all of this, runs the probe and the integration tests, and tears it down.
 
@@ -30,9 +34,39 @@ which is fine for a throwaway stack and wrong for anything else. The two Keyhold
 
 1. Use certificates from your own CA. Keyholder trusts only the CA file you give it, not the system roots.
 2. Change the `127.0.0.1` port bindings to your private network or mesh address. Never a public one.
-3. Start OpenBao and initialise it yourself, with as many key shares as you want people:
+3. Set the vault up, from the web (the default) or from the command line.
+
+### From the web: the setup wizard
+
+Start both services with nothing else done: `docker compose -f deploy/compose.yaml --profile app up -d`. OpenBao
+starts uninitialised, and Keyholder sees `KEYHOLDER_SECRETS_DIR` (`/run/keyholder-secrets`, a named volume) with no
+tokens in it yet, so it starts in setup mode. Get a setup code with `docker exec -it keyholder keyholder setup-code`,
+open Keyholder, and step 1 of the wizard is **Set up the vault**:
+
+1. Pick how many unseal keys to make and how many open the vault (3 and 2 by default). With more than one key,
+   at least 2 must be needed, so one lost sheet does not open the vault.
+2. Keyholder initialises the vault and shows the keys **once**, on a sheet you can print. It never stores them.
+   Give them to different people or keep them in different places.
+3. In the same step, with the root token held in memory only, Keyholder unseals the vault, lays it out exactly as
+   `setup.sh` does, makes its three tokens, writes them to the secrets volume (owner-only files), and revokes the
+   root token, checking that the vault no longer takes it. Each step is an event in the audit trail; no key or
+   token is.
+4. Tick "I printed or saved the unseal keys" and continue. Keyholder restarts in place with its tokens, and the
+   wizard goes on to the owner's passkey.
+
+If a step fails after the vault is initialised, the page still shows the keys and lists what is left. **Try again**
+repeats the remaining steps with the root token still in memory; **Stop** revokes it. If Keyholder stops in between,
+the root token is lost but still valid: make a new one with your unseal keys (`bao operator generate-root`), revoke
+the old one by its accessor, and finish with `setup.sh` below.
+
+The wizard only initialises a vault nobody has initialised. It is open only before the owner exists, and only to the
+browser that entered the setup code.
+
+### From the command line: `setup.sh`
+
+1. Start OpenBao and initialise it yourself, with as many key shares as you want people:
    `bao operator init -key-shares=3 -key-threshold=2`. Keep the shares and the root token offline.
-4. Unseal, then run the layout script with an admin token:
+2. Unseal, then run the layout script with an admin token:
 
    ```sh
    BAO_ADDR=https://<vault>:8200 BAO_CACERT=ca.crt BAO_TOKEN=<admin> \
@@ -41,14 +75,43 @@ which is fine for a throwaway stack and wrong for anything else. The two Keyhold
                              --snapshot-token-out /srv/keyholder-secrets/snapshot-token
    ```
 
-5. The Keyholder container runs as user `65532:65532`, and compose mounts the token files as they are on the host,
-   so that user must be able to read them. `setup.sh` does this itself when it runs as root. Otherwise run
+3. Point compose at that folder: `KEYHOLDER_SECRETS=/srv/keyholder-secrets docker compose ... up -d`. The Keyholder
+   container runs as user `65532:65532` and reads the files as they are on the host, so that user must be able to
+   read them. `setup.sh` does this itself when it runs as root. Otherwise run
    `sudo chown 65532:65532 /srv/keyholder-secrets/*-token && sudo chmod 0400 /srv/keyholder-secrets/*-token`.
    If it can't read the token, Keyholder stops at start with "the vault token file cannot be read".
-6. Revoke the root token (`bao token revoke <root>`). Generate a new one with the unseal shares when you need one.
+4. Revoke the root token (`bao token revoke <root>`). Generate a new one with the unseal shares when you need one.
+
+Outside compose, the token files can also be named one by one with `KEYHOLDER_VAULT_TOKEN_FILE`,
+`KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE` and `KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE`; each wins over the file of the same
+role in `KEYHOLDER_SECRETS_DIR` (`vault-token`, `observer-token`, `snapshot-token`). The secrets folder must not be
+inside the data directory.
+
+### Unsealing
 
 The vault comes back **sealed after every restart**, including image updates. Keyholder lends nothing until a
-person unseals it.
+person unseals it. When it is sealed, the Now page shows an unseal form: enter one key at a time, each confirmed
+with a passkey tap that signs the vault's address and the progress so far. Keyholder sends each key once to the
+vault and never keeps it. `bao operator unseal` works as well.
+
+### Optional: unattended restarts with a static seal
+
+If restarts must not wait for a person, OpenBao's static seal unseals the vault itself from a 32-byte key it reads
+at start ([OpenBao docs](https://openbao.org/docs/configuration/seal/static/)):
+
+```hcl
+seal "static" {
+  current_key_id = "20261220-1"
+  current_key    = "file:///openbao/unseal/unseal-20261220-1.key"
+}
+```
+
+The trade-off is plain: the key sits beside the vault, so anyone who gets the vault host's disk, or the volume
+holding that key and a copy of the Raft data, can open every key Keyholder lends. A Shamir seal makes a stolen disk
+useless without the people who hold the keys. Use the static seal only where the vault host is as well guarded as
+the keys themselves, keep the key file on a different volume from the Raft data and from every backup, and rotate it
+with `previous_key`. A vault with an auto seal gets recovery keys instead of unseal keys at init, which the wizard
+does not handle yet: initialise such a vault from the command line and use `setup.sh`. Shamir stays the default.
 
 ### The three tokens
 

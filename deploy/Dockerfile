@@ -16,7 +16,7 @@ ARG DISTROLESS_DEBUG=gcr.io/distroless/static-debian12:debug-nonroot@sha256:d556
 FROM ${DISTROLESS_DEBUG} AS prep
 USER 0
 SHELL ["/busybox/sh", "-c"]
-RUN mkdir /data /snapshots /keyholder-share && chmod 0555 /keyholder-share
+RUN mkdir -p /data /snapshots /keyholder-share /secrets && chmod 0555 /keyholder-share && chmod 0700 /secrets
 
 FROM ${DISTROLESS}
 ARG TARGETARCH
@@ -33,11 +33,14 @@ COPY --from=prep --chown=65532:65532 /data /data
 # The snapshot folder (KEYHOLDER_SNAPSHOT_DIR in compose). It must exist in the image, owned by 65532: a new named
 # volume copies the ownership of the path it is mounted on, and is root's otherwise, so snapshots could not be written.
 COPY --from=prep --chown=65532:65532 /snapshots /snapshots
+# The vault token folder (KEYHOLDER_SECRETS_DIR in compose), for the same reason. The setup wizard writes the tokens
+# there; nobody else needs to read it.
+COPY --from=prep --chown=65532:65532 /secrets /run/keyholder-secrets
 COPY --from=prep /keyholder-share /usr/share/keyholder
 COPY --chmod=0555 linux/${TARGETARCH}/keyholder /usr/local/bin/keyholder
 COPY --chmod=0444 clients.json /usr/share/keyholder/clients.json
 
-# 65532 is distroless's `nonroot`. The image needs no writable path except /data, so it runs with a read-only
+# 65532 is distroless's `nonroot`. The image needs no writable path except /data and the volumes, so it runs with a read-only
 # root filesystem (compose: read_only: true).
 USER 65532:65532
 ENV KEYHOLDER_DATA_DIR=/data \

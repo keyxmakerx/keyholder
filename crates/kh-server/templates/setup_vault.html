@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block bar_note %}First-run setup{% endblock %}
+{% block content %}
+<div class="kh-wiz">
+  {% include "steps.html" %}
+  <div class="kh-stack-l">
+    <div class="kh-stack kh-noprint">
+      <p class="kh-eyebrow">Step 1 of 5</p>
+      <h1>Set up the vault</h1>
+      <p>Keyholder keeps every key in the vault at <span class="kh-mono">{{ address }}</span>.</p>
+    </div>
+    {% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
+
+    {% if mode == "choose" %}
+    <p>This vault is new. Keyholder will initialise it, show you its unseal keys once, set it up, and keep only
+      three narrow tokens for itself. It holds the vault's root token for those few seconds, in memory, and
+      revokes it before saying done.</p>
+    <p>Whenever the vault restarts it is sealed, and opening it takes some of the unseal keys. Give the keys to
+      different people or keep them in different places, so that no single lost or stolen sheet opens the vault.</p>
+    <form method="post" action="/setup/vault/init" class="kh-stack" id="vault-init">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <div class="kh-field">
+        <label for="shares">Unseal keys to make</label>
+        <input type="number" id="shares" name="shares" min="1" max="{{ max_shares }}" value="3" required>
+      </div>
+      <div class="kh-field">
+        <label for="threshold">Keys needed to unseal</label>
+        <input type="number" id="threshold" name="threshold" min="1" max="{{ max_shares }}" value="2" required>
+        <p class="kh-hint kh-small kh-muted">At least 2 when you make more than one key.</p>
+      </div>
+      <div class="kh-form-foot">
+        <span></span>
+        <button type="submit" class="kh-btn kh-btn--solid" id="vault-init-btn">Initialise the vault</button>
+      </div>
+    </form>
+
+    {% elif mode == "initialized" %}
+    <div class="kh-flag" role="alert">
+      <p>This vault is already initialised, so Keyholder cannot set it up from here: only a new vault gives out its
+        root token. Run <code>deploy/openbao/setup.sh</code> with a root token, as the deploy guide says, and put the
+        tokens it makes in <span class="kh-mono">{{ secrets_dir }}</span>. Then restart Keyholder.</p>
+    </div>
+
+    {% elif mode == "unreachable" %}
+    <div class="kh-flag" role="alert">
+      <p>Keyholder cannot reach the vault at <span class="kh-mono">{{ address }}</span>. Check that it is running,
+        then reload this page.</p>
+    </div>
+
+    {% elif mode == "wait" %}
+    <div class="kh-stack" id="vault-wait">
+      <p>Restarting Keyholder with its new vault token. This takes a few seconds.</p>
+      <p class="kh-small kh-muted" id="vault-wait-note">If nothing happens, <a href="/setup/owner">continue to the next step</a>.</p>
+    </div>
+
+    {% elif mode == "status" %}
+    {% if !shares.is_empty() %}
+    <section class="kh-panel kh-stack" aria-labelledby="keys-h">
+      <h2 id="keys-h">Vault unseal keys</h2>
+      <p>Shown only now. Keyholder does not keep them. Any {{ threshold }} of these {{ shares.len() }} keys unseal the
+        vault at <span class="kh-mono">{{ address }}</span>.</p>
+      <ol class="kh-stack" id="unseal-keys">
+        {% for k in shares %}<li class="kh-secret kh-mono">{{ k }}</li>{% endfor %}
+      </ol>
+      <p class="kh-small">After a restart, open the Now page and enter {{ threshold }} of them, one at a time. Each one asks
+        for a passkey tap.</p>
+    </section>
+    {% endif %}
+    {% if let Some(st) = status %}
+    {% if st.done %}
+    <div class="kh-stack kh-noprint" id="vault-status" data-state="done">
+      <p>The vault is set up. Keyholder's three tokens are in <span class="kh-mono">{{ secrets_dir }}</span>, and the
+        root token is revoked.</p>
+      {% if st.no_audit %}<div class="kh-flag"><p>The vault has no audit device, so Keyholder cannot match vault reads
+        against approvals. Declare audit devices in the vault's configuration.</p></div>{% endif %}
+    </div>
+    <form method="post" action="/setup/vault/done" class="kh-stack kh-noprint">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      {% if !shares.is_empty() %}
+      <label class="kh-check"><input type="checkbox" name="saved" value="yes" required><span>I printed or saved the unseal keys<small>Continue stays closed until you tick this.</small></span></label>
+      {% else %}
+      <input type="hidden" name="saved" value="yes">
+      {% endif %}
+      <div class="kh-form-foot">
+        {% if !shares.is_empty() %}<button type="button" class="kh-btn" id="print-sheet">Print</button>{% else %}<span></span>{% endif %}
+        <button type="submit" class="kh-btn kh-btn--solid" id="vault-done">Continue</button>
+      </div>
+    </form>
+    {% else %}
+    <div class="kh-stack kh-noprint" id="vault-status" data-state="stopped">
+      {% if let Some(e) = st.error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
+      {% if !st.left.is_empty() %}
+      <p>Still to do:</p>
+      <ul>{% for l in st.left %}<li>{{ l }}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if st.root_held %}
+      <p class="kh-small kh-muted">Keyholder holds the root token in memory until this is done. Try again, or stop, which
+        revokes it.</p>
+      <div class="kh-form-foot">
+        <form method="post" action="/setup/vault/abandon">
+          <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+          <button type="submit" class="kh-btn" id="vault-abandon">Stop</button>
+        </form>
+        <form method="post" action="/setup/vault/retry">
+          <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+          <button type="submit" class="kh-btn kh-btn--solid" id="vault-retry">Try again</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+    {% if !shares.is_empty() %}
+    <div class="kh-form-foot kh-noprint"><span></span><button type="button" class="kh-btn" id="print-sheet">Print the keys</button></div>
+    {% endif %}
+    {% endif %}
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

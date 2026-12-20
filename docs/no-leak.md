@@ -62,4 +62,8 @@ crate.
   took, one it refused and text that is not a key never appear in the step-up terms, the answers, the page,
   events, the database, `/data` or the server log, and the vault itself was sent exactly the two well-formed
   keys. `UnsealShare`'s `Debug` and parse errors never show the key.
+- Covered: vault setup from the wizard (`crates/kh-server/tests/vault_init.rs` on all four real-vault targets, and
+  `tests/e2e/first-run.spec.mjs`): the unseal keys appear only in the answer to the init form, never again on the
+  page, and never in events, the database, `/data`, the secrets folder or the server log. The root token is never
+  written anywhere; `Initialized`, `RootClient`, `Tokens` and the wizard's `Work` print redacted.
 - Pending (listed in `coverage.txt`): the server's other pages, API and logs.

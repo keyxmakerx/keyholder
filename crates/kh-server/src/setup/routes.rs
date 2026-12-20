@@ -1,5 +1,5 @@
-//! The wizard's pages: the setup code, step 1 (owner and passkey), 4 (alerts), 5 (recovery sheet) and
-//! 6 (a first AI identity). Steps 2 and 3 connect and check the vault and join with the vault client.
+//! The wizard's pages: the setup code, step 2 (owner and passkey), 3 (alerts), 4 (recovery sheet) and
+//! 5 (a first AI identity). Step 1, the vault, is in [`super::vault`].
 
 use askama::Template;
 use axum::extract::State;
@@ -36,32 +36,30 @@ pub fn routes() -> Router<AppState> {
         .route("/setup/recovery", get(recovery_page).post(recovery_confirm))
         .route("/setup/identity", get(identity_page).post(identity_submit))
         .route("/setup/finish", post(finish))
+        .merge(super::vault::routes())
 }
 
 #[derive(Debug)]
 pub struct StepView {
     pub num: u8,
     pub title: &'static str,
-    /// `done`, `current`, `todo` or `later`.
+    /// `done`, `current` or `todo`.
     pub state: &'static str,
 }
 
-fn steps(p: Progress, current: u8) -> Vec<StepView> {
-    let done = [p.owner, false, false, p.alerts, p.recovery, p.complete];
+pub(crate) fn steps(p: Progress, current: u8) -> Vec<StepView> {
+    let done = [p.vault, p.owner, p.alerts, p.recovery, p.complete];
     let titles = [
+        "Set up the vault",
         "Create the owner",
-        "Connect the vault",
-        "Check the vault layout",
         "Set up alerts",
         "Save recovery details",
         "Add an AI identity",
     ];
-    (1..=6u8)
+    (1..=5u8)
         .map(|n| {
             let i = usize::from(n - 1);
-            let state = if n == 2 || n == 3 {
-                "later"
-            } else if n == current {
+            let state = if n == current {
                 "current"
             } else if done[i] {
                 "done"
@@ -77,12 +75,19 @@ fn steps(p: Progress, current: u8) -> Vec<StepView> {
         .collect()
 }
 
+/// Where the wizard stands, with the vault step: done once Keyholder runs with its vault token.
+pub(crate) async fn progress(app: &AppState) -> AppResult<Progress> {
+    let mut p = Progress::load(app.store.pool()).await?;
+    p.vault = app.vault.is_some() && app.vault_setup.is_none();
+    Ok(p)
+}
+
 /// The owner, while setup is not finished. Anyone else is sent where they belong.
 async fn owner_in_setup(
     app: &AppState,
     s: &Session,
 ) -> AppResult<Result<(PersonId, Progress), Response>> {
-    let p = Progress::load(app.store.pool()).await?;
+    let p = progress(app).await?;
     if p.complete {
         return Ok(Err(see_other("/")));
     }
@@ -106,7 +111,7 @@ struct CodePage {
 }
 
 async fn code_page(State(app): State<AppState>, s: Session) -> AppResult<Response> {
-    let p = Progress::load(app.store.pool()).await?;
+    let p = progress(&app).await?;
     if p.owner {
         return Ok(see_other(if s.person().is_some() {
             p.next_path()
@@ -178,7 +183,7 @@ struct OwnerPage {
 }
 
 async fn owner_page(State(app): State<AppState>, s: Session) -> AppResult<Response> {
-    let p = Progress::load(app.store.pool()).await?;
+    let p = progress(&app).await?;
     if p.owner {
         return Ok(see_other(if s.person().is_some() {
             p.next_path()
@@ -189,9 +194,12 @@ async fn owner_page(State(app): State<AppState>, s: Session) -> AppResult<Respon
     if s.kind != Kind::Setup {
         return Ok(see_other("/setup"));
     }
+    if app.vault_setup.is_some() {
+        return Ok(see_other("/setup/vault"));
+    }
     page(&OwnerPage {
         c: Chrome::new("Create the owner", "setup-owner", &s),
-        steps: steps(p, 1),
+        steps: steps(p, 2),
         require_uv: settings::require_uv(app.store.pool()).await?,
     })
 }
@@ -208,6 +216,9 @@ async fn owner_start(
 ) -> AppResult<Response> {
     if s.kind != Kind::Setup || people::owner_exists(app.store.pool()).await? {
         return Err(AppError::forbidden("Enter the setup code first."));
+    }
+    if app.vault_setup.is_some() {
+        return Err(AppError::Conflict("Set up the vault first.".into()));
     }
     let name = clean_line(&body.name, 64)
         .ok_or_else(|| AppError::bad("Enter your name, up to 64 characters."))?;
@@ -341,7 +352,7 @@ async fn render_alerts(
         .collect();
     page(&AlertsPage {
         c: Chrome::new("Set up alerts", "setup-alerts", s),
-        steps: steps(p, 4),
+        steps: steps(p, 3),
         channels,
         can_continue: p.alerts,
         message,
@@ -438,7 +449,7 @@ async fn alerts_test(
             json!({ "ok": result.is_ok() }),
         ))
         .await?;
-    let p = Progress::load(app.store.pool()).await?;
+    let p = progress(&app).await?;
     match result {
         Ok(()) => {
             render_alerts(
@@ -520,7 +531,7 @@ async fn recovery_page(State(app): State<AppState>, s: Session) -> AppResult<Res
         .ok_or(AppError::NotFound)?;
     page(&RecoveryPage {
         c: Chrome::new("Save recovery details", "setup-recovery", &s),
-        steps: steps(p, 5),
+        steps: steps(p, 4),
         code,
         owner: me.display_name,
         instance: settings::instance_id(app.store.pool()).await?,
@@ -582,7 +593,7 @@ async fn identity_page(State(app): State<AppState>, s: Session) -> AppResult<Res
     }
     page(&IdentityPage {
         c: Chrome::new("Add an AI identity", "setup-identity", &s),
-        steps: steps(p, 6),
+        steps: steps(p, 5),
         created: None,
         error: None,
     })
@@ -609,7 +620,7 @@ async fn identity_submit(
     let Some(name) = clean_line(&f.name, 64) else {
         return page(&IdentityPage {
             c,
-            steps: steps(p, 6),
+            steps: steps(p, 5),
             created: None,
             error: Some("Give it a name, such as CI bot.".into()),
         });
@@ -633,7 +644,7 @@ async fn identity_submit(
         let error = Some("An identity with that name already exists.".into());
         return page(&IdentityPage {
             c,
-            steps: steps(p, 6),
+            steps: steps(p, 5),
             created: None,
             error,
         });
@@ -653,7 +664,7 @@ async fn identity_submit(
     tx.commit().await?;
     page(&IdentityPage {
         c,
-        steps: steps(p, 6),
+        steps: steps(p, 5),
         created: Some((name, token)),
         error: None,
     })

@@ -61,35 +61,27 @@ services:
       KEYHOLDER_BIND: "0.0.0.0:8080"
       KEYHOLDER_VAULT_ADDR: "https://openbao:8200"
       KEYHOLDER_VAULT_CA_FILE: "/run/keyholder/ca.crt"
-      # Outside /data on purpose: it is also the key for the token files in /data.
-      KEYHOLDER_VAULT_TOKEN_FILE: "/run/secrets/vault_token"
-      KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE: "/run/secrets/observer_token"
-      KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE: "/run/secrets/snapshot_token"
+      # Keyholder's three vault tokens (vault-token, observer-token, snapshot-token) live here, outside /data on
+      # purpose: the lending token is also the key for the token files in /data. With a new vault and no tokens yet,
+      # the setup wizard initialises the vault and writes them here itself. See deploy/README.md.
+      KEYHOLDER_SECRETS_DIR: "/run/keyholder-secrets"
       # Raft snapshots: outside /data, and the folder your backup tool copies off the host.
       KEYHOLDER_SNAPSHOT_DIR: "/snapshots"
       KEYHOLDER_DATA_DIR: "/data"
-    secrets:
-      - vault_token
-      - observer_token
-      - snapshot_token
     volumes:
       - ./tls/ca.crt:/run/keyholder/ca.crt:ro
+      # A named volume by default, which the wizard fills. To use tokens that setup.sh wrote on the host instead,
+      # set KEYHOLDER_SECRETS to that folder, such as KEYHOLDER_SECRETS=./secrets.
+      - ${KEYHOLDER_SECRETS:-kh-secrets}:/run/keyholder-secrets
       - kh-data:/data
       - kh-snapshots:/snapshots
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped
 
-secrets:
-  vault_token:
-    file: ./secrets/vault-token
-  observer_token:
-    file: ./secrets/observer-token
-  snapshot_token:
-    file: ./secrets/snapshot-token
-
 volumes:
   bao-raft:
   bao-audit:
   kh-data:
+  kh-secrets:
   kh-snapshots:

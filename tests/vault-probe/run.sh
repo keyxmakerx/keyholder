@@ -24,7 +24,7 @@ VAULT_2=hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879
 
 cleanup() {
   [[ "${KEEP:-}" == 1 ]] && return
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -f "$name" "$name-fresh" >/dev/null 2>&1 || true
   if [[ "$target" == compose ]]; then
     # down -v destroys the stack, so its unseal state and tokens are useless now too.
     docker compose -f "$repo/deploy/compose.yaml" down -v >/dev/null 2>&1 || true
@@ -123,3 +123,34 @@ if [[ $target == compose ]]; then
   docker compose -f "$repo/deploy/compose.yaml" exec -T openbao grep -q '"x-keyholder-use"' /openbao/logs/audit.log
   echo "ok   audit log has X-Keyholder-Use"
 fi
+
+echo "== first-run setup from the wizard against a new, uninitialised $target"
+# A second server of the same kind that nobody has initialised: the wizard initialises it, lays it out, writes the
+# three tokens and revokes root (crates/kh-server/tests/vault_init.rs).
+fresh=$name-fresh; fport=18201; fresh_ca=; fresh_kind=openbao
+printf 'storage "inmem" {}\nlistener "tcp" {\n  address = "0.0.0.0:8200"\n  tls_disable = true\n}\ndisable_mlock = true\n' > "$work/fresh.hcl"
+case $target in
+  openbao)
+    cat "$repo/tests/vault-probe/dev-audit.hcl" >> "$work/fresh.hcl"; chmod 644 "$work/fresh.hcl"
+    docker run -d --name "$fresh" -p "127.0.0.1:$fport:8200" -v "$work/fresh.hcl:/fresh.hcl:ro" "$OPENBAO" \
+      server -config=/fresh.hcl >/dev/null
+    faddr=http://127.0.0.1:$fport ;;
+  vault-1.21|vault-2)
+    chmod 644 "$work/fresh.hcl"; fresh_kind=vault
+    docker run -d --name "$fresh" -p "127.0.0.1:$fport:8200" -v "$work/fresh.hcl:/fresh.hcl:ro" "$image" \
+      server -config=/fresh.hcl >/dev/null
+    faddr=http://127.0.0.1:$fport ;;
+  compose)
+    # The deployed configuration: Raft, TLS and the declared audit devices.
+    docker run -d --name "$fresh" -p "127.0.0.1:$fport:8200" --user 100:1000 -e SKIP_CHOWN=1 \
+      -v "$repo/deploy/openbao/config.hcl:/openbao/config/config.hcl:ro" -v "$repo/deploy/tls:/openbao/tls:ro" \
+      --tmpfs /openbao/file:uid=100,gid=1000 --tmpfs /openbao/logs:uid=100,gid=1000 --tmpfs /tmp \
+      "$OPENBAO" bao server -config=/openbao/config/config.hcl >/dev/null
+    faddr=https://127.0.0.1:$fport; fresh_ca=$repo/deploy/tls/ca.crt ;;
+esac
+for _ in $(seq 30); do
+  curl -s ${fresh_ca:+--cacert "$fresh_ca"} "$faddr/v1/sys/seal-status" | grep -q '"initialized":false' && break
+  sleep 1
+done
+KH_REQUIRE_VAULT=1 KH_TEST_FRESH_VAULT_ADDR=$faddr KH_TEST_FRESH_VAULT_CA=$fresh_ca KH_TEST_FRESH_VAULT_KIND=$fresh_kind \
+  cargo test --locked -p kh-server --test vault_init

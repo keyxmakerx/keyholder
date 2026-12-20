@@ -16,6 +16,7 @@ mod config;
 pub mod drift;
 mod error;
 pub mod health;
+pub mod init;
 pub mod layout;
 mod loan;
 mod secret;

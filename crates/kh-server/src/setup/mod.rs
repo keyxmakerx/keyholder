@@ -6,6 +6,7 @@
 //! guesses revoke the live code.
 
 pub mod routes;
+pub mod vault;
 
 use sqlx::SqlitePool;
 use subtle::ConstantTimeEq as _;
@@ -101,9 +102,11 @@ pub async fn redeem_code(db: &SqlitePool, typed: &str) -> anyhow::Result<Result<
     }))
 }
 
-/// Where the wizard stands. Steps 2 and 3 (the vault) arrive with the vault client.
+/// Where the wizard stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
+    /// Keyholder runs with its vault token. Set by the routes, which know the app; [`Progress::load`] leaves it false.
+    pub vault: bool,
     pub owner: bool,
     pub alerts: bool,
     pub recovery: bool,
@@ -113,6 +116,7 @@ pub struct Progress {
 impl Progress {
     pub async fn load(db: &SqlitePool) -> sqlx::Result<Self> {
         Ok(Self {
+            vault: false,
             owner: people::owner_exists(db).await?,
             alerts: crate::alerts::any_tested_ok(db).await?,
             recovery: crate::recovery::current_code_id(db).await?.is_some(),

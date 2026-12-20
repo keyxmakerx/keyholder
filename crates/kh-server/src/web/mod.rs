@@ -45,6 +45,8 @@ pub struct App {
     pub vault: Option<Arc<kh_vault::VaultClient>>,
     /// The `kh` builds of this release, from `clients.json`.
     pub clients: Vec<crate::api::ClientBuild>,
+    /// Set while the wizard initialises and lays out a new vault; the server restarts in place once it is done.
+    pub vault_setup: Option<Arc<crate::setup::vault::VaultSetup>>,
 }
 
 pub type AppState = Arc<App>;
@@ -72,13 +74,34 @@ impl App {
         seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
         vault: Option<Arc<kh_vault::VaultClient>>,
     ) -> anyhow::Result<AppState> {
+        Ok(Arc::new(Self::build(cfg, store, lending, seal, vault)?))
+    }
+
+    /// The app in vault setup mode: no lending, no seal watcher, no vault token yet.
+    pub fn for_vault_setup(
+        cfg: Config,
+        store: Store,
+        setup: Arc<crate::setup::vault::VaultSetup>,
+    ) -> anyhow::Result<AppState> {
+        let mut app = Self::build(cfg, store, None, None, None)?;
+        app.vault_setup = Some(setup);
+        Ok(Arc::new(app))
+    }
+
+    fn build(
+        cfg: Config,
+        store: Store,
+        lending: Option<Arc<dyn crate::lending::Lending>>,
+        seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
+        vault: Option<Arc<kh_vault::VaultClient>>,
+    ) -> anyhow::Result<Self> {
         let http = crate::alerts::http_client()?;
         let clients = match &cfg.clients_file {
             Some(p) => crate::api::read_clients(p)?,
             None => Vec::new(),
         };
         let alert_key = cfg.alert_key()?;
-        Ok(Arc::new(App {
+        Ok(App {
             alert_key,
             passkeys: Passkeys::new(&cfg),
             origin: cfg.origin_str(),
@@ -91,7 +114,8 @@ impl App {
             seal,
             vault,
             clients,
-        }))
+            vault_setup: None,
+        })
     }
 }
 
