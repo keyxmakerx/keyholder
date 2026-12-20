@@ -1,15 +1,25 @@
 name: Release
 
-# Runs only when a version tag is pushed. It does nothing on branches or pull requests; pull requests that touch
-# the release files are checked by release-check.yml, which publishes nothing.
+# Publishes a release. It runs in two cases, and nowhere else (pull requests that touch the release files are
+# checked by release-check.yml, which publishes nothing):
 #
-# The tag is the release decision. Nobody pushes one without the Director's approval (docs/releasing.md).
+# - A version tag is pushed by hand.
+# - A commit lands on main whose workspace version has no tag yet. The release creates the tag itself, on that
+#   commit. So merging the pull request that bumps `version` in Cargo.toml IS the release decision: the Director
+#   approves such a pull request only after the owner has approved publishing (docs/releasing.md). Commits that
+#   leave the version alone find its tag already there and do nothing.
 on:
   push:
+    branches: [main]
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
 
 permissions:
   contents: read
+
+# One release at a time, queued rather than cancelled: a second push waits, then sees the tag and stops.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,20 +31,43 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
           # The binaries report the workspace version, so the tag must match it.
           crate="$(cargo metadata --no-deps --locked --format-version 1 \
             | jq -r '.packages[] | select(.name == "kh-cli") | .version')"
-          if [ "$version" != "$crate" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $crate"
-            exit 1
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            if [ "${tag#v}" != "$crate" ]; then
+              echo "::error::tag $tag does not match the workspace version $crate"
+              exit 1
+            fi
+          else
+            tag="v$crate"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::workspace version $crate is not a release version"
+              exit 1
+            fi
+            # 0: the tag exists. 2: it does not. Anything else is an error, never a reason to release.
+            rc=0
+            git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || rc=$?
+            case $rc in
+              0) echo "$tag is already released; nothing to do"
+                 echo "release=false" >> "$GITHUB_OUTPUT"
+                 exit 0 ;;
+              2) ;;
+              *) echo "::error::could not list the tags (git ls-remote exit $rc)"; exit 1 ;;
+            esac
+            echo "$crate has no tag yet: releasing $GITHUB_SHA as $tag"
           fi
           # Releases come from main only.
           git fetch --no-tags origin main
@@ -42,11 +75,12 @@ jobs:
             echo "::error::$GITHUB_SHA is not on main"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          { echo "version=$crate"; echo "tag=$tag"; echo "release=true"; } >> "$GITHUB_OUTPUT"
 
   build:
     name: build ${{ matrix.target }}
     needs: verify-tag
+    if: needs.verify-tag.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: true
@@ -210,6 +244,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.verify-tag.outputs.version }}
+          TAG: ${{ needs.verify-tag.outputs.tag }}
           DIGEST: ${{ needs.image.outputs.digest }}
         run: |
           cat > notes.md <<EOF
@@ -225,11 +260,14 @@ jobs:
           ## kh client
 
           Download the archive for your system, check it against \`SHA256SUMS\`, and verify the signature.
-          Steps: [docs/verify-release.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/verify-release.md).
+          Steps: [docs/verify-release.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/verify-release.md).
           \`clients.json\` lists the SHA-256 of each \`kh\` binary; it is also baked into the server image
           and served by \`GET /api/v1/client\`.
           EOF
           prerelease=()
           case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" assets/* \
-            --title "Keyholder $VERSION" --notes-file notes.md --verify-tag "${prerelease[@]}"
+          # A pushed tag must already exist; otherwise the release creates it on the commit that was built.
+          verify=()
+          [ "$GITHUB_REF_TYPE" = tag ] && verify=(--verify-tag)
+          gh release create "$TAG" assets/* --target "$GITHUB_SHA" \
+            --title "Keyholder $VERSION" --notes-file notes.md "${verify[@]}" "${prerelease[@]}"
