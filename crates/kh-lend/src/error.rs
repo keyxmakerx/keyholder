@@ -17,6 +17,8 @@ pub enum Halt {
     ShutDown,
     /// Take-backs are still waiting for the vault.
     RevocationsPending,
+    /// The drift check found the vault's layout changed, and no person has acknowledged it.
+    VaultDrift,
 }
 
 impl Halt {
@@ -28,6 +30,7 @@ impl Halt {
             Self::VaultUnreachable => "vault_unreachable",
             Self::ShutDown => "shut_down",
             Self::RevocationsPending => "revocations_pending",
+            Self::VaultDrift => "vault_drift",
         }
     }
 
@@ -40,6 +43,9 @@ impl Halt {
             Self::ShutDown => "lending was shut down; a person must reopen it",
             Self::RevocationsPending => {
                 "take-backs are still waiting for the vault; nothing is lent until they finish"
+            }
+            Self::VaultDrift => {
+                "the vault's policies or settings changed; nothing is lent until a person checks it"
             }
         }
     }

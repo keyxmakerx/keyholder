@@ -364,6 +364,73 @@ impl StepUpAction for LendingReopen {
     }
 }
 
+/// Acknowledge vault drift: the person has checked the vault, and lending may start again. It gives access back,
+/// so it needs a passkey. The next drift check, within a minute, halts again if the difference is still there.
+#[derive(Debug)]
+pub struct VaultDriftAck;
+
+impl StepUpAction for VaultDriftAck {
+    fn name(&self) -> &'static str {
+        "vault.drift_ack"
+    }
+
+    fn prepare(
+        &self,
+        _subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        Ok((None, json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        _ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let row: Option<(Option<i64>, Option<String>)> =
+                sqlx::query_as("SELECT drift_at, drift_summary FROM lending_state WHERE id = 1")
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            match row {
+                Some((Some(at), summary)) => Ok(vec![
+                    ("drift_at_ms", at.to_string()),
+                    ("drift", summary.unwrap_or_default()),
+                ]),
+                _ => Err(AppError::Conflict("No vault drift is waiting.".into())),
+            }
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let done = sqlx::query(
+                "UPDATE lending_state SET drift_at = NULL, drift_summary = NULL
+                 WHERE id = 1 AND drift_at IS NOT NULL",
+            )
+            .execute(tx.conn())
+            .await?
+            .rows_affected();
+            if done == 0 {
+                return Err(AppError::Conflict("No vault drift is waiting.".into()));
+            }
+            tx.append_event(ev(
+                "vault.drift_acknowledged",
+                Actor::Person(ctx.person),
+                None,
+                json!({ "proof": proof_id }),
+            ))
+            .await?;
+            Ok(json!({ "acknowledged": true }))
+        })
+    }
+}
+
 /// Resume a paused identity. It gives access back, so it needs a passkey.
 #[derive(Debug)]
 pub struct IdentityResume;

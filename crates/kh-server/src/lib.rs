@@ -10,6 +10,7 @@ pub mod db;
 pub mod events;
 pub mod home;
 pub mod lending;
+pub mod ops;
 pub mod recovery;
 pub mod reset;
 pub mod screens;
@@ -20,6 +21,39 @@ pub mod util;
 pub mod web;
 
 use std::net::SocketAddr;
+
+/// Starts the drift check and scheduled snapshots, where their tokens are configured.
+fn start_ops(
+    cfg: &config::Config,
+    store: &events::Store,
+    seal: &tokio::sync::watch::Receiver<kh_vault::health::SealState>,
+) -> anyhow::Result<()> {
+    let http = alerts::http_client()?;
+    match &cfg.observer {
+        Some(oc) => ops::start_drift(ops::DriftCheck {
+            observer: std::sync::Arc::new(kh_vault::VaultClient::new(oc)?),
+            store: store.clone(),
+            http: http.clone(),
+            seal: seal.clone(),
+            allow_weak_vault: false,
+        }),
+        None => tracing::warn!(
+            "KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE is not set, so the vault's layout is never checked for drift"
+        ),
+    }
+    match &cfg.snapshots {
+        Some(sc) => ops::start_snapshots(
+            std::sync::Arc::new(kh_vault::VaultClient::new(&sc.vault)?),
+            sc,
+            store.clone(),
+            http,
+        )?,
+        None => tracing::warn!(
+            "KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE and KEYHOLDER_SNAPSHOT_DIR are not set, so no vault snapshots are taken"
+        ),
+    }
+    Ok(())
+}
 
 /// Opens the database, prepares the app and serves it until a shutdown signal.
 pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
@@ -39,6 +73,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
              (and KEYHOLDER_VAULT_CA_FILE for https)"
         );
     };
+    start_ops(&cfg, &store, &built.seal)?;
     let app = web::App::with_lending(cfg, store, Some(built.lending), Some(built.seal))?;
     let purge = app.clone();
     tokio::spawn(async move {

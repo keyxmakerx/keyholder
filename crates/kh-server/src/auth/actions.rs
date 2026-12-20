@@ -17,6 +17,7 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &super::lend_actions::RequestApprove,
     &super::lend_actions::IdentityCeiling,
     &super::lend_actions::LendingReopen,
+    &super::lend_actions::VaultDriftAck,
     &super::lend_actions::IdentityResume,
     &super::lend_actions::KeyReplaceValue,
 ];

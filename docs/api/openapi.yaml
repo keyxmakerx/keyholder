@@ -774,8 +774,9 @@ components:
           type: string
           description: |
             `sealed` (the vault is sealed), `vault_unreachable`, `shut_down` (someone pressed "Shut it all
-            down"), `revocations_pending` (take-backs are still queued for the vault).
-          enum: [sealed, vault_unreachable, shut_down, revocations_pending]
+            down"), `revocations_pending` (take-backs are still queued for the vault), `vault_drift`
+            (the vault's policies or settings changed and no person has checked them yet).
+          enum: [sealed, vault_unreachable, shut_down, revocations_pending, vault_drift]
         message:
           type: string
 

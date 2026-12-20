@@ -210,13 +210,17 @@ pub(crate) async fn halted_in(
     vault: VaultState,
     now: i64,
 ) -> Result<Option<Halt>, LendError> {
-    let shut: Option<i64> =
-        sqlx::query_scalar("SELECT shut_down_at FROM lending_state WHERE id = 1")
+    let switch: Option<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT shut_down_at, drift_at FROM lending_state WHERE id = 1")
             .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
+            .await?;
+    let (shut, drift) = switch.unwrap_or((None, None));
     if shut.is_some() {
         return Ok(Some(Halt::ShutDown));
+    }
+    // A vault whose layout changed may let a loan token read more than it was lent for.
+    if drift.is_some() {
+        return Ok(Some(Halt::VaultDrift));
     }
     let queued: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM revocations

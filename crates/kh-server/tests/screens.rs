@@ -436,7 +436,7 @@ async fn rotate_retry_reopen_and_resume() {
         .ok_json()
         .unwrap();
     let now = page(&mut owner, "/").await;
-    at(&now, r#"id="reopen""#);
+    at(&now, r#"data-action="lending.reopen""#);
     let lending = |a: Agent| async move {
         a.get("/api/v1/whoami").await.unwrap().ok_json().unwrap()["lending"].clone()
     };
@@ -450,7 +450,7 @@ async fn rotate_retry_reopen_and_resume() {
     // Unsealing is the vault's business; the fake comes back on its own.
     s.vault.unseal();
     let now = page(&mut owner, "/").await;
-    assert!(!now.contains(r#"id="reopen""#));
+    assert!(!now.contains(r#"data-action="lending.reopen""#));
     assert_eq!(
         lending(agent.clone()).await,
         json!({ "open": true, "halted": null })
@@ -696,4 +696,71 @@ async fn add_a_key_and_replace_its_value() {
         assert!(!e.contains("forge-value"), "{e}");
     }
     s.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn vault_drift_halts_until_acknowledged_with_a_passkey() {
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let lending = |a: Agent| async move {
+        a.get("/api/v1/whoami").await.unwrap().ok_json().unwrap()["lending"].clone()
+    };
+    assert_eq!(lending(agent.clone()).await["open"], true);
+
+    // What the drift check records when root widens the loan policy.
+    let report = kh_vault::drift::DriftReport {
+        drift: vec![kh_vault::drift::Drift {
+            what: "policy kh-loan-read".into(),
+            detail: "text differs from the expected policy".into(),
+        }],
+    };
+    assert_eq!(
+        kh_server::ops::record_drift(&s.store, &report)
+            .await
+            .unwrap(),
+        kh_server::ops::Recorded::Halted
+    );
+    assert_eq!(event_count(&s, "vault.drift").await, 1);
+    let halted = lending(agent.clone()).await;
+    assert_eq!(halted["open"], false);
+    assert_eq!(halted["halted"]["reason"], "vault_drift");
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body(1))
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.body);
+
+    let now = page(&mut owner, "/").await;
+    at(
+        &now,
+        "policy kh-loan-read: text differs from the expected policy",
+    );
+    at(&now, r#"data-action="vault.drift_ack""#);
+
+    // The passkey signs what the check found.
+    let (terms, fin) = owner
+        .step_up("vault.drift_ack", None, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(terms.to_string().contains("policy kh-loan-read"), "{terms}");
+    assert_eq!(event_count(&s, "vault.drift_acknowledged").await, 1);
+    assert_eq!(
+        lending(agent.clone()).await,
+        json!({ "open": true, "halted": null })
+    );
+    let now = page(&mut owner, "/").await;
+    assert!(!now.contains(r#"data-action="vault.drift_ack""#));
+    let again = owner
+        .step_up("vault.drift_ack", None, json!({}), None)
+        .await
+        .unwrap_err();
+    assert!(
+        again.to_string().contains("No vault drift is waiting."),
+        "{again}"
+    );
 }
