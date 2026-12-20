@@ -4,8 +4,9 @@ For maintainers. Readers who only want to install a release want [verify-release
 
 ## What a release is
 
-A pushed tag `vX.Y.Z` (or `vX.Y.Z-rc.1`) runs `.github/workflows/release.yml`. Nothing else publishes: no branch,
-pull request or manual run can push an image or create a release. It then:
+`.github/workflows/release.yml` runs when a commit on `main` carries a workspace version that has no tag yet, or when
+a tag `vX.Y.Z` (or `vX.Y.Z-rc.1`) is pushed. Nothing else publishes: no other branch, pull request or manual run can
+push an image or create a release. It then:
 
 1. **verify tag**: the tag must equal the workspace version in `Cargo.toml`, and its commit must be on `main`.
 2. **build**: `kh` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows
@@ -32,13 +33,15 @@ the owner to upgrade the server first, or to leave enforcement off.
 
 ## Cutting a release
 
-Only after the Director approves the tag.
+The release decision is the merge of a version bump, and it is made only after the owner has approved publishing.
 
-1. Bump `version` in `[workspace.package]`, merge to `main` with CI green, and update the image digest examples if
-   any are shown in `deploy/`.
-2. `git tag -s vX.Y.Z <commit on main> && git push origin vX.Y.Z`.
-3. Watch the run. If a job fails before `image`, nothing is public: fix on `main`, delete the tag, tag again. If it
-   fails after `image`, the image is already in ghcr; do not reuse the version, cut the next one.
+1. Open a pull request that bumps `version` in `[workspace.package]` (and every `version = ` of a path dependency,
+   then `cargo update -w` here and in `fuzz/`). The Director approves it only after the owner approved this release.
+2. Merge it. On main, `release.yml` sees a version with no tag, builds and signs everything, and creates the tag
+   `v<version>` on that commit together with the GitHub release. Every later commit finds the tag and does nothing.
+   Pushing the tag by hand (`git tag vX.Y.Z <commit on main> && git push origin vX.Y.Z`) still works too.
+3. Watch the run. If a job fails before `image`, nothing is public: fix on `main`; the next commit on main tries
+   again. If it fails after `image`, the image is already in ghcr; do not reuse the version, bump to the next one.
 4. Verify the result yourself with [verify-release.md](verify-release.md) on a clean machine.
 5. Put the new digest in the compose file in `deploy/` and in the install docs. Never a tag.
 
