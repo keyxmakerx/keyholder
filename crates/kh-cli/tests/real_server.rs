@@ -308,7 +308,8 @@ async fn kh_against_the_real_server() {
 
     // The key did not work: report the spent loan, once.
     let spent = loan["id"].as_str().unwrap().to_owned();
-    let note = "Grafana answered 401 to the dashboard export";
+    let note = format!("Grafana answered 401 to the dashboard export on {spent}");
+    let note = note.as_str();
     let o = kh(&s, &token, &["report", &spent, "--note", note]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = kh(&s, &token, &["report", &spent, "--note", note]).await;
