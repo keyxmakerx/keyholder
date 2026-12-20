@@ -23,6 +23,9 @@ pub struct Config {
     pub observer: Option<kh_vault::VaultConfig>,
     /// Scheduled Raft snapshots, when `KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE` and `KEYHOLDER_SNAPSHOT_DIR` are set.
     pub snapshots: Option<Snapshots>,
+    /// Set when the vault is configured but Keyholder has no tokens yet: the setup wizard initialises and lays out
+    /// the vault, and writes the tokens into the secrets folder.
+    pub vault_setup: Option<VaultSetupConfig>,
     /// The release's `clients.json`: the SHA-256 of each `kh` build, served at `/api/v1/client`.
     pub clients_file: Option<PathBuf>,
 }
@@ -34,8 +37,24 @@ impl Config {
         let bind = std::env::var("KEYHOLDER_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
         let data_dir = std::env::var("KEYHOLDER_DATA_DIR").unwrap_or_else(|_| "/data".into());
         let mut cfg = Self::new(&origin, &bind, data_dir.into())?;
-        cfg.vault = vault_from_env(&cfg.data_dir)?;
-        cfg.observer = match env_path("KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE") {
+        let secrets = secrets_dir(&cfg.data_dir)?;
+        match vault_from_env(&cfg.data_dir, secrets.as_deref())? {
+            VaultEnv::None => {}
+            VaultEnv::Ready(v) => cfg.vault = Some(v),
+            VaultEnv::Setup(s) => {
+                // Nothing else can start before the tokens exist; the wizard writes all three.
+                cfg.vault_setup = Some(s);
+                cfg.clients_file = env_path("KEYHOLDER_CLIENTS_FILE");
+                return Ok(cfg);
+            }
+        }
+        cfg.observer = match token_path(
+            "KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE",
+            secrets.as_deref(),
+            OBSERVER_TOKEN,
+        )
+        .filter(|p| p.exists() || std::env::var("KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE").is_ok())
+        {
             Some(t) => Some(other_token(
                 cfg.vault.as_ref(),
                 t,
@@ -43,7 +62,7 @@ impl Config {
             )?),
             None => None,
         };
-        cfg.snapshots = snapshots_from_env(cfg.vault.as_ref())?;
+        cfg.snapshots = snapshots_from_env(cfg.vault.as_ref(), secrets.as_deref())?;
         cfg.clients_file = std::env::var("KEYHOLDER_CLIENTS_FILE")
             .ok()
             .filter(|s| !s.is_empty())
@@ -72,6 +91,7 @@ impl Config {
             vault: None,
             observer: None,
             snapshots: None,
+            vault_setup: None,
             utc_offset_minutes: 0,
             clients_file: None,
         })
@@ -101,33 +121,117 @@ impl Config {
     }
 }
 
-/// The vault settings: `KEYHOLDER_VAULT_ADDR`, `KEYHOLDER_VAULT_TOKEN_FILE` and, for https, `KEYHOLDER_VAULT_CA_FILE`.
-/// Both of the first two or neither.
-fn vault_from_env(data_dir: &std::path::Path) -> anyhow::Result<Option<kh_vault::VaultConfig>> {
+/// The file names the setup wizard writes in `KEYHOLDER_SECRETS_DIR`, and the defaults read from it.
+pub const LENDING_TOKEN: &str = "vault-token";
+pub const OBSERVER_TOKEN: &str = "observer-token";
+pub const SNAPSHOT_TOKEN: &str = "snapshot-token";
+
+/// What the setup wizard needs to initialise and lay out a vault.
+#[derive(Clone, Debug)]
+pub struct VaultSetupConfig {
+    /// The vault's address and CA. Its `token_file` is where the lending token will be written.
+    pub vault: kh_vault::VaultConfig,
+    /// `KEYHOLDER_SECRETS_DIR`: writable, outside the data directory.
+    pub secrets_dir: PathBuf,
+}
+
+impl VaultSetupConfig {
+    pub fn lending_file(&self) -> PathBuf {
+        self.vault.token_file.clone()
+    }
+    pub fn observer_file(&self) -> PathBuf {
+        token_path(
+            "KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE",
+            Some(&self.secrets_dir),
+            OBSERVER_TOKEN,
+        )
+        .unwrap_or_else(|| self.secrets_dir.join(OBSERVER_TOKEN))
+    }
+    pub fn snapshot_file(&self) -> PathBuf {
+        token_path(
+            "KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE",
+            Some(&self.secrets_dir),
+            SNAPSHOT_TOKEN,
+        )
+        .unwrap_or_else(|| self.secrets_dir.join(SNAPSHOT_TOKEN))
+    }
+}
+
+/// `KEYHOLDER_SECRETS_DIR`, which must exist and must not be inside the data directory.
+fn secrets_dir(data_dir: &std::path::Path) -> anyhow::Result<Option<PathBuf>> {
+    let Some(dir) = env_path("KEYHOLDER_SECRETS_DIR") else {
+        return Ok(None);
+    };
+    let real = dir
+        .canonicalize()
+        .with_context(|| format!("KEYHOLDER_SECRETS_DIR {} does not exist", dir.display()))?;
+    std::fs::create_dir_all(data_dir).ok();
+    if let Ok(data) = data_dir.canonicalize()
+        && (real.starts_with(&data) || data.starts_with(&real))
+    {
+        bail!("KEYHOLDER_SECRETS_DIR must not be inside the data directory, nor hold it");
+    }
+    Ok(Some(dir))
+}
+
+/// A token file's path: its own variable, or its default name in the secrets folder.
+fn token_path(var: &str, secrets: Option<&std::path::Path>, name: &str) -> Option<PathBuf> {
+    env_path(var).or_else(|| secrets.map(|d| d.join(name)))
+}
+
+enum VaultEnv {
+    None,
+    Ready(kh_vault::VaultConfig),
+    Setup(VaultSetupConfig),
+}
+
+/// The vault settings: `KEYHOLDER_VAULT_ADDR`, `KEYHOLDER_VAULT_TOKEN_FILE` (or `vault-token` in
+/// `KEYHOLDER_SECRETS_DIR`) and, for https, `KEYHOLDER_VAULT_CA_FILE`. With a secrets folder and no token in it yet,
+/// the wizard sets the vault up.
+fn vault_from_env(
+    data_dir: &std::path::Path,
+    secrets: Option<&std::path::Path>,
+) -> anyhow::Result<VaultEnv> {
     let addr = std::env::var("KEYHOLDER_VAULT_ADDR")
         .ok()
         .filter(|s| !s.is_empty());
-    let token = std::env::var("KEYHOLDER_VAULT_TOKEN_FILE")
-        .ok()
-        .filter(|s| !s.is_empty());
+    let token = token_path("KEYHOLDER_VAULT_TOKEN_FILE", secrets, LENDING_TOKEN);
     let (addr, token) = match (addr, token) {
-        (None, None) => return Ok(None),
+        (None, None) => return Ok(VaultEnv::None),
+        (None, Some(_)) if std::env::var("KEYHOLDER_VAULT_TOKEN_FILE").is_err() => {
+            return Ok(VaultEnv::None);
+        }
         (Some(a), Some(t)) => (a, t),
-        _ => bail!("set both KEYHOLDER_VAULT_ADDR and KEYHOLDER_VAULT_TOKEN_FILE, or neither"),
+        _ => bail!(
+            "set KEYHOLDER_VAULT_ADDR with KEYHOLDER_VAULT_TOKEN_FILE or KEYHOLDER_SECRETS_DIR, or none of them"
+        ),
     };
     let vc = kh_vault::VaultConfig {
         addr: Url::parse(&addr).context("KEYHOLDER_VAULT_ADDR is not a URL")?,
-        ca_file: std::env::var("KEYHOLDER_VAULT_CA_FILE")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from),
-        token_file: PathBuf::from(token),
+        ca_file: env_path("KEYHOLDER_VAULT_CA_FILE"),
+        token_file: token,
         data_dir: data_dir.to_path_buf(),
         timeout: std::time::Duration::from_secs(10),
     };
+    if !vc.token_file.exists()
+        && let Some(dir) = secrets
+    {
+        // Setup mode. The token file does not exist yet, so check the address and the folder it will be in.
+        let probe = kh_vault::VaultConfig {
+            token_file: dir.to_path_buf(),
+            ..vc.clone()
+        };
+        probe
+            .validate()
+            .map_err(|e| anyhow::anyhow!("vault settings: {e}"))?;
+        return Ok(VaultEnv::Setup(VaultSetupConfig {
+            vault: vc,
+            secrets_dir: dir.to_path_buf(),
+        }));
+    }
     vc.validate()
         .map_err(|e| anyhow::anyhow!("vault settings: {e}"))?;
-    Ok(Some(vc))
+    Ok(VaultEnv::Ready(vc))
 }
 
 /// Where and how often Raft snapshots are taken.
@@ -166,11 +270,22 @@ fn other_token(
     Ok(vc)
 }
 
-fn snapshots_from_env(vault: Option<&kh_vault::VaultConfig>) -> anyhow::Result<Option<Snapshots>> {
-    let token = env_path("KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE");
+fn snapshots_from_env(
+    vault: Option<&kh_vault::VaultConfig>,
+    secrets: Option<&std::path::Path>,
+) -> anyhow::Result<Option<Snapshots>> {
+    let token = token_path(
+        "KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE",
+        secrets,
+        SNAPSHOT_TOKEN,
+    )
+    .filter(|p| p.exists() || std::env::var("KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE").is_ok());
     let dir = env_path("KEYHOLDER_SNAPSHOT_DIR");
+    let explicit = std::env::var("KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE").is_ok();
     let (token, dir) = match (token, dir) {
         (None, None) => return Ok(None),
+        // The wizard writes a snapshot token in the secrets folder; without a folder for snapshots it goes unused.
+        (Some(_), None) if !explicit => return Ok(None),
         (Some(t), Some(d)) => (t, d),
         _ => bail!(
             "set both KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE and KEYHOLDER_SNAPSHOT_DIR, or neither"

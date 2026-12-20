@@ -59,6 +59,9 @@ fn start_ops(
 }
 
 /// Opens the database, prepares the app and serves it until a shutdown signal.
+///
+/// With a vault but no tokens yet, it first serves the setup wizard's vault step; once that writes the tokens, it
+/// reads its settings again and restarts in place, on the same address and database.
 pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     std::fs::create_dir_all(&cfg.data_dir)?;
     let store = db::open(&cfg.database_path()).await?;
@@ -69,10 +72,60 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
             cfg.origin_str()
         );
     }
+    let purge = store.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            tick.tick().await;
+            if let Err(e) = auth::people::purge_expired(purge.pool()).await {
+                tracing::warn!(error = %e, "could not purge expired sessions");
+            }
+        }
+    });
+    let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            // One waiter at a time; a stop that lands between two serves is kept for the next one.
+            stop.notify_one();
+        });
+    }
     let bind = cfg.bind;
+    // Bound once: the setup-mode serve and the full serve take turns on the same socket.
+    let listener = std::net::TcpListener::bind(bind)?;
+    listener.set_nonblocking(true)?;
+    tracing::info!(address = %bind, "listening");
+    let mut cfg = cfg;
+    while let Some(vs) = cfg.vault_setup.clone() {
+        tracing::warn!(
+            secrets = %vs.secrets_dir.display(),
+            "Keyholder has no vault token yet: the setup wizard will initialise and lay out the vault"
+        );
+        let reload = std::sync::Arc::new(tokio::sync::Notify::new());
+        let setup = std::sync::Arc::new(setup::vault::VaultSetup::new(vs, reload.clone())?);
+        let app = web::App::for_vault_setup(cfg, store.clone(), setup)?;
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stop2, stopped2) = (stop.clone(), stopped.clone());
+        axum::serve(
+            tokio::net::TcpListener::from_std(listener.try_clone()?)?,
+            web::router(app).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                () = stop2.notified() => stopped2.store(true, std::sync::atomic::Ordering::SeqCst),
+                () = reload.notified() => {}
+            }
+        })
+        .await?;
+        if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        cfg = config::Config::from_env()?;
+    }
     let Some(built) = lending::connect(&cfg, &store).await? else {
         anyhow::bail!(
-            "Keyholder needs a vault: set KEYHOLDER_VAULT_ADDR and KEYHOLDER_VAULT_TOKEN_FILE \
+            "Keyholder needs a vault: set KEYHOLDER_VAULT_ADDR and KEYHOLDER_VAULT_TOKEN_FILE or KEYHOLDER_SECRETS_DIR \
              (and KEYHOLDER_VAULT_CA_FILE for https)"
         );
     };
@@ -84,24 +137,12 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         Some(built.seal),
         Some(built.vault),
     )?;
-    let purge = app.clone();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
-        loop {
-            tick.tick().await;
-            if let Err(e) = auth::people::purge_expired(purge.store.pool()).await {
-                tracing::warn!(error = %e, "could not purge expired sessions");
-            }
-        }
-    });
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!(address = %bind, "listening");
     axum::serve(
-        listener,
+        tokio::net::TcpListener::from_std(listener)?,
         web::router(app).into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    .with_graceful_shutdown(async move {
+        stop.notified().await;
     })
     .await?;
     Ok(())

@@ -1,8 +1,8 @@
 <nav aria-label="Setup steps">
   <ol class="kh-steps">
   {% for st in steps %}
-    <li{% if st.state == "current" %} aria-current="step"{% elif st.state == "done" %} data-state="done"{% elif st.state == "later" %} data-state="later"{% endif %}>
-      <span>{{ st.title }}{% if st.state == "later" %} <small class="kh-muted">(comes with the vault client)</small>{% endif %}</span>
+    <li{% if st.state == "current" %} aria-current="step"{% elif st.state == "done" %} data-state="done"{% endif %}>
+      <span>{{ st.title }}</span>
     </li>
   {% endfor %}
   </ol>

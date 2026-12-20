@@ -61,7 +61,7 @@ jobs:
         working-directory: tests/e2e
       - run: npx playwright install --with-deps chromium
         working-directory: tests/e2e
-      # with-openbao.sh starts a throwaway OpenBao for lending.spec.mjs, then runs every spec.
+      # with-openbao.sh starts a throwaway OpenBao for lending.spec.mjs and a new one for first-run.spec.mjs, then runs every spec.
       - run: tests/e2e/with-openbao.sh
 
   no-leak:

@@ -110,9 +110,26 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  if (page === "setup-recovery") {
+  if (page === "setup-recovery" || page === "setup-vault") {
     const p = $("print-sheet");
     if (p) p.addEventListener("click", () => window.print());
+  }
+
+  // After vault setup the server restarts in place; wait until it answers with its vault token.
+  if (page === "setup-vault" && $("vault-wait")) {
+    const poll = async () => {
+      try {
+        const r = await fetch("/setup/vault/ready", { credentials: "same-origin", cache: "no-store" });
+        if (r.ok && (await r.json()).ready) {
+          window.location.assign("/setup/owner");
+          return;
+        }
+      } catch (e) {
+        // The server is between its two starts.
+      }
+      setTimeout(poll, 1000);
+    };
+    setTimeout(poll, 500);
   }
 
   if (page === "recover") {
