@@ -197,6 +197,8 @@ struct NowPage {
     /// Why nothing can be lent right now, when the vault is not ready (the seal watcher's banner).
     vault: Option<&'static str>,
     halt: Option<super::HaltView>,
+    /// The unseal form's progress, while the vault is sealed.
+    unseal: Option<UnsealView>,
     /// The standing warning when the drift check is not running.
     unchecked: Option<&'static str>,
     asks: Vec<Ask>,
@@ -204,6 +206,35 @@ struct NowPage {
     hero_s: String,
     back: Vec<Back>,
     feed: Vec<Feed>,
+}
+
+/// How far an unseal has got.
+#[derive(Debug, Clone, Copy)]
+struct UnsealView {
+    progress: u32,
+    threshold: u32,
+}
+
+/// The unseal form's state: only while the seal watcher sees the vault sealed, and the vault says so too.
+async fn unseal_view(app: &AppState) -> Option<UnsealView> {
+    let sealed = app
+        .seal
+        .as_ref()
+        .is_some_and(|rx| *rx.borrow() == kh_vault::health::SealState::Sealed);
+    if !sealed {
+        return None;
+    }
+    match app.vault.as_ref()?.seal_progress().await {
+        Ok(p) if p.initialized && p.sealed => Some(UnsealView {
+            progress: p.progress,
+            threshold: p.threshold,
+        }),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the vault's unseal progress");
+            None
+        }
+    }
 }
 
 /// `GET /`.
@@ -248,6 +279,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
             .and_then(|rx| crate::seal::banner(*rx.borrow())),
         halt: halt_note(&app).await,
         unchecked: super::drift_unchecked(&app),
+        unseal: unseal_view(&app).await,
         asks,
         out,
         hero_s,
@@ -357,6 +389,7 @@ mod tests {
             vault,
             halt,
             unchecked,
+            unseal: None,
             asks: Vec::new(),
             out: Vec::new(),
             hero_s: String::new(),

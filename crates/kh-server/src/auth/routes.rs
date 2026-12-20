@@ -216,6 +216,8 @@ async fn step_up_start(
         input,
         session_hash: s.id_hash,
         lending: app.lending.clone(),
+        vault: app.vault.clone(),
+        store: Some(app.store.clone()),
     };
     let mut conn = app.store.pool().acquire().await?;
     let terms = stepup::build_terms(action, &mut conn, &ctx).await?;
@@ -319,6 +321,8 @@ async fn step_up_finish(
         input,
         session_hash: s.id_hash,
         lending: app.lending.clone(),
+        vault: app.vault.clone(),
+        store: Some(app.store.clone()),
     };
     match (action.takes_value(&ctx), value.as_ref()) {
         (false, Some(_)) => return Err(AppError::bad("This approval does not take a value.")),

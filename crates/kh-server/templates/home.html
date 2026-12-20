@@ -5,6 +5,21 @@
 <section class="kh-panel kh-panel--needs" role="status" aria-labelledby="vault-h" data-vault="down">
   <h2 id="vault-h" class="kh-h">The vault is not ready</h2>
   <p>{{ why }}</p>
+  {% if let Some(u) = unseal %}
+  <form id="unseal" class="kh-stack" autocomplete="off">
+    <p class="kh-small" id="unseal-progress" data-progress="{{ u.progress }}" data-threshold="{{ u.threshold }}"><b>{{ u.progress }} of {{ u.threshold }}</b> unseal keys entered. Each key is one passkey tap.</p>
+    <div class="kh-field">
+      <label for="unseal-key">Unseal key</label>
+      <input id="unseal-key" name="unseal-key" type="password" class="kh-mono" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="256" required>
+      <p class="kh-hint">From the key sheet you printed at setup. Keyholder sends it to the vault once and never keeps it.</p>
+    </div>
+    <div class="kh-row"><button type="submit" class="kh-btn kh-btn--solid" id="unseal-btn">Enter key with passkey</button></div>
+    <section id="unseal-terms" aria-labelledby="unseal-signs-h" hidden>
+      <h2 id="unseal-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+      <dl class="kh-facts kh-small" id="unseal-terms-list"></dl>
+    </section>
+  </form>
+  {% endif %}
 </section>
 {% endif %}
 {% include "halt.html" %}

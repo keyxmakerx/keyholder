@@ -263,3 +263,146 @@ async fn a_sealed_or_unknown_vault_is_not_checked() {
     assert_eq!(check.run_once().await, None);
     assert!(drift_halt(&store).await.unwrap().is_none());
 }
+
+/// A raw call as root, for what Keyholder never does itself (sealing as root, the last-resort unseal).
+async fn root_call(
+    e: &Env,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> u16 {
+    let _ = kh_server::alerts::http_client().unwrap();
+    let mut b = reqwest::Client::builder().no_proxy();
+    if let Some(ca) = &e.ca {
+        let pem = std::fs::read(ca).unwrap();
+        b = b.add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap());
+    }
+    let mut r = b
+        .build()
+        .unwrap()
+        .request(method, format!("{}/v1/{path}", e.addr))
+        .header("X-Vault-Token", &e.root);
+    if let Some(body) = body {
+        r = r.json(&body);
+    }
+    r.send().await.unwrap().status().as_u16()
+}
+
+/// Runs last in this file (tests run one at a time, by name): it seals the shared vault and unseals it again.
+#[tokio::test]
+async fn unseal_from_the_now_page_with_a_passkey() {
+    let Some(e) = env() else { return };
+    let key = std::env::var("KH_TEST_VAULT_UNSEAL_KEY").expect("KH_TEST_VAULT_UNSEAL_KEY");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://localhost:{port}");
+    let mut cfg = kh_server::config::Config::new(&origin, "127.0.0.1:0", e.dir.clone()).unwrap();
+    cfg.vault = Some(e.vault.clone());
+    let store = kh_server::db::open(&cfg.database_path()).await.unwrap();
+    let built = kh_server::lending::build(&cfg, &store).unwrap().unwrap();
+    let app = kh_server::web::App::with_vault(
+        cfg,
+        store.clone(),
+        Some(built.lending),
+        Some(built.seal),
+        Some(built.vault),
+    )
+    .unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            kh_server::web::router(app)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let base = url::Url::parse(&origin).unwrap();
+    let code = kh_server::setup::issue_code(store.pool()).await.unwrap();
+    let (mut owner, _) = kh_testkit::Owner::set_up(base, &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        root_call(&e, reqwest::Method::PUT, "sys/seal", None).await,
+        204
+    );
+    let result = async {
+        // The Now page offers the form once the seal watcher has seen the seal.
+        let mut now = String::new();
+        for _ in 0..40 {
+            now = owner.browser.get("/").await.unwrap().body;
+            if now.contains(r#"id="unseal""#) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert!(now.contains(r#"id="unseal""#), "no unseal form on Now");
+        assert!(now.contains("0 of 1"), "no progress on Now");
+
+        // Not a key at all: refused before the vault is asked.
+        let bad = owner
+            .step_up("vault.unseal", None, json!({}), Some("not a key!"))
+            .await
+            .unwrap();
+        assert_eq!(
+            bad.1.status,
+            reqwest::StatusCode::BAD_REQUEST,
+            "{}",
+            bad.1.body
+        );
+        // A well-formed key that is wrong: the vault refuses it.
+        let wrong = owner
+            .step_up(
+                "vault.unseal",
+                None,
+                json!({}),
+                Some("dGhpcyBpcyBub3QgdGhlIHVuc2VhbCBrZXkgYXQgYWxsIQ=="),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            wrong.1.status,
+            reqwest::StatusCode::CONFLICT,
+            "{}",
+            wrong.1.body
+        );
+        // The right key, with its terms naming the vault and the progress shown.
+        let (terms, fin) = owner
+            .step_up("vault.unseal", None, json!({}), Some(&key))
+            .await
+            .unwrap();
+        assert_eq!(fin.status, reqwest::StatusCode::OK, "{}", fin.body);
+        let reply: serde_json::Value = serde_json::from_str(&fin.body).unwrap();
+        assert_eq!(reply["unsealed"], true);
+        let terms = terms.to_string();
+        assert!(terms.contains(&e.addr), "{terms}");
+        assert!(terms.contains("0 of 1"), "{terms}");
+
+        // Neither the share nor anything shaped like it is in the database.
+        let all: Vec<String> =
+            sqlx::query_scalar("SELECT data FROM events WHERE kind LIKE 'vault.unseal%'")
+                .fetch_all(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(all.len(), 3, "{all:?}");
+        for d in &all {
+            assert!(!d.contains(&key) && !d.contains("dGhpcyBp"), "{d}");
+        }
+        let proofs: Vec<String> = sqlx::query_scalar("SELECT terms_text FROM step_up_proofs")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+        assert!(proofs.iter().all(|t| !t.contains(&key)));
+    }
+    .await;
+    // Whatever happened, leave the vault unsealed for the tests that follow.
+    root_call(
+        &e,
+        reqwest::Method::PUT,
+        "sys/unseal",
+        Some(json!({ "key": key })),
+    )
+    .await;
+    result
+}

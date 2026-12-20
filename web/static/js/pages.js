@@ -151,6 +151,29 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // The unseal form on Now: one key per passkey tap. The key goes only in the finish, as its value, and the
+  // field is cleared whatever happens.
+  const unseal = $("unseal");
+  if (unseal) {
+    unseal.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      const field = $("unseal-key");
+      const btn = $("unseal-btn");
+      const value = field.value;
+      field.value = "";
+      busy(btn, true);
+      try {
+        await stepUp("vault.unseal", null, {}, { box: "unseal-terms", list: "unseal-terms-list", value });
+        window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
+  }
+
   if (page === "request") {
     const form = $("approve");
     const valueField = $("nk-value-field");

@@ -105,6 +105,15 @@ impl VaultClient {
         })
     }
 
+    /// The vault's address, without the `/v1/` API path, as a person configured it.
+    #[must_use]
+    pub fn address(&self) -> &str {
+        let s = self.base.as_str();
+        s.strip_suffix("/v1/")
+            .or_else(|| s.strip_suffix('/'))
+            .unwrap_or(s)
+    }
+
     pub(crate) fn token_str(&self) -> &str {
         self.token.expose()
     }

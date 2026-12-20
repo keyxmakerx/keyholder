@@ -74,6 +74,8 @@ pub const KINDS: &[&str] = &[
     "vault.snapshot_taken",
     "vault.uninitialized",
     "vault.unreachable",
+    "vault.unseal_refused",
+    "vault.unseal_share",
     "vault.unsealed",
 ];
 

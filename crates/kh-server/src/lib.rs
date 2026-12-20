@@ -77,7 +77,13 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         );
     };
     start_ops(&cfg, &store, &built.seal)?;
-    let app = web::App::with_lending(cfg, store, Some(built.lending), Some(built.seal))?;
+    let app = web::App::with_vault(
+        cfg,
+        store,
+        Some(built.lending),
+        Some(built.seal),
+        Some(built.vault),
+    )?;
     let purge = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
