@@ -8,6 +8,12 @@
 </section>
 {% endif %}
 {% include "halt.html" %}
+{% if let Some(why) = unchecked %}
+<section class="kh-panel kh-panel--needs" role="status" aria-labelledby="drift-h" data-drift="unchecked">
+  <h2 id="drift-h" class="kh-h">Drift is not checked</h2>
+  <p>{{ why }}</p>
+</section>
+{% endif %}
 
 {% for a in asks %}
 <a class="kh-ask" href="{{ a.href }}">

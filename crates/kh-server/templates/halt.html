@@ -1,11 +1,14 @@
 {% if let Some(h) = halt %}
 <div class="kh-flag" role="status">
   <p><b>{{ h.text }}</b></p>
-  {% if h.reopen %}
-  <div class="kh-row"><button type="button" class="kh-btn kh-btn--solid" id="reopen">Reopen lending with passkey</button></div>
-  <section id="reopen-terms" aria-labelledby="reopen-signs-h" hidden>
-    <h2 id="reopen-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
-    <dl class="kh-facts kh-small" id="reopen-terms-list"></dl>
+  {% if let Some(d) = h.detail %}
+  <p class="kh-small">What differs: <span class="kh-mono">{{ d }}</span></p>
+  {% endif %}
+  {% if let Some(a) = h.action %}
+  <div class="kh-row"><button type="button" class="kh-btn kh-btn--solid" id="halt-action" data-action="{{ a.name }}">{{ a.label }}</button></div>
+  <section id="halt-terms" aria-labelledby="halt-signs-h" hidden>
+    <h2 id="halt-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+    <dl class="kh-facts kh-small" id="halt-terms-list"></dl>
   </section>
   {% endif %}
 </div>

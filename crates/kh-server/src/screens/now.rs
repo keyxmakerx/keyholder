@@ -197,6 +197,8 @@ struct NowPage {
     /// Why nothing can be lent right now, when the vault is not ready (the seal watcher's banner).
     vault: Option<&'static str>,
     halt: Option<super::HaltView>,
+    /// The standing warning when the drift check is not running.
+    unchecked: Option<&'static str>,
     asks: Vec<Ask>,
     out: Vec<Out>,
     hero_s: String,
@@ -245,6 +247,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
             .as_ref()
             .and_then(|rx| crate::seal::banner(*rx.borrow())),
         halt: halt_note(&app).await,
+        unchecked: super::drift_unchecked(&app),
         asks,
         out,
         hero_s,
@@ -334,6 +337,14 @@ mod tests {
     use kh_vault::health::SealState;
 
     fn render(vault: Option<&'static str>) -> String {
+        render_with(vault, None, None)
+    }
+
+    fn render_with(
+        vault: Option<&'static str>,
+        halt: Option<crate::screens::HaltView>,
+        unchecked: Option<&'static str>,
+    ) -> String {
         let c = Chrome {
             title: "Now".into(),
             csrf: String::new(),
@@ -344,7 +355,8 @@ mod tests {
         NowPage {
             c,
             vault,
-            halt: None,
+            halt,
+            unchecked,
             asks: Vec::new(),
             out: Vec::new(),
             hero_s: String::new(),
@@ -361,5 +373,27 @@ mod tests {
         let sealed = render(crate::seal::banner(SealState::Sealed));
         assert!(sealed.contains(r#"data-vault="down""#));
         assert!(sealed.contains("The vault is sealed."));
+    }
+
+    #[test]
+    fn a_drift_halt_shows_what_differs_and_offers_the_acknowledgement() {
+        let halt = crate::screens::HaltView {
+            text: "The vault no longer matches.",
+            detail: Some("policy kh-loan-read: text differs".into()),
+            action: Some(crate::screens::HaltAction {
+                name: "vault.drift_ack",
+                label: "I checked the vault: acknowledge with passkey",
+            }),
+        };
+        let page = render_with(None, Some(halt), None);
+        assert!(page.contains("policy kh-loan-read: text differs"));
+        assert!(page.contains(r#"data-action="vault.drift_ack""#));
+    }
+
+    #[test]
+    fn no_observer_token_is_a_standing_warning() {
+        assert!(!render(None).contains(r#"data-drift="unchecked""#));
+        let page = render_with(None, None, Some("The vault is not checked for drift."));
+        assert!(page.contains(r#"data-drift="unchecked""#));
     }
 }

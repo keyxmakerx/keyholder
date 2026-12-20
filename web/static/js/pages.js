@@ -133,19 +133,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // "Reopen lending" on the shut-down banner: it gives access back, so it needs a passkey.
-  const reopen = $("reopen");
-  if (reopen) {
-    reopen.addEventListener("click", async () => {
+  // The halt banner's button: "Reopen lending" after a shut-down, "Acknowledge" after vault drift. Both give
+  // access back, so both need a passkey. The action name comes from the server's own page.
+  const haltAction = $("halt-action");
+  if (haltAction) {
+    haltAction.addEventListener("click", async () => {
       KH.clearError();
-      busy(reopen, true);
+      busy(haltAction, true);
       try {
-        await stepUp("lending.reopen", null, {}, { box: "reopen-terms", list: "reopen-terms-list" });
+        await stepUp(haltAction.dataset.action, null, {}, { box: "halt-terms", list: "halt-terms-list" });
         window.location.reload();
       } catch (e) {
         KH.showError(e);
       } finally {
-        busy(reopen, false);
+        busy(haltAction, false);
       }
     });
   }
