@@ -32,6 +32,7 @@ pub mod mask;
 pub mod output;
 pub mod run;
 pub mod secret;
+pub mod secretlike;
 pub mod selfhash;
 pub mod transport;
 pub mod wait;

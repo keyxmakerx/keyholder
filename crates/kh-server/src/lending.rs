@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kh_core::event::Actor;
-use kh_core::id::{IdentityId, LoanId, PersonId, RequestId};
+use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId};
 use kh_lend::{
     ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender, LoanView,
     NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, RetryInvitation, Revocation,
@@ -86,6 +86,17 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     fn take_back(&self, loan: LoanId, by: PersonId) -> R<'_, (LoanView, Revocation)>;
     /// "Shut it all down".
     fn shut_down(&self, by: Actor) -> R<'_, ShutdownReport>;
+    /// Lets lending start again after a shut-down, inside the step-up's finish transaction.
+    fn reopen_in<'a>(&'a self, tx: &'a mut WriteTx, by: PersonId) -> R<'a, bool>;
+    /// Resumes a paused identity, inside the step-up's finish transaction.
+    fn resume_identity_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        identity: IdentityId,
+        by: PersonId,
+    ) -> R<'a, bool>;
+    /// Records that a key was rotated at its service.
+    fn mark_rotated(&self, key: KeyId, by: PersonId) -> R<'_, ()>;
     /// Expiry and the revocation queue.
     fn sweep(&self) -> R<'_, DrainReport>;
     /// Ends loans left issuing by a crash. Run once at start.
@@ -171,6 +182,20 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     }
     fn shut_down(&self, by: Actor) -> R<'_, ShutdownReport> {
         Box::pin(Lender::shut_down(self, by))
+    }
+    fn reopen_in<'a>(&'a self, tx: &'a mut WriteTx, by: PersonId) -> R<'a, bool> {
+        Box::pin(Lender::reopen_in(self, tx, by))
+    }
+    fn resume_identity_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        identity: IdentityId,
+        by: PersonId,
+    ) -> R<'a, bool> {
+        Box::pin(Lender::resume_identity_in(self, tx, identity, by))
+    }
+    fn mark_rotated(&self, key: KeyId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::mark_rotated(self, key, by))
     }
     fn sweep(&self) -> R<'_, DrainReport> {
         Box::pin(Lender::sweep(self))

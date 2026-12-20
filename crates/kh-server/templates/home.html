@@ -62,14 +62,30 @@
       <h2 id="back-h" class="kh-eyebrow">Came back in the last day</h2>
       <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="back-h">
         <table class="kh-table">
-          <thead><tr><th scope="col">Key</th><th scope="col">Who</th><th scope="col">Reads</th><th scope="col">Ended</th></tr></thead>
+          <thead><tr><th scope="col">Key</th><th scope="col">Who</th><th scope="col">Reads</th><th scope="col">Ended</th><th scope="col"><span class="kh-visually-hidden">Action</span></th></tr></thead>
           <tbody>
             {% for b in back %}
             <tr{% if b.needs %} class="kh-needs"{% endif %}>
               <th scope="row"><span class="kh-keyname"><code>{{ b.key }}</code><span>{{ b.tier.word }} · {{ b.note }}</span></span></th>
               <td>{{ b.who }}</td>
               <td class="kh-num">{{ b.reads }}</td>
-              <td class="kh-date">{{ b.ended }}</td>
+              <td class="kh-date">{{ b.ended }}{% if let Some(r) = b.report %}<span class="kh-keyname"><span><span class="kh-claim__label">It says it didn't work:</span> “{{ r }}”</span></span>{% endif %}</td>
+              <td>
+                {% if b.rotate %}
+                <form method="post" action="/keys/{{ b.key_id }}/rotated">
+                  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+                  <input type="hidden" name="back" value="/">
+                  <button class="kh-btn kh-btn--small" type="submit">Mark rotated<span class="kh-visually-hidden"> {{ b.key }}</span></button>
+                </form>
+                {% endif %}
+                {% if b.retry_button %}
+                <form method="post" action="/loans/{{ b.loan }}/retry">
+                  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+                  <button class="kh-btn kh-btn--small" type="submit">Allow one retry<span class="kh-visually-hidden"> of {{ b.key }} for {{ b.who }}</span></button>
+                </form>
+                {% endif %}
+                {% if let Some(n) = b.retry_note %}<span class="kh-small kh-muted">{{ n }}</span>{% endif %}
+              </td>
             </tr>
             {% endfor %}
           </tbody>

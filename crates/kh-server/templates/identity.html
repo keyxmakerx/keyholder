@@ -6,7 +6,16 @@
     <h1>{{ i.name }}</h1>
     <p class="kh-row"><span class="kh-status">{{ i.status }}</span><span class="kh-muted kh-small">Last seen {{ i.last_seen }}</span></p>
   </div>
+  {% if i.paused %}
+  <div class="kh-row"><button type="button" class="kh-btn kh-btn--solid" id="resume" data-identity="{{ id }}">Resume with passkey</button></div>
+  {% endif %}
 </div>
+{% if i.paused %}
+<section class="kh-panel" id="resume-terms" aria-labelledby="resume-signs-h" hidden>
+  <h2 id="resume-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+  <dl class="kh-facts kh-small" id="resume-terms-list"></dl>
+</section>
+{% endif %}
 
 <dl class="kh-stats">
   <div><dt>Open loans</dt><dd>{{ i.open }} <small>allowed</small></dd></div>

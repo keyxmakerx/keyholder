@@ -33,7 +33,15 @@
         <td>{{ k.kind }}</td>
         <td class="kh-date">{{ k.last_lent }}</td>
         <td class="kh-date">{{ k.rotated }}</td>
-        <td>{% for (t, needs) in k.tags %}<span class="kh-tag{% if *needs %} kh-tag--needs{% endif %}">{{ t }}</span> {% endfor %}</td>
+        <td>{% for (t, needs) in k.tags %}<span class="kh-tag{% if *needs %} kh-tag--needs{% endif %}">{{ t }}</span> {% endfor %}
+          {% if k.rotate %}
+          <form method="post" action="/keys/{{ k.id }}/rotated">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+            <input type="hidden" name="back" value="/keys">
+            <button class="kh-btn kh-btn--small" type="submit">Mark rotated<span class="kh-visually-hidden"> {{ k.name }}</span></button>
+          </form>
+          {% endif %}
+        </td>
       </tr>
       {% endfor %}
       {% endfor %}

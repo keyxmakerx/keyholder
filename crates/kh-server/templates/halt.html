@@ -1,3 +1,12 @@
 {% if let Some(h) = halt %}
-<div class="kh-flag" role="status"><p><b>{{ h }}</b></p></div>
+<div class="kh-flag" role="status">
+  <p><b>{{ h.text }}</b></p>
+  {% if h.reopen %}
+  <div class="kh-row"><button type="button" class="kh-btn kh-btn--solid" id="reopen">Reopen lending with passkey</button></div>
+  <section id="reopen-terms" aria-labelledby="reopen-signs-h" hidden>
+    <h2 id="reopen-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+    <dl class="kh-facts kh-small" id="reopen-terms-list"></dl>
+  </section>
+  {% endif %}
+</div>
 {% endif %}
