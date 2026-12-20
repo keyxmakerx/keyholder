@@ -78,6 +78,13 @@ make_token() {
   # shellcheck disable=SC2086
   (umask 077; "$BAO" token create -orphan -no-default-policy $flags -period=168h \
     -display-name="$name" -field=token > "$out")
+  # The Keyholder container runs as 65532:65532 and compose bind-mounts this file as it is, so that user must
+  # be able to read it. Root can hand it over; anyone else is told how.
+  if [ "$(id -u)" = 0 ]; then
+    chown 65532:65532 "$out" && chmod 0400 "$out"
+  else
+    say "  run: sudo chown 65532:65532 $out  (the container's user must be able to read it)"
+  fi
 }
 [ -n "$token_out" ] && make_token "$token_out" keyholder keyholder kh-self
 [ -n "$observer_out" ] && make_token "$observer_out" kh-observer kh-observe

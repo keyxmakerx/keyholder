@@ -57,3 +57,21 @@ jobs:
         run: |
           [ "$(docker image inspect keyholder:check --format '{{.Config.User}}')" = "65532:65532" ]
           docker run --rm --read-only --cap-drop ALL --network none keyholder:check --version | grep -q '^keyholder '
+      - name: The image starts and serves, reading clients.json and writing /data
+        run: |
+          # A vault address nothing answers on: the server starts with lending halted, which is enough to prove
+          # the image's own files and the data volume work for user 65532.
+          mkdir -m 700 secrets && printf 'hvs.release-check-not-a-token' > secrets/vault_token
+          sudo chown 65532:65532 secrets/vault_token && sudo chmod 0400 secrets/vault_token
+          docker run -d --name kh-check --read-only --cap-drop ALL -p 127.0.0.1:18080:8080 \
+            -e KEYHOLDER_ORIGIN=http://localhost:8080 -e KEYHOLDER_BIND=0.0.0.0:8080 \
+            -e KEYHOLDER_VAULT_ADDR=http://127.0.0.1:9 -e KEYHOLDER_VAULT_TOKEN_FILE=/run/secrets/vault_token \
+            -v "$PWD/secrets/vault_token:/run/secrets/vault_token:ro" keyholder:check
+          for _ in $(seq 30); do
+            curl -sf -H 'Host: localhost:8080' http://127.0.0.1:18080/healthz && break
+            sleep 1
+          done
+          curl -sf -H 'Host: localhost:8080' http://127.0.0.1:18080/healthz \
+            || { docker logs kh-check; exit 1; }
+          docker exec kh-check keyholder setup-code | grep -q '^Setup code: ' || { docker logs kh-check; exit 1; }
+          docker rm -f kh-check
