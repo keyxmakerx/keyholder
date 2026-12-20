@@ -41,7 +41,11 @@ which is fine for a throwaway stack and wrong for anything else. The two Keyhold
                              --snapshot-token-out /srv/keyholder-secrets/snapshot-token
    ```
 
-5. Revoke the root token (`bao token revoke <root>`). Generate a new one with the unseal shares when you need one.
+5. The Keyholder container runs as user `65532:65532`, and compose mounts the token files as they are on the host,
+   so that user must be able to read them. `setup.sh` does this itself when it runs as root. Otherwise run
+   `sudo chown 65532:65532 /srv/keyholder-secrets/*-token && sudo chmod 0400 /srv/keyholder-secrets/*-token`.
+   If it can't read the token, Keyholder stops at start with "the vault token file cannot be read".
+6. Revoke the root token (`bao token revoke <root>`). Generate a new one with the unseal shares when you need one.
 
 The vault comes back **sealed after every restart**, including image updates. Keyholder lends nothing until a
 person unseals it.
