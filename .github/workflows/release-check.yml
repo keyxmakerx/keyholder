@@ -56,6 +56,14 @@ jobs:
       - name: The image runs as non-root on a read-only filesystem
         run: |
           [ "$(docker image inspect keyholder:check --format '{{.Config.User}}')" = "65532:65532" ]
+          # The folders named volumes are mounted on must belong to 65532, or a new volume is root's.
+          id=$(docker create keyholder:check)
+          docker export "$id" | tar -tvf - > image-files.txt
+          docker rm "$id" > /dev/null
+          for d in data snapshots; do
+            grep -Eq "^d[rwx-]{9} 65532/65532 .* $d/\$" image-files.txt \
+              || { echo "::error::/$d in the image is not owned by 65532"; grep " $d/\$" image-files.txt; exit 1; }
+          done
           docker run --rm --read-only --cap-drop ALL --network none keyholder:check --version | grep -q '^keyholder '
       - name: The image starts and serves, reading clients.json and writing /data
         run: |

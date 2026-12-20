@@ -280,7 +280,7 @@ pub fn start_snapshots(
             match alert {
                 None => tracing::info!(pruned = run.pruned.len(), "vault snapshot taken"),
                 Some(message) => {
-                    tracing::warn!("vault snapshot failed");
+                    tracing::warn!(reason = %message, "vault snapshot failed");
                     let _ = crate::alerts::notify_all(
                         store.pool(),
                         alert_key.as_deref(),
