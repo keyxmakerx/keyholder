@@ -1,6 +1,6 @@
 // Lending in Chromium with a CDP virtual authenticator and a real OpenBao: raise a ceiling with a passkey,
 // lower it without one, approve a new-key request on the card, let the agent read it, and take it back from
-// Now. Run through with-openbao.sh, which starts the vault; without it this file skips.
+// Now, then shut it all down and reopen with a passkey. Run through with-openbao.sh, which starts the vault; without it this file skips.
 
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
@@ -253,6 +253,36 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await expect(page).toHaveURL(`${ORIGIN}/`);
   const declined = await ai.get(`/api/v1/requests/${again.json.id}`);
   expect(declined.json.state).toBe("declined");
+
+  // Shut it all down: hold the button for two seconds. No passkey.
+  const halt = page.getByRole("button", { name: "Shut it all down" });
+  await halt.hover();
+  await page.mouse.down();
+  await expect(page.getByText("Lending is shut down.")).toBeVisible({ timeout: 10_000 });
+  await page.mouse.up();
+  expect(await signs()).toBe(before + 2);
+  expect((await ai.get("/api/v1/whoami")).json.lending.open).toBe(false);
+  await shot(page, "now-shut-down");
+
+  // Reopen lending: one passkey signature.
+  await page.getByRole("button", { name: "Reopen lending with passkey" }).click();
+  await expect(page.getByRole("button", { name: "Reopen lending with passkey" })).toHaveCount(0);
+  expect(await signs()).toBe(before + 3);
+  // The vault stays sealed until its operator unseals it, and the vault's own banner says so.
+  await expect
+    .poll(async () => {
+      await page.reload();
+      return page.locator('[data-vault="down"]').count();
+    }, { timeout: 20_000 })
+    .toBe(1);
+
+  // The identity stays paused until it is resumed, with one more signature.
+  await page.getByRole("link", { name: "Identities" }).click();
+  await page.getByRole("link", { name: "Build box" }).click();
+  await page.getByRole("button", { name: "Resume with passkey" }).click();
+  await expect(page.getByRole("button", { name: "Resume with passkey" })).toHaveCount(0);
+  await expect(page.locator(".kh-status")).toHaveText("Active");
+  expect(await signs()).toBe(before + 4);
 
   expect(problems).toEqual([]);
   const verify = cli(["verify"]);

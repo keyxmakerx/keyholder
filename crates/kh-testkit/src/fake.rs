@@ -75,6 +75,11 @@ impl FakeVault {
         self.sealed.load(Ordering::SeqCst)
     }
 
+    /// Unseals the vault, as its operator would after a shut-down.
+    pub fn unseal(&self) {
+        self.sealed.store(false, Ordering::SeqCst);
+    }
+
     /// Makes the vault unreachable, or reachable again.
     pub fn set_unreachable(&self, v: bool) {
         self.unreachable.store(v, Ordering::SeqCst);

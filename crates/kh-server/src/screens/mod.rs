@@ -33,6 +33,8 @@ pub fn routes() -> Router<AppState> {
         .route("/requests/{id}", get(requests::card))
         .route("/requests/{id}/decline", post(requests::decline))
         .route("/loans/{id}/take-back", post(now::take_back))
+        .route("/loans/{id}/retry", post(now::invite_retry))
+        .route("/keys/{id}/rotated", post(keys::mark_rotated))
         .route("/shutdown", post(now::shut_down))
         .route("/keys", get(keys::list))
         .route("/identities", get(identities::list))
@@ -81,17 +83,26 @@ pub fn lending(app: &AppState) -> AppResult<&Arc<dyn Lending>> {
         .ok_or_else(|| AppError::Conflict("No vault is configured, so nothing can be lent.".into()))
 }
 
-/// Why lending is stopped, in words, for the halts this screen owns. A sealed or unreachable
-/// vault has its own banner (the vault's), so those give `None` here.
-pub async fn halt_note(app: &AppState) -> Option<&'static str> {
+/// Why lending is stopped, for the halts these screens own. A sealed or unreachable vault has
+/// its own banner (the seal watcher's), so those give `None` here.
+#[derive(Debug, Clone, Copy)]
+pub struct HaltView {
+    pub text: &'static str,
+    /// Lending was shut down, so the banner offers "Reopen lending" (a passkey step-up).
+    pub reopen: bool,
+}
+
+pub async fn halt_note(app: &AppState) -> Option<HaltView> {
     let l = app.lending.as_ref()?;
     match l.halted().await {
-        Ok(Some(Halt::ShutDown)) => Some(
-            "Lending is shut down. Every loan was taken back and every identity paused. Nothing is lent until you reopen lending.",
-        ),
-        Ok(Some(Halt::RevocationsPending)) => Some(
-            "Take-backs are still waiting for the vault. Nothing new is lent until they finish.",
-        ),
+        Ok(Some(Halt::ShutDown)) => Some(HaltView {
+            text: "Lending is shut down. Every loan was taken back and every identity paused. Nothing is lent until you reopen lending, and each identity stays paused until you resume it.",
+            reopen: true,
+        }),
+        Ok(Some(Halt::RevocationsPending)) => Some(HaltView {
+            text: "Take-backs are still waiting for the vault. Nothing new is lent until they finish.",
+            reopen: false,
+        }),
         Ok(_) => None,
         Err(e) => {
             tracing::warn!(error = %e, "could not read whether lending is halted");

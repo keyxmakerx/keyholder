@@ -113,12 +113,20 @@ pub struct LoanRow {
     pub reason: String,
     /// The key was read since it was last rotated.
     pub key_used_since_rotation: bool,
+    pub key_id: String,
+    /// The agent's "didn't work" note, when it reported the loan.
+    pub report_note: Option<String>,
+    /// When the one retry invitation closes, if a person invited one.
+    pub retry_expires_ms: Option<i64>,
+    /// The request that used the invitation.
+    pub retry_used_by: Option<String>,
 }
 
 const LOAN_COLS: &str =
     "l.id, i.name AS identity, k.name AS key_name, l.tier, l.state, l.duration_secs,
      l.max_uses, l.uses_made, l.created_at, l.expires_at, l.ended_at, l.end_reason, l.paused_reason,
-     r.reason, k.used_since_rotation";
+     r.reason, k.used_since_rotation, l.key_id, rp.note AS report_note,
+     ri.expires_at AS retry_expires, ri.retry_request AS retry_used";
 
 fn loan_row(r: &sqlx::sqlite::SqliteRow) -> Result<LoanRow, sqlx::Error> {
     Ok(LoanRow {
@@ -137,6 +145,10 @@ fn loan_row(r: &sqlx::sqlite::SqliteRow) -> Result<LoanRow, sqlx::Error> {
         paused_reason: r.try_get("paused_reason")?,
         reason: r.try_get("reason")?,
         key_used_since_rotation: r.try_get::<i64, _>("used_since_rotation")? != 0,
+        key_id: r.try_get("key_id")?,
+        report_note: r.try_get("report_note")?,
+        retry_expires_ms: r.try_get("retry_expires")?,
+        retry_used_by: r.try_get("retry_used")?,
     })
 }
 
@@ -147,6 +159,8 @@ pub async fn open_loans(pool: &SqlitePool) -> AppResult<Vec<LoanRow>> {
            JOIN identities i ON i.id = l.identity_id
            JOIN keys k ON k.id = l.key_id
            JOIN requests r ON r.id = l.request_id
+           LEFT JOIN loan_reports rp ON rp.loan_id = l.id
+           LEFT JOIN retry_invitations ri ON ri.loan_id = l.id
           WHERE l.state <> 'ended'
           ORDER BY l.expires_at ASC LIMIT 200"
     )))
@@ -162,6 +176,8 @@ pub async fn ended_loans(pool: &SqlitePool, since_ms: i64) -> AppResult<Vec<Loan
            JOIN identities i ON i.id = l.identity_id
            JOIN keys k ON k.id = l.key_id
            JOIN requests r ON r.id = l.request_id
+           LEFT JOIN loan_reports rp ON rp.loan_id = l.id
+           LEFT JOIN retry_invitations ri ON ri.loan_id = l.id
           WHERE l.state = 'ended' AND l.ended_at >= ?
           ORDER BY l.ended_at DESC LIMIT 50"
     )))
@@ -227,6 +243,18 @@ pub struct RequestCard {
     /// When this identity made its earlier requests (the latest 50).
     pub earlier_ms: Vec<i64>,
     pub open_loans: i64,
+    /// When this request is a retry a person invited: the loan that did not work.
+    pub retry: Option<RetryFacts>,
+}
+
+/// The loan a retry follows.
+#[derive(Debug, Clone)]
+pub struct RetryFacts {
+    pub loan: String,
+    pub secs: i64,
+    pub max_uses: i64,
+    pub uses_made: i64,
+    pub note: String,
 }
 
 /// What the store says about an existing key.
@@ -324,7 +352,28 @@ pub async fn request_card(pool: &SqlitePool, id: &str) -> AppResult<Option<Reque
             .bind(&identity_id)
             .fetch_one(&mut *conn)
             .await?;
+    let retry = sqlx::query(
+        "SELECT l.id, l.duration_secs, l.max_uses, l.uses_made, rp.note
+           FROM retry_invitations ri
+           JOIN loans l ON l.id = ri.loan_id
+           JOIN loan_reports rp ON rp.loan_id = ri.loan_id
+          WHERE ri.retry_request = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .map(|x| -> Result<RetryFacts, sqlx::Error> {
+        Ok(RetryFacts {
+            loan: x.try_get("id")?,
+            secs: x.try_get("duration_secs")?,
+            max_uses: x.try_get("max_uses")?,
+            uses_made: x.try_get("uses_made")?,
+            note: x.try_get("note")?,
+        })
+    })
+    .transpose()?;
     Ok(Some(RequestCard {
+        retry,
         row,
         identity_id,
         ceiling,
