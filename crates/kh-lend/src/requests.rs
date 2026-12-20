@@ -530,8 +530,24 @@ impl<B: Backend> Lender<B> {
         identity: IdentityId,
         by: PersonId,
     ) -> Result<bool, LendError> {
-        let now = self.now();
         let mut tx = self.store().begin_write().await?;
+        let changed = self.resume_identity_in(&mut tx, identity, by).await?;
+        tx.commit().await?;
+        Ok(changed)
+    }
+
+    /// [`Lender::resume_identity`] inside the caller's transaction, for a step-up's finish.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::NotFound`].
+    pub async fn resume_identity_in(
+        &self,
+        tx: &mut WriteTx,
+        identity: IdentityId,
+        by: PersonId,
+    ) -> Result<bool, LendError> {
+        let now = self.now();
         identity_row(tx.conn(), identity).await?;
         let done = sqlx::query(
             "UPDATE identities SET paused_at = NULL, paused_reason = NULL, brake_from = ?
@@ -546,7 +562,6 @@ impl<B: Backend> Lender<B> {
             tx.append_event(event("identity.resumed", Actor::Person(by)).subject(identity))
                 .await?;
         }
-        tx.commit().await?;
         Ok(changed)
     }
 

@@ -109,13 +109,23 @@ impl Out {
 /// A loan that ended.
 #[derive(Debug)]
 pub struct Back {
+    pub loan: String,
     pub key: String,
+    pub key_id: String,
     pub tier: Tier,
     pub note: &'static str,
     pub needs: bool,
+    /// Offer "Mark rotated": an Exposed key that was read and not rotated since.
+    pub rotate: bool,
     pub who: String,
     pub reads: String,
     pub ended: String,
+    /// The agent's "didn't work" note, an AI claim.
+    pub report: Option<String>,
+    /// Offer "Allow one retry": reported, and no invitation yet.
+    pub retry_button: bool,
+    /// What happened to the invitation, when there is one.
+    pub retry_note: Option<String>,
 }
 
 fn end_words(reason: Option<&str>) -> &'static str {
@@ -131,18 +141,33 @@ fn end_words(reason: Option<&str>) -> &'static str {
 }
 
 impl Back {
-    fn new(l: &LoanRow, offset: i32) -> Self {
+    fn new(l: &LoanRow, now: i64, offset: i32) -> Self {
+        let read = l.uses_made > 0;
         let (note, needs) = match l.tier {
-            ExposureTier::Exposed if l.uses_made > 0 => ("used, consider rotating", true),
+            ExposureTier::Exposed if read && l.key_used_since_rotation => {
+                ("used, consider rotating", true)
+            }
+            ExposureTier::Exposed if read => ("used, rotated since", false),
             ExposureTier::Exposed => ("not read", false),
             ExposureTier::Minted => ("destroyed at the vault", false),
             ExposureTier::Brokered => ("never left Keyholder", false),
         };
+        let retry_note = match (&l.retry_used_by, l.retry_expires_ms) {
+            (Some(r), _) => Some(format!("Retried as {r}")),
+            (None, Some(t)) if t > now => {
+                Some(format!("Retry allowed until {}", fmt::clock(t, offset)))
+            }
+            (None, Some(_)) => Some("Retry invitation expired".into()),
+            (None, None) => None,
+        };
         Self {
+            loan: l.id.clone(),
             key: l.key.clone(),
+            key_id: l.key_id.clone(),
             tier: l.tier.into(),
             note,
             needs,
+            rotate: needs,
             who: l.identity.clone(),
             reads: format!("{} of {}", l.uses_made, l.max_uses),
             ended: format!(
@@ -150,6 +175,9 @@ impl Back {
                 fmt::clock(l.ended_ms.unwrap_or(l.expires_ms), offset),
                 end_words(l.end_reason.as_deref())
             ),
+            report: l.report_note.clone(),
+            retry_button: l.report_note.is_some() && l.retry_expires_ms.is_none(),
+            retry_note,
         }
     }
 }
@@ -168,7 +196,7 @@ struct NowPage {
     c: Chrome,
     /// Why nothing can be lent right now, when the vault is not ready (the seal watcher's banner).
     vault: Option<&'static str>,
-    halt: Option<&'static str>,
+    halt: Option<super::HaltView>,
     asks: Vec<Ask>,
     out: Vec<Out>,
     hero_s: String,
@@ -199,7 +227,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
     let back = query::ended_loans(pool, now - 86_400_000)
         .await?
         .iter()
-        .map(|l| Back::new(l, offset))
+        .map(|l| Back::new(l, now, offset))
         .collect();
     let feed = query::recent_uses(pool, 12)
         .await?
@@ -282,6 +310,22 @@ pub async fn shut_down(State(app): State<AppState>, s: Session) -> AppResult<Res
         "next": "/",
     }))
     .into_response())
+}
+
+/// `POST /loans/{id}/retry`, "Allow one retry" on a loan its agent reported as not working. No
+/// passkey: the retry is still a request a person approves.
+pub async fn invite_retry(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let loan = LoanId::parse(&id).map_err(|_| AppError::NotFound)?;
+    lending(&app)?
+        .invite_retry(loan, person)
+        .await
+        .map_err(app_error)?;
+    Ok(see_other("/"))
 }
 
 #[cfg(test)]

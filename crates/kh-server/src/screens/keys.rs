@@ -1,18 +1,27 @@
 //! Keys: every key by folder, with its tier badge. Values are never shown here.
 
 use askama::Template;
-use axum::extract::State;
+use axum::Form;
+use axum::extract::{Path, State};
 use axum::response::Response;
+use kh_core::id::KeyId;
 use kh_core::model::ExposureTier;
+use serde::Deserialize;
 
+use super::lending;
 use super::query;
 use super::{Tier, chrome, fmt, person_or_redirect};
-use crate::web::error::AppResult;
+use crate::auth::lend_actions::app_error;
+use crate::auth::routes::require_person;
+use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
-use crate::web::{AppState, Chrome, page};
+use crate::web::{AppState, Chrome, page, see_other};
 
 #[derive(Debug)]
 pub struct KeyView {
+    pub id: String,
+    /// Offer "Mark rotated": an Exposed key read since its last rotation, and not out now.
+    pub rotate: bool,
     pub name: String,
     pub description: String,
     pub tier: Tier,
@@ -76,6 +85,8 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
             tags.push(("canary", false));
         }
         let view = KeyView {
+            id: k.id.clone(),
+            rotate: k.tier == ExposureTier::Exposed && k.used_since_rotation && !k.out_now,
             name: k.name.clone(),
             description: k.description.clone(),
             tier: k.tier.into(),
@@ -112,4 +123,28 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
         summary,
         groups,
     })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RotatedForm {
+    /// Where to go after: Now or Keys.
+    #[serde(default)]
+    back: String,
+}
+
+/// `POST /keys/{id}/rotated`, a plain form. Recording a rotation takes nothing away from anyone
+/// and gives nothing, so it needs no passkey.
+pub async fn mark_rotated(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+    Form(f): Form<RotatedForm>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let key = KeyId::parse(&id).map_err(|_| AppError::NotFound)?;
+    lending(&app)?
+        .mark_rotated(key, person)
+        .await
+        .map_err(app_error)?;
+    Ok(see_other(if f.back == "/keys" { "/keys" } else { "/" }))
 }
