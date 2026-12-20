@@ -4,7 +4,7 @@
 
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import http from "node:http";
@@ -35,15 +35,23 @@ const delivered = [];
 
 const cli = (args, input) => execFileSync(BIN, args, { env: ENV, input, encoding: "utf8" });
 
+// A cold debug build on a busy runner can take a while; if the server exits instead, say why at once.
 async function waitForServer() {
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (server.exitCode !== null || server.signalCode !== null) break;
     try {
       const r = await fetch(`${ORIGIN}/healthz`);
       if (r.ok) return;
     } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error("server did not start");
+  let log = "";
+  try {
+    log = readFileSync(LOG, "utf8").split("\n").slice(-30).join("\n");
+  } catch {}
+  const how = server.exitCode !== null ? `exited with ${server.exitCode}` : server.signalCode ? `was killed by ${server.signalCode}` : "did not answer in 30 s";
+  throw new Error(`server did not start: it ${how}\n${log}`);
 }
 
 async function addAuthenticator(page) {
@@ -201,4 +209,11 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   const log = readFileSync(LOG, "utf8");
   expect(log.length).toBeGreaterThan(0);
   for (const s of secrets) expect(log).not.toContain(s);
+
+  // The webhook URL is sealed at rest: no file in the data directory holds it.
+  for (const e of readdirSync(DATA, { recursive: true, withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    const f = join(e.parentPath, e.name);
+    expect(readFileSync(f).includes("super-secret-webhook-token"), f).toBe(false);
+  }
 });

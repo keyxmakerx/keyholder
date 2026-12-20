@@ -54,6 +54,7 @@ async fn transitions_become_events_and_unseal_runs_the_sweep() {
         rx,
         store.clone(),
         kh_server::alerts::http_client().unwrap(),
+        None,
         on_unseal,
     ));
 
@@ -79,4 +80,61 @@ async fn transitions_become_events_and_unseal_runs_the_sweep() {
         "once at start, once on return"
     );
     store.verify(&[]).await.unwrap();
+}
+
+/// "Vault sealed" is the alert that matters most, so prove it reaches a channel whose URL is sealed at rest.
+#[tokio::test]
+async fn a_sealed_vault_alert_reaches_a_sealed_channel() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let store = store().await;
+    let key = Arc::new(kh_server::sealed::AlertKey::derive(b"s.seal-test-token"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let receiver = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 16384];
+        let mut n = 0;
+        // Read until the JSON body has arrived.
+        while !String::from_utf8_lossy(&buf[..n]).contains("vault sealed") {
+            let m = s.read(&mut buf[n..]).await.unwrap();
+            assert!(m > 0, "connection closed before the alert arrived");
+            n += m;
+        }
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    });
+    let url = kh_server::alerts::validate_url(&format!("http://127.0.0.1:{port}/hook/sealed-url"))
+        .unwrap();
+    kh_server::alerts::add(
+        store.pool(),
+        &key,
+        kh_server::alerts::ChannelKind::Webhook,
+        "Phone",
+        &url,
+    )
+    .await
+    .unwrap();
+
+    let (tx, rx) = watch::channel(SealState::Unsealed);
+    let on_unseal: OnUnseal = Box::new(|| Box::pin(async {}));
+    let task = tokio::spawn(follow(
+        rx,
+        store.clone(),
+        kh_server::alerts::http_client().unwrap(),
+        Some(key),
+        on_unseal,
+    ));
+    settle(&store, 1).await;
+    tx.send(SealState::Sealed).unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(10), receiver)
+        .await
+        .expect("the sealed alert did not arrive")
+        .unwrap();
+    assert!(got.starts_with("POST /hook/sealed-url "), "{got}");
+    assert!(got.contains("Keyholder: vault sealed"), "{got}");
+    drop(tx);
+    task.await.unwrap();
 }

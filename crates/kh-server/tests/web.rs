@@ -27,7 +27,18 @@ const HOST: &str = "localhost:8080";
 async fn app() -> (AppState, Router) {
     let dir = std::env::temp_dir().join(format!("kh-test-{}", ulid::Ulid::generate()));
     std::fs::create_dir_all(&dir).unwrap();
-    let cfg = Config::new(ORIGIN, "127.0.0.1:0", dir).unwrap();
+    let mut cfg = Config::new(ORIGIN, "127.0.0.1:0", dir.clone()).unwrap();
+    // Keyholder's vault token lives outside the data directory; it is also the key for sealed alert URLs.
+    // Nothing here lends, so no vault needs to answer at the address.
+    let token = std::env::temp_dir().join(format!("kh-test-token-{}", ulid::Ulid::generate()));
+    std::fs::write(&token, "s.test-vault-token\n").unwrap();
+    cfg.vault = Some(kh_vault::VaultConfig {
+        addr: "http://127.0.0.1:9".parse().unwrap(),
+        ca_file: None,
+        token_file: token,
+        data_dir: dir,
+        timeout: std::time::Duration::from_secs(1),
+    });
     let store = kh_server::db::open(&cfg.database_path()).await.unwrap();
     let app = App::new(cfg, store).unwrap();
     (app.clone(), router(app))
@@ -763,6 +774,11 @@ async fn wizard_steps_four_to_six() {
         !page.body.contains("secret-token"),
         "the channel URL must never be shown in full"
     );
+    // ...nor stored in plain text anywhere in the data directory.
+    for f in std::fs::read_dir(&app.cfg.data_dir).unwrap() {
+        let bytes = std::fs::read(f.unwrap().path()).unwrap();
+        assert!(!bytes.windows(12).any(|w| w == b"secret-token"));
+    }
     let id: String = sqlx::query_scalar("SELECT id FROM alert_channels")
         .fetch_one(&pool)
         .await

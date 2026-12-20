@@ -159,8 +159,10 @@ async fn an_edited_policy_halts_lending_and_alerts() {
         .await
         .unwrap();
     let (hook, mut alerts) = webhook().await;
+    let key = Arc::new(kh_server::sealed::AlertKey::derive(b"drift-test-token"));
     kh_server::alerts::add(
         store.pool(),
+        &key,
         kh_server::alerts::ChannelKind::Webhook,
         "test",
         &hook,
@@ -183,6 +185,7 @@ async fn an_edited_policy_halts_lending_and_alerts() {
         observer: Arc::new(VaultClient::new(&e.observer).unwrap()),
         store: store.clone(),
         http: kh_server::alerts::http_client().unwrap(),
+        alert_key: Some(key.clone()),
         seal,
         allow_weak_vault: std::env::var("KH_TEST_WEAK_VAULT").is_ok_and(|v| v == "1"),
     };
@@ -252,6 +255,7 @@ async fn a_sealed_or_unknown_vault_is_not_checked() {
         observer: Arc::new(VaultClient::new(&e.observer).unwrap()),
         store: store.clone(),
         http: kh_server::alerts::http_client().unwrap(),
+        alert_key: None,
         seal,
         allow_weak_vault: true,
     };

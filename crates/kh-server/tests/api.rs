@@ -28,7 +28,17 @@ async fn server() -> Server {
     let origin = format!("http://localhost:{port}");
     let dir = std::env::temp_dir().join(format!("kh-api-{}", ulid::Ulid::generate()));
     std::fs::create_dir_all(&dir).unwrap();
-    let cfg = Config::new(&origin, "127.0.0.1:0", dir.clone()).unwrap();
+    let mut cfg = Config::new(&origin, "127.0.0.1:0", dir.clone()).unwrap();
+    // The vault is fake, but Keyholder's token file is still the key for sealed alert URLs.
+    let token = std::env::temp_dir().join(format!("kh-api-token-{}", ulid::Ulid::generate()));
+    std::fs::write(&token, "s.test-vault-token\n").unwrap();
+    cfg.vault = Some(kh_vault::VaultConfig {
+        addr: "http://127.0.0.1:9".parse().unwrap(),
+        ca_file: None,
+        token_file: token,
+        data_dir: dir.clone(),
+        timeout: std::time::Duration::from_secs(1),
+    });
     let store = kh_server::db::open(&cfg.database_path()).await.unwrap();
     let vault = FakeVault::default();
     let lender = kh_lend::Lender::new(

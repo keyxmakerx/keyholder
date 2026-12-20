@@ -29,11 +29,13 @@ fn start_ops(
     seal: &tokio::sync::watch::Receiver<kh_vault::health::SealState>,
 ) -> anyhow::Result<()> {
     let http = alerts::http_client()?;
+    let alert_key = cfg.alert_key()?.map(std::sync::Arc::new);
     match &cfg.observer {
         Some(oc) => ops::start_drift(ops::DriftCheck {
             observer: std::sync::Arc::new(kh_vault::VaultClient::new(oc)?),
             store: store.clone(),
             http: http.clone(),
+            alert_key: alert_key.clone(),
             seal: seal.clone(),
             allow_weak_vault: false,
         }),
@@ -47,6 +49,7 @@ fn start_ops(
             sc,
             store.clone(),
             http,
+            alert_key,
         )?,
         None => tracing::warn!(
             "KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE and KEYHOLDER_SNAPSHOT_DIR are not set, so no vault snapshots are taken"

@@ -113,6 +113,15 @@ All run inside the container, print to the terminal that ran them, write an even
 
 ## Storage
 
+A webhook or ntfy URL is a credential: whoever holds it can post fake "approve this" messages into the channel the
+approver trusts. So alert channel URLs are sealed with AES-256-GCM (`crates/kh-server/src/sealed.rs`, migration
+`0102_sealed_alert_channels.sql`). The key is derived with HKDF-SHA256 from Keyholder's vault token file
+(`KEYHOLDER_VAULT_TOKEN_FILE`, which must be outside the data directory), with salt `keyholder alert channels`
+and info `KHA1 aes-256-gcm`, and the channel id is the associated data. Only the scheme and host are stored in
+plain text, for display. If the vault token is replaced rather than renewed, sealed URLs no longer open: the
+alerts page marks those channels "Can't be read", alerts to them fail with that reason, and they must be added
+again. Without a vault configured, channels cannot be added.
+
 The tables are in `crates/kh-store/migrations/0100_people_and_passkeys.sql`. Every change that matters writes
 an event through `kh-store`'s `WriteTx` in the same transaction, with the `auth.*`, `setup.*`, `recovery.*`,
 `alerts.*` and `identity.*` kinds listed in `crates/kh-server/src/events.rs`. Step 6 creates a row in the

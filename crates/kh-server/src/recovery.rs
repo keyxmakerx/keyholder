@@ -269,6 +269,7 @@ async fn recover_finish(
 
     let (ok, failed) = crate::alerts::notify_all(
         app.store.pool(),
+        app.alert_key.as_ref(),
         &app.http,
         "Keyholder: passkey added through recovery",
         "A new passkey was just added with a recovery link. If this was not you, shut Keyholder down now.",

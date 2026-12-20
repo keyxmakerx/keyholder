@@ -55,4 +55,7 @@ crate.
   errors (including a wrong token and an `.env` line that is really a value) and the `Debug` output of
   everything holding a value carry no marker, and nor does a file `kh get` refused to write or removed.
   Masking does not promise to catch encoded or partial values, so they are not tested (spec 6.4).
-- Pending (listed in `coverage.txt`): the server's pages, API, logs and alerts.
+- Covered: `kh-server` alert channels (`tests/server.rs`): webhook and ntfy URLs are sealed in `/data`, and never
+  appear in a channel's display hint, its `Debug` form, events or send errors. The browser test also scans the
+  data directory for the webhook URL.
+- Pending (listed in `coverage.txt`): the server's other pages, API and logs.

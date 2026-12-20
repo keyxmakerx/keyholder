@@ -35,7 +35,9 @@ pub async fn issue_code(db: &SqlitePool) -> anyhow::Result<String> {
     }
     let code = human_code(4);
     let t = now();
-    let mut tx = db.begin().await?;
+    // BEGIN IMMEDIATE: a deferred transaction that reads and then writes fails at once with SQLITE_BUSY
+    // when another writer commits in between, and busy_timeout cannot help it.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "UPDATE setup_codes SET revoked_at = ? WHERE used_at IS NULL AND revoked_at IS NULL",
     )
@@ -60,7 +62,9 @@ pub async fn redeem_code(db: &SqlitePool, typed: &str) -> anyhow::Result<Result<
     if people::owner_exists(db).await? {
         return Ok(Err(CodeError::AlreadySetUp));
     }
-    let mut tx = db.begin().await?;
+    // BEGIN IMMEDIATE: a deferred transaction that reads and then writes fails at once with SQLITE_BUSY
+    // when another writer commits in between, and busy_timeout cannot help it.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let live: Option<(String, Vec<u8>, i64)> = sqlx::query_as(
         "SELECT id, code_hash, failed_attempts FROM setup_codes
          WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
@@ -188,6 +192,57 @@ mod tests {
             redeem_code(db, &code).await.unwrap(),
             Err(CodeError::NoLiveCode)
         );
+    }
+
+    /// Another writer committing between a deferred transaction's read and its write makes the write fail
+    /// at once with SQLITE_BUSY, which busy_timeout cannot help. Codes are issued and redeemed while
+    /// events are appended in a loop, as the seal watcher, lending and the purge do at startup.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn codes_work_while_others_write() {
+        let dir = std::env::temp_dir().join(format!(
+            "kh-setup-race-{}",
+            u64::from_le_bytes(crate::util::random_bytes::<8>())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::db::open(&dir.join("keyholder.db")).await.unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let store = store.clone();
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    store
+                        .append_event(crate::events::ev(
+                            "setup.code_issued",
+                            crate::events::Actor::System,
+                            None,
+                            serde_json::json!({}),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            })
+        };
+        let db = store.pool();
+        let mut result = Ok(());
+        for _ in 0..200 {
+            let step = async {
+                let code = issue_code(db).await?;
+                match redeem_code(db, &code).await? {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(anyhow::anyhow!("redeem refused: {e:?}")),
+                }
+            };
+            if let Err(e) = step.await {
+                result = Err(e);
+                break;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.await.unwrap();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+        result.unwrap();
     }
 
     #[tokio::test]

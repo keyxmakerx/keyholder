@@ -141,6 +141,8 @@ pub struct DriftCheck {
     pub observer: Arc<VaultClient>,
     pub store: Store,
     pub http: reqwest::Client,
+    /// Opens the sealed alert channel URLs. `None` sends no alerts.
+    pub alert_key: Option<Arc<crate::sealed::AlertKey>>,
     pub seal: watch::Receiver<SealState>,
     pub allow_weak_vault: bool,
 }
@@ -198,6 +200,7 @@ impl DriftCheck {
                 );
                 let (_, failed) = crate::alerts::notify_all(
                     self.store.pool(),
+                    self.alert_key.as_deref(),
                     &self.http,
                     "Keyholder: vault drift, lending halted",
                     &message,
@@ -247,6 +250,7 @@ pub fn start_snapshots(
     cfg: &crate::config::Snapshots,
     store: Store,
     http: reqwest::Client,
+    alert_key: Option<Arc<crate::sealed::AlertKey>>,
 ) -> anyhow::Result<()> {
     let folder = SnapshotStore::open(&cfg.dir, cfg.keep)?;
     let mut runs = kh_vault::snapshot::schedule_snapshots(client, folder, cfg.every);
@@ -279,6 +283,7 @@ pub fn start_snapshots(
                     tracing::warn!("vault snapshot failed");
                     let _ = crate::alerts::notify_all(
                         store.pool(),
+                        alert_key.as_deref(),
                         &http,
                         "Keyholder: vault snapshot failed",
                         &message,

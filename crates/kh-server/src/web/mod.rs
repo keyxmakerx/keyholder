@@ -39,6 +39,8 @@ pub struct App {
     pub lending: Option<Arc<dyn crate::lending::Lending>>,
     /// The vault's seal state as the watcher last saw it. `None` when no vault is configured.
     pub seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
+    /// Seals and opens alert channel URLs. Derived from Keyholder's vault token; `None` without a vault.
+    pub alert_key: Option<crate::sealed::AlertKey>,
     /// The `kh` builds of this release, from `clients.json`.
     pub clients: Vec<crate::api::ClientBuild>,
 }
@@ -62,7 +64,9 @@ impl App {
             Some(p) => crate::api::read_clients(p)?,
             None => Vec::new(),
         };
+        let alert_key = cfg.alert_key()?;
         Ok(Arc::new(App {
+            alert_key,
             passkeys: Passkeys::new(&cfg),
             origin: cfg.origin_str(),
             host_header: cfg.host_header(),

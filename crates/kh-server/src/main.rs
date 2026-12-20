@@ -114,10 +114,18 @@ fn prompt(question: &str) -> anyhow::Result<String> {
     Ok(line.trim().to_owned())
 }
 
-async fn alert(store: &kh_server::events::Store, title: &str, message: &str) {
+async fn alert(cfg: &Config, store: &kh_server::events::Store, title: &str, message: &str) {
+    let key = match cfg.alert_key() {
+        Ok(k) => k,
+        Err(e) => {
+            println!("Could not read the vault token to open alert channels: {e}");
+            None
+        }
+    };
     match alerts::http_client() {
         Ok(http) => {
-            let (ok, failed) = alerts::notify_all(store.pool(), &http, title, message).await;
+            let (ok, failed) =
+                alerts::notify_all(store.pool(), key.as_ref(), &http, title, message).await;
             println!(
                 "Alert sent to {ok} channel(s){}.",
                 if failed > 0 {
@@ -158,6 +166,7 @@ async fn recover(cfg: &Config, who: Option<String>) -> anyhow::Result<()> {
             ))
             .await?;
         alert(
+            cfg,
             &store,
             "Keyholder: recovery refused",
             "Someone ran keyholder recover with a wrong recovery code.",
@@ -176,6 +185,7 @@ async fn recover(cfg: &Config, who: Option<String>) -> anyhow::Result<()> {
     .await?;
     tx.commit().await?;
     alert(
+        cfg,
         &store,
         "Keyholder: recovery started",
         &format!(
@@ -221,7 +231,7 @@ async fn no_pin(cfg: &Config, restore: bool) -> anyhow::Result<()> {
     tx.append_event(ev(kind, Actor::Recovery, None, json!({})))
         .await?;
     tx.commit().await?;
-    alert(&store, title, msg).await;
+    alert(cfg, &store, title, msg).await;
     println!("{msg}");
     Ok(())
 }
@@ -243,6 +253,7 @@ async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
     let s =
         kh_server::reset::reset_owner(&store, lending.as_ref().map(|b| b.lending.as_ref())).await?;
     alert(
+        cfg,
         &store,
         "Keyholder: owner reset",
         &format!(

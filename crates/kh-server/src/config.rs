@@ -196,6 +196,16 @@ fn snapshots_from_env(vault: Option<&kh_vault::VaultConfig>) -> anyhow::Result<O
     }))
 }
 
+impl Config {
+    /// The key that seals alert channel URLs, from Keyholder's vault token file. `None` without a vault.
+    pub fn alert_key(&self) -> anyhow::Result<Option<crate::sealed::AlertKey>> {
+        self.vault
+            .as_ref()
+            .map(|v| crate::sealed::AlertKey::from_token_file(&v.token_file, &self.data_dir))
+            .transpose()
+    }
+}
+
 fn parse_origin(s: &str) -> anyhow::Result<Url> {
     let u = Url::parse(s).context("KEYHOLDER_ORIGIN is not a URL")?;
     if u.path() != "/" || u.query().is_some() || u.fragment().is_some() || !u.username().is_empty()
