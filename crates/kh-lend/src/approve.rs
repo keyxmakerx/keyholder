@@ -237,7 +237,15 @@ impl<B: Backend> Lender<B> {
     ) -> Result<Approved, LendError> {
         let terms = bounded_terms(input.terms.duration_secs, input.terms.uses)?;
         let fields = self.approval_fields(tx.conn(), id, input).await?;
-        check_proof(tx.conn(), proof, APPROVE_ACTION, &id.to_string(), by, &fields).await?;
+        check_proof(
+            tx.conn(),
+            proof,
+            APPROVE_ACTION,
+            &id.to_string(),
+            by,
+            &fields,
+        )
+        .await?;
         let now = self.now();
         if let Some(h) = halted_in(tx.conn(), self.backend().state(), self.now()).await? {
             return Err(LendError::Halted(h));

@@ -293,8 +293,15 @@ async fn a_real_vault_round_trip_leaks_nothing() {
     };
     let wrapped = kh.mint_loan(&terms).await.unwrap();
     let issued = kh.unwrap_loan(&terms, wrapped).await.unwrap();
-    let got = kh.read_with_loan(&issued.token, &k, use_id()).await.unwrap();
-    assert_eq!(got.expose(), replaced.value(), "the read must return the new value");
+    let got = kh
+        .read_with_loan(&issued.token, &k, use_id())
+        .await
+        .unwrap();
+    assert_eq!(
+        got.expose(),
+        replaced.value(),
+        "the read must return the new value"
+    );
     kh.revoke_accessor(&issued.accessor).await.unwrap();
 
     let layout = Layout {

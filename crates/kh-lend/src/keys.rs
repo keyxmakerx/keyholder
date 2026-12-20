@@ -53,9 +53,15 @@ fn check_value(kind: KeyKind, value: &str) -> Result<(), LendError> {
     if kind == KeyKind::Login {
         let v: serde_json::Value = serde_json::from_str(value)
             .map_err(|_| LendError::BadInput("a login needs a username and a password"))?;
-        let ok = |f: &str| v.get(f).and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty());
+        let ok = |f: &str| {
+            v.get(f)
+                .and_then(|x| x.as_str())
+                .is_some_and(|s| !s.is_empty())
+        };
         if !ok("username") || !ok("password") {
-            return Err(LendError::BadInput("a login needs a username and a password"));
+            return Err(LendError::BadInput(
+                "a login needs a username and a password",
+            ));
         }
     }
     Ok(())
@@ -118,7 +124,9 @@ impl<B: Backend> Lender<B> {
             return Err(LendError::BadInput("a key name cannot look like a key id"));
         }
         if k.description.chars().count() > 1000 {
-            return Err(LendError::BadInput("the description is over 1000 characters"));
+            return Err(LendError::BadInput(
+                "the description is over 1000 characters",
+            ));
         }
         if k.tier != ExposureTier::Exposed {
             return Err(LendError::BadInput(
@@ -168,7 +176,10 @@ impl<B: Backend> Lender<B> {
                 .with("kind", k.kind.as_str())
                 .with("tier", k.tier.as_str())
                 .with("admin", k.admin)
-                .with("value_source", if k.generated { "generated" } else { "entered" }),
+                .with(
+                    "value_source",
+                    if k.generated { "generated" } else { "entered" },
+                ),
         )
         .await?;
         // The row is only committed once the vault holds the value; dropping `tx` rolls it back.
@@ -212,7 +223,15 @@ impl<B: Backend> Lender<B> {
         let now = self.now();
         let mut tx = self.store().begin_write().await?;
         let fields = replace_fields(tx.conn(), key).await?;
-        check_proof(tx.conn(), proof, REPLACE_ACTION, &key.to_string(), by, &fields).await?;
+        check_proof(
+            tx.conn(),
+            proof,
+            REPLACE_ACTION,
+            &key.to_string(),
+            by,
+            &fields,
+        )
+        .await?;
         let kind: String = sqlx::query_scalar("SELECT kind FROM keys WHERE id = ?")
             .bind(key.to_string())
             .fetch_one(tx.conn())

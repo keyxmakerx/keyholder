@@ -1875,11 +1875,7 @@ fn add(name: &str, kind: KeyKind) -> kh_lend::AddKey {
 
 async fn replace_proof(w: &World, key: KeyId) -> kh_lend::ProofId {
     let mut conn = w.store.pool().acquire().await.unwrap();
-    let fields = w
-        .lender
-        .replace_value_fields(&mut conn, key)
-        .await
-        .unwrap();
+    let fields = w.lender.replace_value_fields(&mut conn, key).await.unwrap();
     drop(conn);
     common::store_proof_as(
         &w.store,
@@ -1898,7 +1894,10 @@ async fn an_added_key_is_kept_only_once_the_vault_has_its_value() {
     let v = || Zeroizing::new("added-value-31c9-aa07".to_owned());
     for (k, why) in [
         (add("", KeyKind::ApiKey), "empty name"),
-        (add("k_01jfz3q8w2k7m4n6p8r0s2t4v6", KeyKind::ApiKey), "id-like name"),
+        (
+            add("k_01jfz3q8w2k7m4n6p8r0s2t4v6", KeyKind::ApiKey),
+            "id-like name",
+        ),
         (add("forge-token", KeyKind::ApiKey), "taken name"),
         (
             kh_lend::AddKey {
@@ -1942,7 +1941,10 @@ async fn an_added_key_is_kept_only_once_the_vault_has_its_value() {
         w.fake.s.lock().unwrap().values[&id.to_string()],
         "added-value-31c9-aa07"
     );
-    assert_eq!(events(&w.store, "key.created").await[0]["value_source"], "entered");
+    assert_eq!(
+        events(&w.store, "key.created").await[0]["value_source"],
+        "entered"
+    );
     assert!(!all_text(&w.store).await.contains("added-value"));
     w.store.verify(&[]).await.unwrap();
 }

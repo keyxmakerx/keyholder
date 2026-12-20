@@ -11,9 +11,9 @@ use std::time::Duration;
 use kh_core::event::Actor;
 use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId};
 use kh_lend::{
-    AddKey, ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender, LoanView,
-    NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, RetryInvitation, Revocation,
-    ShutdownReport, Status, WhoAmI,
+    AddKey, ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender,
+    LoanView, NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView, RetryInvitation,
+    Revocation, ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use sqlx::SqliteConnection;

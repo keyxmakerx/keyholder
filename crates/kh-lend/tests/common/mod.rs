@@ -44,7 +44,15 @@ pub async fn store_proof_with_hash(
     fields: &[(&str, String)],
     hash: Option<[u8; 32]>,
 ) -> ProofId {
-    store_proof_as(store, APPROVE_ACTION, &request.to_string(), person, fields, hash).await
+    store_proof_as(
+        store,
+        APPROVE_ACTION,
+        &request.to_string(),
+        person,
+        fields,
+        hash,
+    )
+    .await
 }
 
 /// A proof for any `action` on `subject`, with `hash` stored in place of the real one if given.

@@ -330,7 +330,12 @@ async fn rotate_retry_reopen_and_resume() {
 
     // While the key is out, its value can't be replaced: the step-up is refused at its start.
     let e = owner
-        .step_up("key.replace_value", Some(&key), json!({}), Some("too-early-value"))
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("too-early-value"),
+        )
         .await
         .unwrap_err();
     assert!(e.to_string().contains("out on a loan"), "{e}");
@@ -413,7 +418,10 @@ async fn rotate_retry_reopen_and_resume() {
     assert_eq!(field("key_name").as_deref(), Some("grafana/api_key"));
     assert_eq!(field("tier").as_deref(), Some("exposed"));
     assert_eq!(field("rotated_at").as_deref(), Some("never"));
-    assert_eq!(s.vault.value(&key).as_deref(), Some("a-new-value-77e1-4b02"));
+    assert_eq!(
+        s.vault.value(&key).as_deref(),
+        Some("a-new-value-77e1-4b02")
+    );
     assert_eq!(event_count(&s, "key.value_replaced").await, 1);
     let keys = page(&mut owner, "/keys").await;
     assert!(!keys.contains("used, consider rotating"));
@@ -502,7 +510,11 @@ async fn add_a_key_and_replace_its_value() {
         .browser
         .post_form(
             "/keys",
-            &[("name", "forge/deploy"), ("kind", "api_key"), ("value_source", "entered")],
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "entered"),
+            ],
         )
         .await
         .unwrap();
@@ -558,7 +570,11 @@ async fn add_a_key_and_replace_its_value() {
         .browser
         .post_form(
             "/keys",
-            &[("name", "forge/deploy"), ("kind", "api_key"), ("value_source", "generated")],
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "generated"),
+            ],
         )
         .await
         .unwrap();
@@ -569,7 +585,12 @@ async fn add_a_key_and_replace_its_value() {
         .browser
         .post_form(
             "/keys",
-            &[("name", "db/reader"), ("kind", "login"), ("username", "reader"), ("value_source", "generated")],
+            &[
+                ("name", "db/reader"),
+                ("kind", "login"),
+                ("username", "reader"),
+                ("value_source", "generated"),
+            ],
         )
         .await
         .unwrap();
@@ -598,11 +619,19 @@ async fn add_a_key_and_replace_its_value() {
     let rid = r.json().unwrap()["id"].as_str().unwrap().to_owned();
     let a = owner.approve(&rid, 600, 2).await.unwrap();
     let loan = a["loan"].as_str().unwrap().to_owned();
-    at(&page(&mut owner, &format!("/keys/{key}/replace")).await, "out on a loan");
+    at(
+        &page(&mut owner, &format!("/keys/{key}/replace")).await,
+        "out on a loan",
+    );
     let keys = page(&mut owner, "/keys").await;
     assert!(!keys.contains(&format!("/keys/{key}/replace")));
     let e = owner
-        .step_up("key.replace_value", Some(&key), json!({}), Some("forge-value-2-8d1e"))
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("forge-value-2-8d1e"),
+        )
         .await
         .unwrap_err();
     assert!(e.to_string().contains("out on a loan"), "{e}");
@@ -617,14 +646,24 @@ async fn add_a_key_and_replace_its_value() {
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
     s.vault.set_unreachable(true);
     let (_, fin) = owner
-        .step_up("key.replace_value", Some(&key), json!({}), Some("forge-value-2-8d1e"))
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("forge-value-2-8d1e"),
+        )
         .await
         .unwrap();
     assert_eq!(fin.status, StatusCode::CONFLICT, "{}", fin.body);
     assert_eq!(event_count(&s, "key.value_replaced").await, 0);
     s.vault.set_unreachable(false);
     let (_, fin) = owner
-        .step_up("key.replace_value", Some(&key), json!({}), Some("forge-value-2-8d1e"))
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some("forge-value-2-8d1e"),
+        )
         .await
         .unwrap();
     assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
@@ -638,7 +677,10 @@ async fn add_a_key_and_replace_its_value() {
     let rid = r.json().unwrap()["id"].as_str().unwrap().to_owned();
     owner.approve(&rid, 600, 1).await.unwrap();
     let read = agent
-        .post("/api/v1/read", &json!({ "key": "forge/deploy", "reason": REASON }))
+        .post(
+            "/api/v1/read",
+            &json!({ "key": "forge/deploy", "reason": REASON }),
+        )
         .await
         .unwrap()
         .ok_json()

@@ -268,7 +268,11 @@ fn form_value(
         if username.is_empty() {
             return Err("A login needs a username.");
         }
-        let pw = if generated { random() } else { password.clone() };
+        let pw = if generated {
+            random()
+        } else {
+            password.clone()
+        };
         if pw.is_empty() {
             return Err("Give the password, or choose Generate one.");
         }
@@ -297,8 +301,13 @@ pub async fn add(
     let entered = Zeroizing::new(std::mem::take(&mut f.value));
     let password = Zeroizing::new(std::mem::take(&mut f.password));
     let Some(kind) = KeyKind::parse(&f.kind) else {
-        return new_key_page(&app, &s, Some(&f), Some("Choose what kind of key it is.".into()))
-            .await;
+        return new_key_page(
+            &app,
+            &s,
+            Some(&f),
+            Some("Choose what kind of key it is.".into()),
+        )
+        .await;
     };
     let folder = if f.folder.is_empty() {
         None
@@ -327,18 +336,24 @@ pub async fn add(
     match lending(&app)?.add_key(person, key, value).await {
         Ok(_) => Ok(see_other("/keys")),
         Err(LendError::InvalidText { error, .. }) => {
-            new_key_page(&app, &s, Some(&f), Some(format!("Agents could not ask for that name: {error}."))).await
+            new_key_page(
+                &app,
+                &s,
+                Some(&f),
+                Some(format!("Agents could not ask for that name: {error}.")),
+            )
+            .await
         }
-        Err(LendError::BadInput(m)) => {
-            new_key_page(&app, &s, Some(&f), Some(sentence(m))).await
-        }
+        Err(LendError::BadInput(m)) => new_key_page(&app, &s, Some(&f), Some(sentence(m))).await,
         Err(LendError::Vault(err)) => {
             tracing::warn!(error = %err, "the vault did not take a new key's value");
             new_key_page(
                 &app,
                 &s,
                 Some(&f),
-                Some("The vault did not take the value, so the key was not saved. Try again.".into()),
+                Some(
+                    "The vault did not take the value, so the key was not saved. Try again.".into(),
+                ),
             )
             .await
         }
@@ -370,12 +385,23 @@ pub async fn replace_page(
     if let Err(r) = person_or_redirect(&app, &s).await? {
         return Ok(r);
     }
-    let id = KeyId::parse(&id).map_err(|_| AppError::NotFound)?.to_string();
+    let id = KeyId::parse(&id)
+        .map_err(|_| AppError::NotFound)?
+        .to_string();
     let keys = query::keys(app.store.pool()).await?;
-    let k = keys.into_iter().find(|k| k.id == id).ok_or(AppError::NotFound)?;
+    let k = keys
+        .into_iter()
+        .find(|k| k.id == id)
+        .ok_or(AppError::NotFound)?;
     let now = fmt::now_ms();
     page(&ReplacePage {
-        c: chrome(&app, format!("Replace the value of {}", k.name), "key-replace", &s).await?,
+        c: chrome(
+            &app,
+            format!("Replace the value of {}", k.name),
+            "key-replace",
+            &s,
+        )
+        .await?,
         id: k.id,
         name: k.name,
         folder: k.folder.unwrap_or_else(|| "No folder".into()),

@@ -235,7 +235,12 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
         .browser
         .post_form(
             "/keys",
-            &[("name", "forge/deploy"), ("kind", "api_key"), ("value_source", "entered"), ("value", added_failed.value())],
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "entered"),
+                ("value", added_failed.value()),
+            ],
         )
         .await
         .unwrap();
@@ -245,7 +250,12 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
         .browser
         .post_form(
             "/keys",
-            &[("name", "forge/deploy"), ("kind", "api_key"), ("value_source", "entered"), ("value", added.value())],
+            &[
+                ("name", "forge/deploy"),
+                ("kind", "api_key"),
+                ("value_source", "entered"),
+                ("value", added.value()),
+            ],
         )
         .await
         .unwrap();
@@ -255,14 +265,24 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
     let key = ok["key"].as_str().unwrap().to_owned();
     vault.set_unreachable(true);
     let (_, fin) = owner
-        .step_up("key.replace_value", Some(&key), json!({}), Some(replaced_failed.value()))
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some(replaced_failed.value()),
+        )
         .await
         .unwrap();
     assert_eq!(fin.status, StatusCode::CONFLICT, "{}", fin.body);
     h.observe_str("refused replace answer", &fin.body);
     vault.set_unreachable(false);
     let (_, fin) = owner
-        .step_up("key.replace_value", Some(&key), json!({}), Some(replaced.value()))
+        .step_up(
+            "key.replace_value",
+            Some(&key),
+            json!({}),
+            Some(replaced.value()),
+        )
         .await
         .unwrap();
     assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
