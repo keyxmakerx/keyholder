@@ -46,15 +46,23 @@ let hook;
 
 const cli = (args) => execFileSync(BIN, args, { env: ENV, encoding: "utf8" });
 
+// A cold debug build on a busy runner can take a while; if the server exits instead, say why at once.
 async function waitForServer() {
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (server.exitCode !== null || server.signalCode !== null) break;
     try {
       const r = await fetch(`${ORIGIN}/healthz`);
       if (r.ok) return;
     } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error("server did not start");
+  let log = "";
+  try {
+    log = readFileSync(LOG, "utf8").split("\n").slice(-30).join("\n");
+  } catch {}
+  const how = server.exitCode !== null ? `exited with ${server.exitCode}` : server.signalCode ? `was killed by ${server.signalCode}` : "did not answer in 30 s";
+  throw new Error(`server did not start: it ${how}\n${log}`);
 }
 
 async function addAuthenticator(page) {
