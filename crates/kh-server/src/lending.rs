@@ -271,6 +271,7 @@ pub async fn connect(cfg: &crate::config::Config, store: &Store) -> anyhow::Resu
             Ok(Some(Built {
                 lending,
                 seal: b.seal,
+                vault: b.vault,
             }))
         }
         None => Ok(None),
@@ -284,6 +285,8 @@ pub struct Built {
     pub lending: Arc<dyn Lending>,
     /// The seal watcher's latest state, for the UI.
     pub seal: tokio::sync::watch::Receiver<kh_vault::health::SealState>,
+    /// The vault client with Keyholder's lending token, for unsealing from the UI.
+    pub vault: Arc<kh_vault::VaultClient>,
 }
 
 /// Builds the lending core over the real vault without starting anything, for the host
@@ -298,7 +301,7 @@ pub fn build(cfg: &crate::config::Config, store: &Store) -> anyhow::Result<Optio
         client.token_file_key(),
     )?;
     let seal = kh_vault::health::watch_seal(client.clone(), SEAL_EVERY);
-    let backend = kh_lend::VaultBackend::new(client, files, seal.clone());
+    let backend = kh_lend::VaultBackend::new(client.clone(), files, seal.clone());
     let lender = Lender::new(
         store.clone(),
         backend,
@@ -310,6 +313,7 @@ pub fn build(cfg: &crate::config::Config, store: &Store) -> anyhow::Result<Optio
     Ok(Some(Built {
         lending: Arc::new(lender),
         seal,
+        vault: client,
     }))
 }
 

@@ -36,6 +36,10 @@ pub struct StepUpCtx {
     pub session_hash: [u8; 32],
     /// The lending core, for actions about requests and loans. `None` when no vault is configured.
     pub lending: Option<std::sync::Arc<dyn crate::lending::Lending>>,
+    /// The vault client, for unsealing. `None` when no vault is configured.
+    pub vault: Option<std::sync::Arc<kh_vault::VaultClient>>,
+    /// The database, for actions that record an event after the proof commits.
+    pub store: Option<crate::events::Store>,
 }
 
 /// One kind of action that needs a fresh passkey tap. Taking access away never does.

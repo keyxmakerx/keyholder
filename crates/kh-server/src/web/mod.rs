@@ -41,6 +41,8 @@ pub struct App {
     pub seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
     /// Seals and opens alert channel URLs. Derived from Keyholder's vault token; `None` without a vault.
     pub alert_key: Option<crate::sealed::AlertKey>,
+    /// The vault client, for unsealing from the UI. `None` when no vault is configured.
+    pub vault: Option<Arc<kh_vault::VaultClient>>,
     /// The `kh` builds of this release, from `clients.json`.
     pub clients: Vec<crate::api::ClientBuild>,
 }
@@ -59,6 +61,17 @@ impl App {
         lending: Option<Arc<dyn crate::lending::Lending>>,
         seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
     ) -> anyhow::Result<AppState> {
+        Self::with_vault(cfg, store, lending, seal, None)
+    }
+
+    /// [`App::with_lending`], plus the vault client the unseal form uses.
+    pub fn with_vault(
+        cfg: Config,
+        store: Store,
+        lending: Option<Arc<dyn crate::lending::Lending>>,
+        seal: Option<tokio::sync::watch::Receiver<kh_vault::health::SealState>>,
+        vault: Option<Arc<kh_vault::VaultClient>>,
+    ) -> anyhow::Result<AppState> {
         let http = crate::alerts::http_client()?;
         let clients = match &cfg.clients_file {
             Some(p) => crate::api::read_clients(p)?,
@@ -76,6 +89,7 @@ impl App {
             store,
             lending,
             seal,
+            vault,
             clients,
         }))
     }

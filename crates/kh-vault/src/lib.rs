@@ -21,6 +21,7 @@ mod loan;
 mod secret;
 pub mod snapshot;
 pub mod tokenfile;
+pub mod unseal;
 
 pub use client::VaultClient;
 pub use config::VaultConfig;

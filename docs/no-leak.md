@@ -58,4 +58,8 @@ crate.
 - Covered: `kh-server` alert channels (`tests/server.rs`): webhook and ntfy URLs are sealed in `/data`, and never
   appear in a channel's display hint, its `Debug` form, events or send errors. The browser test also scans the
   data directory for the webhook URL.
+- Covered: unseal keys typed on the Now page (`tests/unseal.rs`, against a fake sealed vault): a key the vault
+  took, one it refused and text that is not a key never appear in the step-up terms, the answers, the page,
+  events, the database, `/data` or the server log, and the vault itself was sent exactly the two well-formed
+  keys. `UnsealShare`'s `Debug` and parse errors never show the key.
 - Pending (listed in `coverage.txt`): the server's other pages, API and logs.

@@ -71,6 +71,14 @@ esac
 
 for _ in $(seq 30); do curl -sf "$addr/v1/sys/health" >/dev/null && break; sleep 1; done
 
+# The single unseal key, for the unseal test: dev servers print it, the compose stack's bootstrap keeps it.
+if [[ $target == compose ]]; then
+  unseal_key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["unseal_keys_b64"][0])' "$repo/deploy/dev/.state/init.json")
+else
+  unseal_key=$(docker logs "$name" 2>&1 | sed -n 's/^Unseal Key: //p' | head -1)
+fi
+[[ -n $unseal_key ]] || { echo "no unseal key found for $target" >&2; exit 1; }
+
 if [[ $target == vault-* ]]; then
   # Vault accepts audit devices through the API; match the layout's two devices.
   VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=file file file_path=/tmp/audit.log >/dev/null
@@ -100,8 +108,8 @@ echo "== the kh CLI against kh-server over the real vault against $target"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_TOKEN_FILE=$work/lending \
   cargo test --locked -p kh-cli --test real_server
 
-echo "== kh-server drift check against $target"
-KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root \
+echo "== kh-server drift check and unseal against $target"
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root KH_TEST_VAULT_UNSEAL_KEY=$unseal_key \
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
   cargo test --locked -p kh-server --test real_vault -- --test-threads=1
 
