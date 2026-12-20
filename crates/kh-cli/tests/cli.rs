@@ -415,3 +415,82 @@ fn request_refuses_loans_shorter_than_a_minute_or_longer_than_a_day() {
     }
     assert!(m.calls().is_empty());
 }
+
+#[test]
+fn report_refuses_a_note_that_looks_like_a_secret_before_sending() {
+    let m = Mock::start(common::behaviour());
+    for note in [
+        "the forge refused s3cr3tV4lue9aBcDeFgHiJkL today",
+        "got 401 using password=hunter2 on the push",
+        "short",
+    ] {
+        let out = m.kh(&["report", LOAN_ID, "--note", note]);
+        assert_eq!(out.status.code(), Some(2), "{note}");
+        assert!(!text(&out.stderr).contains("hunter2") && !text(&out.stderr).contains("s3cr3t"));
+    }
+    assert!(m.calls().is_empty());
+}
+
+#[test]
+fn report_once_and_explain_a_second_report() {
+    let m = Mock::start(common::behaviour());
+    let note = "The forge answered 401 unauthorized to the push";
+    let out = m.kh(&["report", LOAN_ID, "--note", note]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("--retry-of"));
+    assert_eq!(
+        m.calls()[0].body,
+        json!({"outcome": "failed", "note": note})
+    );
+    let out = m.kh(&["report", LOAN_ID, "--note", note]);
+    assert_eq!(out.status.code(), Some(77));
+    assert!(
+        text(&out.stderr).contains("already reported"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn retry_of_is_sent_and_an_uninvited_retry_is_explained() {
+    let m = Mock::start(common::behaviour());
+    let args = [
+        "request",
+        "forge-token",
+        "--for",
+        "1h",
+        "--uses",
+        "5",
+        "--why",
+        WHY,
+        "--retry-of",
+        REQUEST_ID,
+    ];
+    let out = m.kh(&args);
+    assert_eq!(out.status.code(), Some(77));
+    assert!(
+        text(&out.stderr).contains("invite one retry"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(m.calls()[0].body["retry_of"], REQUEST_ID);
+
+    let m = Mock::start(Behaviour {
+        retry_invited: true,
+        ..common::behaviour()
+    });
+    assert!(m.kh(&args).status.success());
+    let out = m.kh(&[
+        "request",
+        "forge-token",
+        "--for",
+        "1h",
+        "--uses",
+        "5",
+        "--why",
+        WHY,
+        "--retry-of",
+        "r_bad",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+}
