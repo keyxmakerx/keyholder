@@ -39,6 +39,10 @@ pub struct Behaviour {
     pub read_error: Option<(u16, Value)>,
     /// The bearer token the mock accepts.
     pub token: String,
+    /// Whether a retry has been invited.
+    pub retry_invited: bool,
+    /// Whether the loan has been reported.
+    pub reported: bool,
 }
 
 impl Default for Behaviour {
@@ -52,6 +56,8 @@ impl Default for Behaviour {
             final_state: "approved",
             read_error: None,
             token: TOKEN.to_owned(),
+            retry_invited: false,
+            reported: false,
         }
     }
 }
@@ -181,8 +187,27 @@ fn handle(stream: TcpStream, calls: &Mutex<Vec<Call>>, state: &Mutex<(Behaviour,
                 json!({"identity": {"id": "i_01jfz3q8w2k7m4n6p8r0s2t4v9", "name": "test agent\u{202E}"}}),
             ),
             ("GET", "/api/v1/status") => (200, json!({"requests": [], "loans": [loan(5)]})),
+            ("POST", "/api/v1/requests/key")
+                if body.get("retry_of").is_some() && !b.retry_invited =>
+            {
+                (
+                    409,
+                    json!({"error": {"code": "retry_not_invited", "message": "no open invitation"}}),
+                )
+            }
             ("POST", "/api/v1/requests/key") | ("POST", "/api/v1/requests/new") => {
                 (201, request("pending"))
+            }
+            ("POST", p) if p == format!("/api/v1/loans/{LOAN_ID}/report") => {
+                if b.reported {
+                    (
+                        409,
+                        json!({"error": {"code": "already_reported", "message": "reported"}}),
+                    )
+                } else {
+                    b.reported = true;
+                    (200, json!({"loan": loan(0), "revocation": "revoked"}))
+                }
             }
             ("GET", p) if p == req_path => {
                 if *polls < b.pending_polls {

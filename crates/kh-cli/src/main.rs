@@ -71,6 +71,14 @@ enum Cmd {
         /// The loan id, l_….
         id: String,
     },
+    /// Say that a loan's key did not work. This ends the loan; a person may then invite one retry.
+    Report {
+        /// The loan id, l_….
+        loan: String,
+        /// What went wrong, in at least 15 characters. Never put the value in it.
+        #[arg(long)]
+        note: String,
+    },
     /// Spend one use: run a command with the value in its environment only.
     Run(RunCmd),
     /// Spend one use: write the value to a new file with mode 0600.
@@ -103,6 +111,9 @@ struct RequestCmd {
     /// Why, in at least 15 characters. Shown to the approver as your claim.
     #[arg(long)]
     why: String,
+    /// Use the retry a person invited after a report: the id of the request whose loan did not work.
+    #[arg(long, value_name = "REQUEST_ID", conflicts_with = "new")]
+    retry_of: Option<String>,
     /// Wait for the decision, as `kh wait` does.
     #[arg(long)]
     wait: bool,
@@ -178,6 +189,19 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             if let Some(k) = &r.key {
                 check_text(TextField::KeyRef, k)?;
             }
+            if let Some(id) = &r.retry_of {
+                parse_request_id(id)?;
+            }
+        }
+        Cmd::Report { loan, note } => {
+            parse_loan_id(loan)?;
+            check_text(TextField::Reason, note)
+                .map_err(|e| Error::Usage(e.to_string().replacen("the reason", "the note", 1)))?;
+            if let Some(why) = kh_cli::secretlike::looks_secret(note) {
+                return Err(Error::Usage(format!(
+                    "the note looks like it holds a secret ({why}); describe what failed without the value"
+                )));
+            }
         }
         Cmd::Run(r) => check_text(TextField::Reason, &r.why)?,
         Cmd::Get(g) => check_text(TextField::Reason, &g.why)?,
@@ -208,6 +232,19 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
         Cmd::Cancel { id } => {
             let (brief, v) = api.cancel(parse_request_id(id)?)?;
             show_request(cli.json, &brief, &v);
+            Ok(0)
+        }
+        Cmd::Report { loan, note } => {
+            let v = api.report(parse_loan_id(loan)?, note)?;
+            if cli.json {
+                output::json(&v);
+            } else {
+                output::line(&format!(
+                    "Loan {} is reported as not working and has ended. A person may invite one retry; \
+                     then ask again with --retry-of and the loan's request id.",
+                    output::clean(loan, 40)
+                ));
+            }
             Ok(0)
         }
         Cmd::Return { id } => {
@@ -297,6 +334,12 @@ fn request(api: &Api, json: bool, r: &RequestCmd) -> Result<i32, Error> {
             duration_secs,
             uses: r.uses,
             reason: &r.why,
+            retry_of: r
+                .retry_of
+                .as_deref()
+                .map(parse_request_id)
+                .transpose()?
+                .map(|id| id.to_string()),
         })?
     };
     if r.wait && brief.state == RequestState::Pending {

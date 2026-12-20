@@ -30,6 +30,7 @@ struct Server {
     /// The origin the browser flows use.
     origin: Url,
     store: kh_store::Store,
+    lending: Arc<dyn kh_server::lending::Lending>,
     real_vault: bool,
     _dir: tempfile::TempDir,
 }
@@ -92,7 +93,7 @@ async fn server() -> Server {
         (l, None)
     };
     let lending = kh_server::lending::start(lending).await.unwrap();
-    let app = App::with_lending(cfg, store.clone(), Some(lending), seal).unwrap();
+    let app = App::with_lending(cfg, store.clone(), Some(lending.clone()), seal).unwrap();
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -105,6 +106,7 @@ async fn server() -> Server {
         api: origin.clone(),
         origin: Url::parse(&origin).unwrap(),
         store,
+        lending,
         real_vault,
         _dir: dir,
     }
@@ -194,6 +196,7 @@ async fn kh_against_the_real_server() {
     let req = json_out(&kh(&s, &token, &args).await);
     assert_eq!(req["state"], "pending");
     let rid = req["id"].as_str().unwrap().to_owned();
+    let first_rid = rid.clone();
     let approved = owner
         .approve_new_key(&rid, 600, 3, "grafana-reader", "exposed", VALUE)
         .await
@@ -302,6 +305,88 @@ async fn kh_against_the_real_server() {
     .await;
     assert_eq!(o.status.code(), Some(77));
     assert!(text(&o.stderr).contains("too_long"), "{}", text(&o.stderr));
+
+    // The key did not work: report the spent loan, once.
+    let spent = loan["id"].as_str().unwrap().to_owned();
+    let note = "Grafana answered 401 to the dashboard export";
+    let o = kh(&s, &token, &["report", &spent, "--note", note]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = kh(&s, &token, &["report", &spent, "--note", note]).await;
+    assert_eq!(o.status.code(), Some(77));
+    assert!(
+        text(&o.stderr).contains("already reported"),
+        "{}",
+        text(&o.stderr)
+    );
+    let o = kh(
+        &s,
+        &token,
+        &[
+            "report",
+            &spent,
+            "--note",
+            "it failed with s3cr3tV4lue9aBcDeFgHiJkL",
+        ],
+    )
+    .await;
+    assert_eq!(o.status.code(), Some(2));
+
+    // No retry until a person invites one; then the retry is a normal request.
+    let retry = [
+        "request",
+        "grafana-reader",
+        "--for",
+        "5m",
+        "--uses",
+        "1",
+        "--why",
+        WHY,
+        "--retry-of",
+        &first_rid,
+    ];
+    let o = kh(&s, &token, &retry).await;
+    assert_eq!(o.status.code(), Some(77), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr).contains("invite one retry"),
+        "{}",
+        text(&o.stderr)
+    );
+    let person: String = sqlx::query_scalar("SELECT id FROM persons")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    s.lending
+        .invite_retry(
+            kh_core::LoanId::parse(&spent).unwrap(),
+            kh_core::PersonId::parse(&person).unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut args = retry.to_vec();
+    args.push("--json");
+    let req = json_out(&kh(&s, &token, &args).await);
+    assert_eq!(req["retry_of"], first_rid.as_str());
+    let rid = req["id"].as_str().unwrap().to_owned();
+    owner.approve(&rid, 300, 1).await.unwrap();
+    let o = kh(
+        &s,
+        &token,
+        &[
+            "run",
+            "grafana-reader",
+            "--why",
+            WHY,
+            "--",
+            "sh",
+            "-c",
+            r#"test -n "$KH_SECRET""#,
+        ],
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    // The invitation was used: a second retry is not invited.
+    let o = kh(&s, &token, &retry).await;
+    assert_eq!(o.status.code(), Some(77));
 
     // Ask and cancel.
     let req = json_out(
