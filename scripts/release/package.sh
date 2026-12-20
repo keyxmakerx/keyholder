@@ -71,9 +71,30 @@ tar_bin=tar
 if command -v gtar >/dev/null; then tar_bin=gtar; fi
 case "$target" in
   *windows*)
-    touch -d "@$epoch" "$stage/$name" "$stage/$name"/*
-    (cd "$stage" && zip -X -q -r "$PWD/$name.zip" "$name")
-    mv "$stage/$name.zip" "$out/"
+    # Windows runners have no zip(1), but they have Python. Its zipfile writes entries in the order given, with
+    # the time and attributes given, so sorted names and a fixed time make the same archive every time.
+    # `python` first: on Windows runners `python3` can be the Microsoft Store stub.
+    py=python
+    command -v "$py" >/dev/null || py=python3
+    "$py" - "$stage" "$name" "$epoch" "$out/$name.zip" <<'PY'
+import os, sys, time, zipfile
+stage, name, epoch, dest = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+# Zip times start in 1980 and have no time zone; use the commit time in UTC.
+when = max(time.gmtime(epoch)[:6], (1980, 1, 1, 0, 0, 0))
+root = os.path.join(stage, name)
+with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    d = zipfile.ZipInfo(name + "/", when)
+    d.external_attr = (0o40755 << 16) | 0x10
+    d.create_system = 3
+    z.writestr(d, b"")
+    for f in sorted(os.listdir(root)):
+        info = zipfile.ZipInfo(name + "/" + f, when)
+        info.external_attr = 0o100644 << 16
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.create_system = 3
+        with open(os.path.join(root, f), "rb") as src:
+            z.writestr(info, src.read(), compresslevel=9)
+PY
     ;;
   *)
     "$tar_bin" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" -C "$stage" -cf - "$name" \
