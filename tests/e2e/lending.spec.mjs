@@ -1,6 +1,6 @@
 // Lending in Chromium with a CDP virtual authenticator and a real OpenBao: raise a ceiling with a passkey,
 // lower it without one, approve a new-key request on the card, let the agent read it, and take it back from
-// Now, then shut it all down and reopen with a passkey. Run through with-openbao.sh, which starts the vault; without it this file skips.
+// Now, add a key and replace its value, then shut it all down and reopen with a passkey. Run through with-openbao.sh, which starts the vault; without it this file skips.
 
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
@@ -28,6 +28,8 @@ const ENV = {
 };
 const REASON = "export the uptime dashboards for the nightly backup";
 const VALUE = "e2e-grafana-value-7f3a-c91e-0b2d";
+const FIRST_VALUE = "e2e-forge-first-value-2c8e-41aa";
+const NEW_VALUE = "e2e-forge-new-value-9b17-d3f0";
 
 // KH_E2E_SHOTS=dir saves screenshots of each screen along the way, for review.
 const SHOTS = process.env.KH_E2E_SHOTS;
@@ -40,7 +42,7 @@ async function shot(page, name) {
   await page.setViewportSize(size);
 }
 
-const secrets = [VALUE];
+const secrets = [VALUE, FIRST_VALUE, NEW_VALUE];
 let server;
 let hook;
 
@@ -237,6 +239,41 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   expect(after.status).toBe(409);
   expect(after.json.error.code).toBe("no_usable_loan");
 
+  // Add a key on the Keys screen: no passkey. Then replace its value: one signature. A loan of it
+  // then reads the new value from the vault.
+  await page.getByRole("link", { name: "Keys" }).click();
+  await page.getByRole("link", { name: "Add a key" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("e2e/forge");
+  await page.getByLabel("Kind").selectOption("api_key");
+  await page.getByLabel("Value", { exact: true }).fill(FIRST_VALUE);
+  await shot(page, "key-new");
+  await page.getByRole("button", { name: "Add the key" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/keys`);
+  await expect(page.getByRole("table")).toContainText("e2e/forge");
+  expect(await signs()).toBe(before + 2);
+  await page.getByRole("link", { name: "Replace value of e2e/forge" }).click();
+  await page.getByLabel("New value").fill(NEW_VALUE);
+  await shot(page, "key-replace");
+  await page.getByRole("button", { name: "Replace with passkey" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/keys`);
+  expect(await signs()).toBe(before + 3);
+  // Let Build box ask for it: adding a key to its scope raises the ceiling, so one more tap.
+  await page.getByRole("link", { name: "Identities" }).click();
+  await page.getByRole("link", { name: "Build box" }).click();
+  await page.getByLabel(/e2e\/forge/).check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(async () => (await ceiling()).scope.keys.length).toBe(1);
+  expect(await signs()).toBe(before + 4);
+  const forge = await ai.post("/api/v1/requests/key", { key: "e2e/forge", duration_secs: 300, uses: 1, reason: REASON });
+  expect(forge.status).toBe(201);
+  await page.goto(`${ORIGIN}/requests/${forge.json.id}`);
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/`);
+  expect(await signs()).toBe(before + 5);
+  const fresh = await ai.post("/api/v1/read", { key: "e2e/forge", reason: REASON });
+  expect(fresh.status).toBe(200);
+  expect(fresh.json.fields).toEqual({ value: NEW_VALUE });
+
   // A second request, declined from its card with no passkey.
   const again = await ai.post("/api/v1/requests/new", {
     service: "Grafana",
@@ -260,14 +297,14 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.mouse.down();
   await expect(page.getByText("Lending is shut down.")).toBeVisible({ timeout: 10_000 });
   await page.mouse.up();
-  expect(await signs()).toBe(before + 2);
+  expect(await signs()).toBe(before + 5);
   expect((await ai.get("/api/v1/whoami")).json.lending.open).toBe(false);
   await shot(page, "now-shut-down");
 
   // Reopen lending: one passkey signature.
   await page.getByRole("button", { name: "Reopen lending with passkey" }).click();
   await expect(page.getByRole("button", { name: "Reopen lending with passkey" })).toHaveCount(0);
-  expect(await signs()).toBe(before + 3);
+  expect(await signs()).toBe(before + 6);
   // The vault stays sealed until its operator unseals it, and the vault's own banner says so.
   await expect
     .poll(async () => {
@@ -282,7 +319,7 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.getByRole("button", { name: "Resume with passkey" }).click();
   await expect(page.getByRole("button", { name: "Resume with passkey" })).toHaveCount(0);
   await expect(page.locator(".kh-status")).toHaveText("Active");
-  expect(await signs()).toBe(before + 4);
+  expect(await signs()).toBe(before + 7);
 
   expect(problems).toEqual([]);
   const verify = cli(["verify"]);

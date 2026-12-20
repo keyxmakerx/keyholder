@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-ident-head">
+  <div class="kh-stack">
+    <p class="kh-eyebrow"><a href="/keys">Keys</a> / add a key</p>
+    <h1>Add a key</h1>
+    <p class="kh-muted">The value goes straight to the vault and is never shown again. Nothing is lent until you approve a request for it.</p>
+  </div>
+</div>
+{% if let Some(e) = error %}<div class="kh-flag" role="alert" id="error">{{ e }}</div>{% else %}<div class="kh-flag" role="alert" id="error" hidden></div>{% endif %}
+
+<form method="post" action="/keys" class="kh-stack" id="new-key" autocomplete="off">
+  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+  <div class="kh-field">
+    <label for="k-name">Name</label>
+    <input id="k-name" name="name" type="text" maxlength="120" value="{{ name }}" required spellcheck="false">
+    <p class="kh-hint">Agents ask for the key by this name.</p>
+  </div>
+  <div class="kh-field">
+    <label for="k-folder">Folder</label>
+    <select id="k-folder" name="folder">
+      <option value="">No folder</option>
+      {% for f in folders %}<option value="{{ f.id }}"{% if f.selected %} selected{% endif %}>{{ f.name }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="kh-field">
+    <label for="k-kind">Kind</label>
+    <select id="k-kind" name="kind">
+      {% for k in kinds %}<option value="{{ k.value }}"{% if k.selected %} selected{% endif %}>{{ k.label }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="kh-field">
+    <label for="k-desc">What it can do <span class="kh-muted">(optional)</span></label>
+    <input id="k-desc" name="description" type="text" maxlength="1000" value="{{ description }}">
+    <p class="kh-hint">Shown on every request for it, so you know what you are lending.</p>
+  </div>
+  <fieldset class="kh-stack">
+    <legend class="kh-eyebrow">Tier</legend>
+    <p><span class="kh-tier kh-tier--exposed">Exposed</span> <span class="kh-muted">The agent sees the value when it reads. Brokered and Minted keys come with brokering and issuers.</span></p>
+  </fieldset>
+  <fieldset class="kh-stack">
+    <legend class="kh-eyebrow">Value</legend>
+    <div class="kh-choices">
+      <label class="kh-choice">
+        <span class="kh-choice__top"><input type="radio" name="value_source" value="entered"{% if !generated %} checked{% endif %}> I give the value</span>
+        <small>Paste it from the service.</small>
+      </label>
+      <label class="kh-choice">
+        <span class="kh-choice__top"><input type="radio" name="value_source" value="generated"{% if generated %} checked{% endif %}> Generate one</span>
+        <small>Keyholder makes a random value, for a service where the agent sets it.</small>
+      </label>
+    </div>
+    <div class="kh-field" id="k-user-field">
+      <label for="k-user">Username <span class="kh-muted">(for a username and password)</span></label>
+      <input id="k-user" name="username" type="text" maxlength="200" spellcheck="false">
+    </div>
+    <div class="kh-field" id="k-value-field">
+      <label for="k-value">Value</label>
+      <input id="k-value" name="value" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="kh-field" id="k-pass-field">
+      <label for="k-pass">Password <span class="kh-muted">(for a username and password)</span></label>
+      <input id="k-pass" name="password" type="password" autocomplete="off" spellcheck="false">
+    </div>
+  </fieldset>
+  <label class="kh-check"><input name="admin" type="checkbox"{% if admin %} checked{% endif %}><span>This is admin access<small>Only identities allowed admin keys can be lent it.</small></span></label>
+  <div class="kh-row"><button class="kh-btn kh-btn--solid" type="submit" id="add-key">Add the key</button><a class="kh-btn kh-btn--quiet" href="/keys">Cancel</a></div>
+</form>
+{% endblock %}

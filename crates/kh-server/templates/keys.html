@@ -6,6 +6,7 @@
     <h1>Keys</h1>
     <p class="kh-muted">{{ summary }}</p>
   </div>
+  <div class="kh-row"><a class="kh-btn kh-btn--solid" href="/keys/new">Add a key</a></div>
 </div>
 
 <section class="kh-panel" aria-labelledby="tiers-h">
@@ -34,12 +35,8 @@
         <td class="kh-date">{{ k.last_lent }}</td>
         <td class="kh-date">{{ k.rotated }}</td>
         <td>{% for (t, needs) in k.tags %}<span class="kh-tag{% if *needs %} kh-tag--needs{% endif %}">{{ t }}</span> {% endfor %}
-          {% if k.rotate %}
-          <form method="post" action="/keys/{{ k.id }}/rotated">
-            <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-            <input type="hidden" name="back" value="/keys">
-            <button class="kh-btn kh-btn--small" type="submit">Mark rotated<span class="kh-visually-hidden"> {{ k.name }}</span></button>
-          </form>
+          {% if k.replace %}
+          <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/replace">Replace value<span class="kh-visually-hidden"> of {{ k.name }}</span></a>
           {% endif %}
         </td>
       </tr>

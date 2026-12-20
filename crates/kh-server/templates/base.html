@@ -24,7 +24,7 @@
     <nav class="kh-nav" aria-label="Main">
       <a href="/"{% if c.page == "home" %} aria-current="page"{% endif %}>Now</a>
       <a href="/requests"{% if c.page == "requests" || c.page == "request" %} aria-current="page"{% endif %}>Requests{% if c.waiting > 0 %} <span class="kh-count" aria-label="{{ c.waiting }} waiting">{{ c.waiting }}</span>{% endif %}</a>
-      <a href="/keys"{% if c.page == "keys" %} aria-current="page"{% endif %}>Keys</a>
+      <a href="/keys"{% if c.page == "keys" || c.page == "key-new" || c.page == "key-replace" %} aria-current="page"{% endif %}>Keys</a>
       <a href="/identities"{% if c.page == "identities" || c.page == "identity" %} aria-current="page"{% endif %}>Identities</a>
       <a href="/settings"{% if c.page == "settings" %} aria-current="page"{% endif %}>Settings</a>
     </nav>

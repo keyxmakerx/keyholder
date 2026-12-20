@@ -74,6 +74,26 @@ failed loan (`retry_of`, `failed_loan`, `failed_duration_secs`, `failed_uses`, `
 `failed_note`) and what changed since it was made (`ceiling_changed_since`, `key_rotated_since`,
 `changed_since`). The database refuses any second use, any change to an invitation or report, and any delete.
 
+## Adding keys and replacing values
+
+**Add a key** (`GET /keys/new`, `POST /keys`) is a plain form with no passkey, because nothing is lent without
+an approval. It takes a name, folder, kind, description, admin flag and a value, either entered or generated
+(a generated login keeps its username and gets a random password). Only Exposed keys can be added until
+brokering and issuers exist. `Lender::add_key` holds the write transaction while the vault writes the value,
+so a value the vault does not take leaves no key row and no `key.created` event.
+
+**Replace value** (`GET /keys/{id}/replace`) is the `key.replace_value` step-up, because a swapped value can
+send an agent somewhere else. The terms are the key's id, name, folder, tier and current `rotated_at`, so a
+proof is spent once the key is rotated. The value comes only with the finish (`takes_value`), and
+`after_commit` calls `Lender::replace_value`, which checks the proof again, refuses while any loan of the key is
+open, and writes the vault while holding the transaction. On success the key is rotated now, no longer counts as
+read since rotation, and `key.value_replaced` records the step-up. If the vault refuses, nothing changes. This
+replaces the old bare "Mark rotated" button: marking a key rotated without its new value would leave a dead
+value in the vault.
+
+Neither value is stored in the database, an event or a log; `kh-noleak` plants both, including the attempts
+the vault refused, and the real-vault scenario checks the vault's audit log after a replacement.
+
 ## Tests
 
 `crates/kh-testkit` is test-only (`publish = false`, used only as a dev-dependency). It has a software P-256
