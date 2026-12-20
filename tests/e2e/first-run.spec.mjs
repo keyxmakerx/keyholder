@@ -1,5 +1,5 @@
 // The zero-CLI first run in Chromium with a CDP virtual authenticator: a new, uninitialised OpenBao, set up from the
-// wizard (3 unseal keys, 2 needed), then the owner, alerts, recovery and an identity, an approved loan the agent
+// wizard (3 unseal keys, 2 needed, one typed back), then the owner, alerts, recovery and an identity, an approved loan the agent
 // reads, a shutdown that seals the vault, and an unseal from the Now page with two of the keys. Run through
 // with-openbao.sh, which starts the vaults; without it this file skips.
 
@@ -147,7 +147,15 @@ test("a new vault set up from the wizard, a loan, and an unseal from Now", async
   const keys = (await page.locator("#unseal-keys li").allTextContents()).map((k) => k.trim());
   expect(keys).toHaveLength(3);
   secrets.push(...keys);
-  await page.getByLabel("I printed or saved the unseal keys").check();
+  // Prove the keys are saved by typing one back; the page asks for a random one.
+  await page.getByRole("link", { name: "I saved them" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/setup/vault/confirm`);
+  await expect(page.locator("#unseal-keys")).toHaveCount(0);
+  const ask = Number(await page.locator("#share").getAttribute("data-ask"));
+  await page.getByLabel(`Key ${ask}`).fill(keys[ask % 3]);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("alert")).toContainText(`That is not key ${ask}`);
+  await page.getByLabel(`Key ${ask}`).fill(keys[ask - 1]);
   await page.getByRole("button", { name: "Continue" }).click();
   // The server restarts in place with its new tokens, and the wizard goes on.
   await expect(page).toHaveURL(`${ORIGIN}/setup/owner`, { timeout: 30_000 });

@@ -45,19 +45,22 @@ open Keyholder, and step 1 of the wizard is **Set up the vault**:
 
 1. Pick how many unseal keys to make and how many open the vault (3 and 2 by default). With more than one key,
    at least 2 must be needed, so one lost sheet does not open the vault.
-2. Keyholder initialises the vault and shows the keys **once**, on a sheet you can print. It never stores them.
+2. Keyholder initialises the vault and shows the keys on a sheet you can print. It never writes them anywhere.
    Give them to different people or keep them in different places.
-3. In the same step, with the root token held in memory only, Keyholder unseals the vault, lays it out exactly as
-   `setup.sh` does, makes its three tokens, writes them to the secrets volume (owner-only files), and revokes the
-   root token, checking that the vault no longer takes it. Each step is an event in the audit trail; no key or
-   token is.
-4. Tick "I printed or saved the unseal keys" and continue. Keyholder restarts in place with its tokens, and the
-   wizard goes on to the owner's passkey.
+3. In the same step Keyholder unseals the vault and, with its first call, trades the init root token for one that
+   lives at most 15 minutes and cannot be renewed, revoking the init token. With that short token, held in memory
+   only, it lays the vault out exactly as `setup.sh` does, makes its three tokens, writes them to the secrets volume
+   (owner-only files), and revokes it, checking that the vault no longer takes it. Each step is an event in the
+   audit trail; no key or token is.
+4. Press "I saved them" and type back the key it asks for, picked at random. Until you do, the keys stay in memory
+   and on the page, so a closed tab loses nothing; once you do, Keyholder forgets them, restarts in place with its
+   tokens, and the wizard goes on to the owner's passkey.
 
 If a step fails after the vault is initialised, the page still shows the keys and lists what is left. **Try again**
-repeats the remaining steps with the root token still in memory; **Stop** revokes it. If Keyholder stops in between,
-the root token is lost but still valid: make a new one with your unseal keys (`bao operator generate-root`), revoke
-the old one by its accessor, and finish with `setup.sh` below.
+repeats the remaining steps with the short root token still in memory; **Stop** revokes it. If Keyholder stops in
+between, the short token dies on its own within 15 minutes: make a new root token with your unseal keys
+(`bao operator generate-root`) and finish with `setup.sh` below. Only a crash in the very first call after init can
+leave the long-lived init root token valid; revoke it by its accessor with the new root token.
 
 The wizard only initialises a vault nobody has initialised. It is open only before the owner exists, and only to the
 browser that entered the setup code.

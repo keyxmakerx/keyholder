@@ -141,24 +141,49 @@ async fn set_up_a_new_vault_from_the_wizard() {
         assert_eq!(m.permissions().mode() & 0o777, 0o600, "{name}");
         assert!(m.len() > 10, "{name}");
     }
-    // The keys are shown once.
+    // Until one key is typed back, the keys stay in memory and on the page, so a closed tab loses nothing.
     let again = b.get("/setup/vault").await.unwrap();
     assert!(
         again.body.contains(r#"data-state="done""#),
         "{}",
         again.body
     );
-    assert!(keys(&again.body).is_empty());
-    assert!(!again.body.contains(&shares[0]));
-
+    assert_eq!(keys(&again.body), shares);
+    let confirm = b.get("/setup/vault/confirm").await.unwrap();
+    assert!(keys(&confirm.body).is_empty());
+    let ask: usize = {
+        let pat = r#"data-ask=""#;
+        let i = confirm.body.find(pat).expect("no key asked for") + pat.len();
+        confirm.body[i..i + 1].parse().unwrap()
+    };
+    assert!((1..=3).contains(&ask));
+    // A wrong key, even another real one, is refused and nothing restarts.
+    let other = &shares[ask % 3];
+    let wrong = b
+        .post_form("/setup/vault/done", &[("share", other)])
+        .await
+        .unwrap();
+    assert!(
+        wrong.body.contains(&format!("That is not key {ask}")),
+        "{}",
+        wrong.body
+    );
+    assert!(!wrong.body.contains(r#"id="vault-wait""#));
     let done = b
-        .post_form("/setup/vault/done", &[("saved", "yes")])
+        .post_form(
+            "/setup/vault/done",
+            &[("share", &format!(" {} ", shares[ask - 1]))],
+        )
         .await
         .unwrap();
     assert!(done.body.contains(r#"id="vault-wait""#), "{}", done.body);
     tokio::time::timeout(Duration::from_secs(5), reload.notified())
         .await
         .expect("the server was not told to restart");
+    // Typed back, the keys are gone: the page no longer has them.
+    let after = b.get("/setup/vault").await.unwrap();
+    assert!(keys(&after.body).is_empty());
+    assert!(!after.body.contains(&shares[0]));
 
     // The events record each step and none of the keys.
     let kinds: Vec<String> =
@@ -170,9 +195,11 @@ async fn set_up_a_new_vault_from_the_wizard() {
         kinds,
         [
             "vault.initialized",
+            "vault.root_bounded",
             "vault.laid_out",
             "vault.tokens_written",
-            "vault.root_revoked"
+            "vault.root_revoked",
+            "vault.keys_confirmed"
         ],
     );
     drop(store);

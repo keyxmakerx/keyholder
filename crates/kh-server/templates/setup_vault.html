@@ -53,11 +53,27 @@
       <p class="kh-small kh-muted" id="vault-wait-note">If nothing happens, <a href="/setup/owner">continue to the next step</a>.</p>
     </div>
 
+    {% elif mode == "confirm" %}
+    <form method="post" action="/setup/vault/done" class="kh-stack" id="vault-confirm" autocomplete="off">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <p>To show the keys are saved, type key {{ ask }} of {{ total }} from your sheet. After a restart the vault opens
+        only with {{ threshold }} of them, and Keyholder cannot show them again once you continue.</p>
+      <div class="kh-field">
+        <label for="share">Key {{ ask }}</label>
+        <input type="password" id="share" name="share" class="kh-mono" required maxlength="256" autocomplete="off"
+               autocapitalize="off" spellcheck="false" data-ask="{{ ask }}">
+      </div>
+      <div class="kh-form-foot">
+        <a class="kh-btn" href="/setup/vault">Show the keys again</a>
+        <button type="submit" class="kh-btn kh-btn--solid" id="vault-done">Continue</button>
+      </div>
+    </form>
+
     {% elif mode == "status" %}
     {% if !shares.is_empty() %}
     <section class="kh-panel kh-stack" aria-labelledby="keys-h">
       <h2 id="keys-h">Vault unseal keys</h2>
-      <p>Shown only now. Keyholder does not keep them. Any {{ threshold }} of these {{ shares.len() }} keys unseal the
+      <p>Keyholder keeps them in memory only until you type one back, then forgets them. Any {{ threshold }} of these {{ shares.len() }} keys unseal the
         vault at <span class="kh-mono">{{ address }}</span>.</p>
       <ol class="kh-stack" id="unseal-keys">
         {% for k in shares %}<li class="kh-secret kh-mono">{{ k }}</li>{% endfor %}
@@ -74,18 +90,12 @@
       {% if st.no_audit %}<div class="kh-flag"><p>The vault has no audit device, so Keyholder cannot match vault reads
         against approvals. Declare audit devices in the vault's configuration.</p></div>{% endif %}
     </div>
-    <form method="post" action="/setup/vault/done" class="kh-stack kh-noprint">
-      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-      {% if !shares.is_empty() %}
-      <label class="kh-check"><input type="checkbox" name="saved" value="yes" required><span>I printed or saved the unseal keys<small>Continue stays closed until you tick this.</small></span></label>
-      {% else %}
-      <input type="hidden" name="saved" value="yes">
-      {% endif %}
-      <div class="kh-form-foot">
-        {% if !shares.is_empty() %}<button type="button" class="kh-btn" id="print-sheet">Print</button>{% else %}<span></span>{% endif %}
-        <button type="submit" class="kh-btn kh-btn--solid" id="vault-done">Continue</button>
-      </div>
-    </form>
+    <div class="kh-form-foot kh-noprint">
+      {% if !shares.is_empty() %}<button type="button" class="kh-btn" id="print-sheet">Print</button>{% else %}<span></span>{% endif %}
+      <a class="kh-btn kh-btn--solid" href="/setup/vault/confirm" id="vault-saved">I saved them</a>
+    </div>
+    <p class="kh-small kh-muted kh-noprint">Next you type one of the keys back, so Keyholder knows the vault can be opened
+      after a restart. Until then the keys stay on this page.</p>
     {% else %}
     <div class="kh-stack kh-noprint" id="vault-status" data-state="stopped">
       {% if let Some(e) = st.error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}

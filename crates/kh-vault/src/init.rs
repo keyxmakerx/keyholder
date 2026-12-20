@@ -284,6 +284,72 @@ impl RootClient {
         Ok(devices.as_object().is_some_and(|m| !m.is_empty()))
     }
 
+    /// Trades the init root token for a short-lived one: one call makes an orphan token with the `root` policy that
+    /// lives at most `ttl` and cannot be renewed, checks it, then revokes the init root token and confirms the vault
+    /// no longer takes it. A crash after this leaves at worst a root token that dies within `ttl`.
+    ///
+    /// # Errors
+    /// The child could not be made or is not bounded as asked, or the init root still works; `self` is then still
+    /// the init root, so the step can be tried again.
+    pub async fn bounded(
+        &self,
+        config: &VaultConfig,
+        ttl: std::time::Duration,
+    ) -> Result<RootClient, VaultError> {
+        #[derive(Deserialize)]
+        struct Auth {
+            client_token: Zeroizing<String>,
+        }
+        #[derive(Deserialize)]
+        struct Created {
+            auth: Auth,
+        }
+        #[derive(Deserialize)]
+        struct Looked {
+            data: LookedData,
+        }
+        #[derive(Deserialize)]
+        struct LookedData {
+            #[serde(default)]
+            explicit_max_ttl: u64,
+            #[serde(default)]
+            renewable: bool,
+            #[serde(default)]
+            policies: Vec<String>,
+        }
+        let secs = ttl.as_secs();
+        let path = "auth/token/create-orphan";
+        let body = serde_json::to_vec(&json!({
+            "policies": ["root"],
+            "ttl": format!("{secs}s"),
+            "explicit_max_ttl": format!("{secs}s"),
+            "renewable": false,
+            "display_name": "keyholder-setup",
+        }))
+        .map_err(|_| VaultError::Config("cannot encode the request".into()))?;
+        let created: Created = self.0.call_json(Method::POST, path, Some(&body)).await?;
+        let child = RootClient(VaultClient::with_token(
+            config,
+            VaultToken::from_zeroizing(created.auth.client_token),
+        )?);
+        let check = "auth/token/lookup-self";
+        let looked: Looked = child.0.call_json(Method::GET, check, None).await?;
+        let d = looked.data;
+        if d.explicit_max_ttl == 0
+            || d.explicit_max_ttl > secs
+            || d.renewable
+            || !d.policies.iter().any(|p| p == "root")
+        {
+            let _ = child.revoke().await;
+            return Err(VaultError::Response {
+                path: check.into(),
+                what: "the setup root token is not bounded as asked",
+            });
+        }
+        self.revoke().await?;
+        Ok(child)
+    }
+
     /// Waits, up to `limit`, until the vault answers the root token: right after an unseal the vault can take a
     /// few seconds to become active.
     ///

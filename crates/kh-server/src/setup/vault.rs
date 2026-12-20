@@ -36,6 +36,8 @@ use crate::web::{AppState, Chrome, page, see_other};
 
 /// How long to wait for a freshly unsealed vault to answer.
 const ACTIVE_WAIT: Duration = Duration::from_secs(30);
+/// The longest the setup root token lives: the init root token is traded for one this short right away.
+const ROOT_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// The wizard's vault setup: the tokenless client, the work in progress, and the signal that restarts the server.
 pub struct VaultSetup {
@@ -82,10 +84,22 @@ impl VaultSetup {
     }
 }
 
+/// The unseal keys, kept in memory only until the owner types one back.
+struct Keys {
+    shares: Vec<zeroize::Zeroizing<String>>,
+    threshold: u8,
+    /// Which key the owner must type back, from 0.
+    ask: usize,
+    /// SHA-256 of that key.
+    hash: [u8; 32],
+}
+
 /// What is done after `sys/init`. Held in memory only, and only by this process.
 pub struct Work {
-    /// The root token, until it is revoked.
+    /// The root token, until it is revoked: the init root until [`RootClient::bounded`] trades it for a short one.
     root: Option<RootClient>,
+    bounded: bool,
+    keys: Option<Keys>,
     unsealed: bool,
     laid_out: bool,
     tokens: Option<Tokens>,
@@ -100,6 +114,8 @@ impl fmt::Debug for Work {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Work")
             .field("root", &self.root.as_ref().map(|_| "redacted"))
+            .field("bounded", &self.bounded)
+            .field("keys", &self.keys.as_ref().map(|_| "redacted"))
             .field("laid_out", &self.laid_out)
             .field("written", &self.written)
             .field("error", &self.error)
@@ -108,10 +124,25 @@ impl fmt::Debug for Work {
 }
 
 impl Work {
-    /// Work for a vault that `sys/init` just answered.
-    pub fn new(root: RootClient) -> Self {
+    /// Work for a vault that `sys/init` just answered. One key, picked at random, is the one to type back.
+    fn new(root: Option<RootClient>, init: &Initialized) -> Self {
+        let n = init.shares.len().max(1);
+        let ask = usize::from(crate::util::random_bytes::<1>()[0]) % n;
+        let hash = crate::util::sha256(
+            init.shares
+                .get(ask)
+                .map(|k| k.as_bytes())
+                .unwrap_or_default(),
+        );
         Self {
-            root: Some(root),
+            root,
+            bounded: false,
+            keys: Some(Keys {
+                shares: init.shares.clone(),
+                threshold: init.threshold,
+                ask,
+                hash,
+            }),
             unsealed: false,
             laid_out: false,
             tokens: None,
@@ -124,6 +155,11 @@ impl Work {
     /// Every step is done: the tokens are on disk and root is revoked.
     pub fn done(&self) -> bool {
         self.written && self.root.is_none()
+    }
+
+    /// The owner typed a key back, so the keys are gone from memory.
+    pub fn confirmed(&self) -> bool {
+        self.keys.is_none()
     }
 
     /// The steps still to do, in words.
@@ -140,6 +176,9 @@ impl Work {
         }
         if self.root.is_some() {
             left.push("Revoke the root token");
+        }
+        if self.keys.is_some() && self.done() {
+            left.push("Type back one unseal key, to show it is saved");
         }
         left
     }
@@ -222,6 +261,26 @@ async fn steps(setup: &VaultSetup, w: &mut Work, store: &Store) -> Result<(), Fa
     root.wait_active(ACTIVE_WAIT)
         .await
         .map_err(fail("reach the unsealed vault"))?;
+    if !w.bounded {
+        let short = root
+            .bounded(&setup.cfg.vault, ROOT_TTL)
+            .await
+            .map_err(fail("trade the root token for a short-lived one"))?;
+        w.root = Some(short);
+        w.bounded = true;
+        store
+            .append_event(ev(
+                "vault.root_bounded",
+                Actor::System,
+                None,
+                json!({ "ttl_secs": ROOT_TTL.as_secs() }),
+            ))
+            .await
+            .map_err(store_err)?;
+    }
+    let Some(root) = w.root.as_ref() else {
+        return Ok(());
+    };
     if !w.laid_out {
         root.lay_out().await.map_err(fail("lay out the vault"))?;
         w.no_audit = !root
@@ -280,6 +339,7 @@ pub fn routes() -> Router<AppState> {
         .route("/setup/vault/init", post(init))
         .route("/setup/vault/retry", post(retry))
         .route("/setup/vault/abandon", post(abandon))
+        .route("/setup/vault/confirm", get(confirm_page))
         .route("/setup/vault/done", post(done))
         .route("/setup/vault/ready", get(ready))
 }
@@ -313,12 +373,15 @@ struct VaultPage<'a> {
     steps: Vec<StepView>,
     address: String,
     secrets_dir: String,
-    /// `choose`, `initialized`, `unreachable`, `status` or `wait`.
+    /// `choose`, `initialized`, `unreachable`, `status`, `confirm` or `wait`.
     mode: &'static str,
     error: Option<String>,
-    /// The unseal keys, only in the answer to `sys/init`.
+    /// The unseal keys, shown until the owner types one back.
     shares: Vec<&'a str>,
     threshold: u8,
+    total: usize,
+    /// The key to type back, counted from 1.
+    ask: usize,
     status: Option<StatusView>,
     max_shares: u8,
 }
@@ -364,9 +427,23 @@ impl<'a> VaultPage<'a> {
             error: None,
             shares: Vec::new(),
             threshold: 0,
+            total: 0,
+            ask: 0,
             status: None,
             max_shares: MAX_SHARES,
         })
+    }
+
+    /// Fills in the work's state and, until one is typed back, its keys.
+    fn with_work(mut self, w: &'a Work) -> Self {
+        if let Some(k) = &w.keys {
+            self.shares = k.shares.iter().map(|x| x.as_str()).collect();
+            self.threshold = k.threshold;
+            self.total = k.shares.len();
+            self.ask = k.ask + 1;
+        }
+        self.status = Some(StatusView::of(w));
+        self
     }
 }
 
@@ -381,8 +458,7 @@ async fn vault_page(State(app): State<AppState>, s: Session) -> AppResult<Respon
         ));
     };
     if let Some(w) = work.as_ref() {
-        let mut p = VaultPage::new(&app, &s, &vs, "status").await?;
-        p.status = Some(StatusView::of(w));
+        let p = VaultPage::new(&app, &s, &vs, "status").await?.with_work(w);
         return page(&p);
     }
     drop(work);
@@ -440,11 +516,11 @@ async fn init(
             json!({ "shares": f.shares, "threshold": f.threshold }),
         ))
         .await?;
-    // From here on the keys exist only in this answer, so every failure below still shows them.
+    // From here on the keys exist only in memory, so every failure below still shows them.
     let mut w = match initialized.root_client(&vs.cfg.vault) {
-        Ok(root) => Work::new(root),
+        Ok(root) => Work::new(Some(root), &initialized),
         Err(e) => {
-            let mut w = Work::new_without_root();
+            let mut w = Work::new(None, &initialized);
             w.error = Some(format!("Could not use the root token: {e}."));
             w
         }
@@ -458,30 +534,9 @@ async fn init(
             Err(e) => w.error = Some(format!("Could not unseal the vault: {e}.")),
         }
     }
-    let mut p = VaultPage::new(&app, &s, &vs, "status").await?;
-    p.shares = initialized.shares.iter().map(|k| k.as_str()).collect();
-    p.threshold = initialized.threshold;
-    p.status = Some(StatusView::of(&w));
-    *work = Some(w);
-    let resp = page(&p);
-    drop(p);
     drop(initialized);
-    resp
-}
-
-impl Work {
-    /// Work whose root token could not be used: nothing can be done from here.
-    fn new_without_root() -> Self {
-        Self {
-            root: None,
-            unsealed: false,
-            laid_out: false,
-            tokens: None,
-            written: false,
-            no_audit: false,
-            error: None,
-        }
-    }
+    let w = work.insert(w);
+    page(&VaultPage::new(&app, &s, &vs, "status").await?.with_work(w))
 }
 
 fn sentence(e: &VaultError) -> String {
@@ -542,31 +597,62 @@ async fn abandon(State(app): State<AppState>, s: Session) -> AppResult<Response>
     Ok(see_other("/setup/vault"))
 }
 
+/// Asks for one key back, without showing them.
+async fn confirm_page(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+    let vs = match setup_session(&app, &s).await? {
+        Ok(v) => v,
+        Err(r) => return Ok(r),
+    };
+    let Ok(work) = vs.work.try_lock() else {
+        return Err(AppError::Conflict("Vault setup is still running.".into()));
+    };
+    let Some(w) = work.as_ref().filter(|w| w.done() && !w.confirmed()) else {
+        return Ok(see_other("/setup/vault"));
+    };
+    let mut p = VaultPage::new(&app, &s, &vs, "confirm").await?.with_work(w);
+    p.shares.clear();
+    page(&p)
+}
+
 #[derive(Deserialize)]
-struct SavedForm {
+struct ConfirmForm {
     #[serde(default)]
-    saved: Option<String>,
+    share: String,
 }
 
 async fn done(
     State(app): State<AppState>,
     s: Session,
-    Form(f): Form<SavedForm>,
+    Form(f): Form<ConfirmForm>,
 ) -> AppResult<Response> {
+    use subtle::ConstantTimeEq as _;
     let vs = match setup_session(&app, &s).await? {
         Ok(v) => v,
         Err(r) => return Ok(r),
     };
-    if f.saved.as_deref() != Some("yes") {
-        return Err(AppError::bad(
-            "Tick the box to say you saved the unseal keys.",
-        ));
-    }
-    let Ok(work) = vs.work.try_lock() else {
+    let Ok(mut work) = vs.work.try_lock() else {
         return Err(AppError::Conflict("Vault setup is still running.".into()));
     };
-    if !work.as_ref().is_some_and(Work::done) {
+    let Some(w) = work.as_mut().filter(|w| w.done()) else {
         return Ok(see_other("/setup/vault"));
+    };
+    let share = zeroize::Zeroizing::new(f.share);
+    if let Some(k) = &w.keys {
+        let typed = crate::util::sha256(share.trim().as_bytes());
+        if !bool::from(typed.as_slice().ct_eq(&k.hash)) {
+            let mut p = VaultPage::new(&app, &s, &vs, "confirm").await?.with_work(w);
+            p.shares.clear();
+            p.error = Some(format!(
+                "That is not key {}. Check the sheet you saved and type key {} exactly.",
+                p.ask, p.ask
+            ));
+            return page(&p);
+        }
+        // Proven saved: the keys leave memory now.
+        w.keys = None;
+        app.store
+            .append_event(ev("vault.keys_confirmed", Actor::System, None, json!({})))
+            .await?;
     }
     drop(work);
     tracing::info!("vault setup done; restarting with the new vault token");
