@@ -30,7 +30,6 @@ struct Server {
     /// The origin the browser flows use.
     origin: Url,
     store: kh_store::Store,
-    lending: Arc<dyn kh_server::lending::Lending>,
     real_vault: bool,
     _dir: tempfile::TempDir,
 }
@@ -106,7 +105,6 @@ async fn server() -> Server {
         api: origin.clone(),
         origin: Url::parse(&origin).unwrap(),
         store,
-        lending,
         real_vault,
         _dir: dir,
     }
@@ -351,17 +349,7 @@ async fn kh_against_the_real_server() {
         "{}",
         text(&o.stderr)
     );
-    let person: String = sqlx::query_scalar("SELECT id FROM persons")
-        .fetch_one(s.store.pool())
-        .await
-        .unwrap();
-    s.lending
-        .invite_retry(
-            kh_core::LoanId::parse(&spent).unwrap(),
-            kh_core::PersonId::parse(&person).unwrap(),
-        )
-        .await
-        .unwrap();
+    owner.invite_retry(&spent).await.unwrap();
     let mut args = retry.to_vec();
     args.push("--json");
     let req = json_out(&kh(&s, &token, &args).await);
