@@ -557,6 +557,24 @@ impl Owner {
             .await?;
         r.ok_json()
     }
+
+    /// Presses "Allow one retry" on a loan its agent reported as not working
+    /// (`POST /loans/{id}/retry`). No passkey: the retry is still a request a person approves.
+    ///
+    /// # Errors
+    ///
+    /// The server did not send the owner back to the Now screen.
+    pub async fn invite_retry(&mut self, loan: &str) -> anyhow::Result<()> {
+        self.browser.get("/").await?;
+        let r = self
+            .browser
+            .post_form(&format!("/loans/{loan}/retry"), &[])
+            .await?;
+        if r.status != StatusCode::SEE_OTHER || r.location() != "/" {
+            bail!("the retry invitation was refused: {} {}", r.status, r.body);
+        }
+        Ok(())
+    }
 }
 
 /// A ceiling that lets an identity ask for the keys in `keys` and for new keys of `new_kinds`,

@@ -133,19 +133,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // "Reopen lending" on the shut-down banner: it gives access back, so it needs a passkey.
-  const reopen = $("reopen");
-  if (reopen) {
-    reopen.addEventListener("click", async () => {
+  // The halt banner's button: "Reopen lending" after a shut-down, "Acknowledge" after vault drift. Both give
+  // access back, so both need a passkey. The action name comes from the server's own page.
+  const haltAction = $("halt-action");
+  if (haltAction) {
+    haltAction.addEventListener("click", async () => {
       KH.clearError();
-      busy(reopen, true);
+      busy(haltAction, true);
       try {
-        await stepUp("lending.reopen", null, {}, { box: "reopen-terms", list: "reopen-terms-list" });
+        await stepUp(haltAction.dataset.action, null, {}, { box: "halt-terms", list: "halt-terms-list" });
         window.location.reload();
       } catch (e) {
         KH.showError(e);
       } finally {
-        busy(reopen, false);
+        busy(haltAction, false);
       }
     });
   }
@@ -193,6 +194,49 @@ document.addEventListener("DOMContentLoaded", () => {
           await stepUp("request.approve", form.dataset.request, input, opts);
           if ($("nk-value")) $("nk-value").value = "";
           window.location.assign("/");
+        } catch (e) {
+          KH.showError(e);
+        } finally {
+          busy(btn, false);
+        }
+      });
+    }
+  }
+
+  if (page === "key-new") {
+    // Show only the value fields that fit the kind and where the value comes from.
+    const kind = $("k-kind");
+    const sync = () => {
+      const login = kind.value === "login";
+      const c = document.querySelector('input[name="value_source"]:checked');
+      const entered = !c || c.value === "entered";
+      $("k-user-field").hidden = !login;
+      $("k-value-field").hidden = login || !entered;
+      $("k-pass-field").hidden = !login || !entered;
+    };
+    kind.addEventListener("change", sync);
+    for (const r of document.querySelectorAll('input[name="value_source"]')) r.addEventListener("change", sync);
+    sync();
+  }
+
+  if (page === "key-replace") {
+    const form = $("replace");
+    if (form) {
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        KH.clearError();
+        const btn = $("replace-btn");
+        let value;
+        if (form.dataset.login === "1") {
+          value = JSON.stringify({ username: $("r-user").value, password: $("r-pass").value });
+        } else {
+          value = $("r-value").value;
+        }
+        busy(btn, true);
+        try {
+          await stepUp("key.replace_value", form.dataset.key, {}, { value, box: "replace-terms", list: "replace-terms-list" });
+          for (const id of ["r-value", "r-pass"]) if ($(id)) $(id).value = "";
+          window.location.assign("/keys");
         } catch (e) {
           KH.showError(e);
         } finally {

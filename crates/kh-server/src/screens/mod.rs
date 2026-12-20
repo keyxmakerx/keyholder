@@ -34,9 +34,10 @@ pub fn routes() -> Router<AppState> {
         .route("/requests/{id}/decline", post(requests::decline))
         .route("/loans/{id}/take-back", post(now::take_back))
         .route("/loans/{id}/retry", post(now::invite_retry))
-        .route("/keys/{id}/rotated", post(keys::mark_rotated))
+        .route("/keys/new", get(keys::new_form))
+        .route("/keys/{id}/replace", get(keys::replace_page))
         .route("/shutdown", post(now::shut_down))
-        .route("/keys", get(keys::list))
+        .route("/keys", get(keys::list).post(keys::add))
         .route("/identities", get(identities::list))
         .route("/identities/{id}", get(identities::show))
         .route("/identities/{id}/ceiling", post(identities::lower))
@@ -85,11 +86,20 @@ pub fn lending(app: &AppState) -> AppResult<&Arc<dyn Lending>> {
 
 /// Why lending is stopped, for the halts these screens own. A sealed or unreachable vault has
 /// its own banner (the seal watcher's), so those give `None` here.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct HaltView {
     pub text: &'static str,
-    /// Lending was shut down, so the banner offers "Reopen lending" (a passkey step-up).
-    pub reopen: bool,
+    /// What the vault drift check found, for a drift halt.
+    pub detail: Option<String>,
+    /// The step-up that ends the halt, and its button: "Reopen lending" after a shut-down,
+    /// "Acknowledge" after drift. Both give access back, so both need a passkey.
+    pub action: Option<HaltAction>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HaltAction {
+    pub name: &'static str,
+    pub label: &'static str,
 }
 
 pub async fn halt_note(app: &AppState) -> Option<HaltView> {
@@ -97,11 +107,28 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
     match l.halted().await {
         Ok(Some(Halt::ShutDown)) => Some(HaltView {
             text: "Lending is shut down. Every loan was taken back and every identity paused. Nothing is lent until you reopen lending, and each identity stays paused until you resume it.",
-            reopen: true,
+            detail: None,
+            action: Some(HaltAction {
+                name: "lending.reopen",
+                label: "Reopen lending with passkey",
+            }),
         }),
         Ok(Some(Halt::RevocationsPending)) => Some(HaltView {
             text: "Take-backs are still waiting for the vault. Nothing new is lent until they finish.",
-            reopen: false,
+            detail: None,
+            action: None,
+        }),
+        Ok(Some(Halt::VaultDrift)) => Some(HaltView {
+            text: "The vault no longer matches the layout Keyholder expects, so nothing is lent or read. Someone may have changed a policy, the loan role, a mount or an audit device. Check the vault, put it back, then acknowledge. If the difference is still there, the next check halts lending again within a minute.",
+            detail: crate::ops::drift_halt(&app.store)
+                .await
+                .ok()
+                .flatten()
+                .map(|d| d.summary),
+            action: Some(HaltAction {
+                name: "vault.drift_ack",
+                label: "I checked the vault: acknowledge with passkey",
+            }),
         }),
         Ok(_) => None,
         Err(e) => {
@@ -109,6 +136,14 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
             None
         }
     }
+}
+
+/// The standing warning for a server with no observer token: the drift check, a control in the
+/// threat model, is not running.
+pub fn drift_unchecked(app: &AppState) -> Option<&'static str> {
+    (app.cfg.vault.is_some() && app.cfg.observer.is_none()).then_some(
+        "The vault is not checked for drift: KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE is not set. A changed policy or role would go unnoticed. Give Keyholder the observer token that deploy/openbao/setup.sh makes.",
+    )
 }
 
 /// A tier badge: its class modifier and its word.

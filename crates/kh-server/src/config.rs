@@ -18,6 +18,11 @@ pub struct Config {
     pub vault: Option<kh_vault::VaultConfig>,
     /// The owner's time zone as minutes east of UTC, for a ceiling's hours.
     pub utc_offset_minutes: i32,
+    /// The vault settings for the read-only observer token that runs the drift check. `None` when
+    /// `KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE` is unset: Keyholder runs, and says drift is not checked.
+    pub observer: Option<kh_vault::VaultConfig>,
+    /// Scheduled Raft snapshots, when `KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE` and `KEYHOLDER_SNAPSHOT_DIR` are set.
+    pub snapshots: Option<Snapshots>,
     /// The release's `clients.json`: the SHA-256 of each `kh` build, served at `/api/v1/client`.
     pub clients_file: Option<PathBuf>,
 }
@@ -30,6 +35,15 @@ impl Config {
         let data_dir = std::env::var("KEYHOLDER_DATA_DIR").unwrap_or_else(|_| "/data".into());
         let mut cfg = Self::new(&origin, &bind, data_dir.into())?;
         cfg.vault = vault_from_env(&cfg.data_dir)?;
+        cfg.observer = match env_path("KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE") {
+            Some(t) => Some(other_token(
+                cfg.vault.as_ref(),
+                t,
+                "KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE",
+            )?),
+            None => None,
+        };
+        cfg.snapshots = snapshots_from_env(cfg.vault.as_ref())?;
         cfg.clients_file = std::env::var("KEYHOLDER_CLIENTS_FILE")
             .ok()
             .filter(|s| !s.is_empty())
@@ -56,6 +70,8 @@ impl Config {
             bind,
             data_dir,
             vault: None,
+            observer: None,
+            snapshots: None,
             utc_offset_minutes: 0,
             clients_file: None,
         })
@@ -112,6 +128,72 @@ fn vault_from_env(data_dir: &std::path::Path) -> anyhow::Result<Option<kh_vault:
     vc.validate()
         .map_err(|e| anyhow::anyhow!("vault settings: {e}"))?;
     Ok(Some(vc))
+}
+
+/// Where and how often Raft snapshots are taken.
+#[derive(Clone, Debug)]
+pub struct Snapshots {
+    /// The vault settings with the snapshot-only token.
+    pub vault: kh_vault::VaultConfig,
+    /// `KEYHOLDER_SNAPSHOT_DIR`: the folder a backup tool copies off the host.
+    pub dir: PathBuf,
+    /// `KEYHOLDER_SNAPSHOT_KEEP`, default 14.
+    pub keep: usize,
+    /// `KEYHOLDER_SNAPSHOT_EVERY_HOURS`, default 24.
+    pub every: std::time::Duration,
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var(name)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The lending vault settings with another token file, held to the same rules: in particular the file must not be
+/// inside the data directory.
+fn other_token(
+    vault: Option<&kh_vault::VaultConfig>,
+    token_file: PathBuf,
+    name: &str,
+) -> anyhow::Result<kh_vault::VaultConfig> {
+    let Some(v) = vault else {
+        bail!("{name} needs KEYHOLDER_VAULT_ADDR and KEYHOLDER_VAULT_TOKEN_FILE too");
+    };
+    let mut vc = v.clone();
+    vc.token_file = token_file;
+    vc.validate().map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+    Ok(vc)
+}
+
+fn snapshots_from_env(vault: Option<&kh_vault::VaultConfig>) -> anyhow::Result<Option<Snapshots>> {
+    let token = env_path("KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE");
+    let dir = env_path("KEYHOLDER_SNAPSHOT_DIR");
+    let (token, dir) = match (token, dir) {
+        (None, None) => return Ok(None),
+        (Some(t), Some(d)) => (t, d),
+        _ => bail!(
+            "set both KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE and KEYHOLDER_SNAPSHOT_DIR, or neither"
+        ),
+    };
+    let number = |name: &str, default: u64, max: u64| -> anyhow::Result<u64> {
+        match std::env::var(name).ok().filter(|s| !s.is_empty()) {
+            None => Ok(default),
+            Some(v) => v
+                .parse()
+                .ok()
+                .filter(|n| (1..=max).contains(n))
+                .with_context(|| format!("{name} must be a whole number from 1 to {max}")),
+        }
+    };
+    let keep = usize::try_from(number("KEYHOLDER_SNAPSHOT_KEEP", 14, 1000)?).unwrap_or(14);
+    let hours = number("KEYHOLDER_SNAPSHOT_EVERY_HOURS", 24, 24 * 7)?;
+    Ok(Some(Snapshots {
+        vault: other_token(vault, token, "KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE")?,
+        dir,
+        keep,
+        every: std::time::Duration::from_secs(hours * 3600),
+    }))
 }
 
 impl Config {

@@ -8,6 +8,12 @@
 </section>
 {% endif %}
 {% include "halt.html" %}
+{% if let Some(why) = unchecked %}
+<section class="kh-panel kh-panel--needs" role="status" aria-labelledby="drift-h" data-drift="unchecked">
+  <h2 id="drift-h" class="kh-h">Drift is not checked</h2>
+  <p>{{ why }}</p>
+</section>
+{% endif %}
 
 {% for a in asks %}
 <a class="kh-ask" href="{{ a.href }}">
@@ -72,11 +78,7 @@
               <td class="kh-date">{{ b.ended }}{% if let Some(r) = b.report %}<span class="kh-keyname"><span><span class="kh-claim__label">It says it didn't work:</span> “{{ r }}”</span></span>{% endif %}</td>
               <td>
                 {% if b.rotate %}
-                <form method="post" action="/keys/{{ b.key_id }}/rotated">
-                  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-                  <input type="hidden" name="back" value="/">
-                  <button class="kh-btn kh-btn--small" type="submit">Mark rotated<span class="kh-visually-hidden"> {{ b.key }}</span></button>
-                </form>
+                <a class="kh-btn kh-btn--small" href="/keys/{{ b.key_id }}/replace">Replace value<span class="kh-visually-hidden"> of {{ b.key }}</span></a>
                 {% endif %}
                 {% if b.retry_button %}
                 <form method="post" action="/loans/{{ b.loan }}/retry">

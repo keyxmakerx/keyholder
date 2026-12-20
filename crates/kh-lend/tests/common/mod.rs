@@ -44,9 +44,29 @@ pub async fn store_proof_with_hash(
     fields: &[(&str, String)],
     hash: Option<[u8; 32]>,
 ) -> ProofId {
+    store_proof_as(
+        store,
+        APPROVE_ACTION,
+        &request.to_string(),
+        person,
+        fields,
+        hash,
+    )
+    .await
+}
+
+/// A proof for any `action` on `subject`, with `hash` stored in place of the real one if given.
+pub async fn store_proof_as(
+    store: &kh_store::Store,
+    action: &str,
+    subject: &str,
+    person: PersonId,
+    fields: &[(&str, String)],
+    hash: Option<[u8; 32]>,
+) -> ProofId {
     proofs_table(store).await;
     let mut pairs: Vec<[String; 2]> = vec![
-        ["action".into(), APPROVE_ACTION.into()],
+        ["action".into(), action.into()],
         ["person".into(), person.to_string()],
         ["person_name".into(), "Owner".into()],
     ];
@@ -81,8 +101,8 @@ pub async fn store_proof_with_hash(
     )
     .bind(&id)
     .bind(person.to_string())
-    .bind(APPROVE_ACTION)
-    .bind(request.to_string())
+    .bind(action)
+    .bind(subject)
     .bind(&text)
     .bind(&hash[..])
     .execute(store.pool())

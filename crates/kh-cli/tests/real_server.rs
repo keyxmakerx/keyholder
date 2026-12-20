@@ -30,7 +30,6 @@ struct Server {
     /// The origin the browser flows use.
     origin: Url,
     store: kh_store::Store,
-    lending: Arc<dyn kh_server::lending::Lending>,
     real_vault: bool,
     _dir: tempfile::TempDir,
 }
@@ -116,7 +115,6 @@ async fn server() -> Server {
         api: origin.clone(),
         origin: Url::parse(&origin).unwrap(),
         store,
-        lending,
         real_vault,
         _dir: dir,
     }
@@ -318,7 +316,8 @@ async fn kh_against_the_real_server() {
 
     // The key did not work: report the spent loan, once.
     let spent = loan["id"].as_str().unwrap().to_owned();
-    let note = "Grafana answered 401 to the dashboard export";
+    let note = format!("Grafana answered 401 to the dashboard export on {spent}");
+    let note = note.as_str();
     let o = kh(&s, &token, &["report", &spent, "--note", note]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = kh(&s, &token, &["report", &spent, "--note", note]).await;
@@ -361,17 +360,7 @@ async fn kh_against_the_real_server() {
         "{}",
         text(&o.stderr)
     );
-    let person: String = sqlx::query_scalar("SELECT id FROM persons")
-        .fetch_one(s.store.pool())
-        .await
-        .unwrap();
-    s.lending
-        .invite_retry(
-            kh_core::LoanId::parse(&spent).unwrap(),
-            kh_core::PersonId::parse(&person).unwrap(),
-        )
-        .await
-        .unwrap();
+    owner.invite_retry(&spent).await.unwrap();
     let mut args = retry.to_vec();
     args.push("--json");
     let req = json_out(&kh(&s, &token, &args).await);

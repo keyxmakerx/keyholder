@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use kh_core::ceiling::Ceiling;
 use kh_core::event::Actor;
-use kh_core::id::{FolderId, IdentityId, LoanId, RequestId};
+use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, RequestId};
 use kh_core::model::{ExposureTier, Terms};
 use kh_lend::{ApprovalInput, LendError, NewKeyInput, ProofId, ValueSource};
 use serde::Deserialize;
@@ -364,6 +364,73 @@ impl StepUpAction for LendingReopen {
     }
 }
 
+/// Acknowledge vault drift: the person has checked the vault, and lending may start again. It gives access back,
+/// so it needs a passkey. The next drift check, within a minute, halts again if the difference is still there.
+#[derive(Debug)]
+pub struct VaultDriftAck;
+
+impl StepUpAction for VaultDriftAck {
+    fn name(&self) -> &'static str {
+        "vault.drift_ack"
+    }
+
+    fn prepare(
+        &self,
+        _subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        Ok((None, json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        _ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let row: Option<(Option<i64>, Option<String>)> =
+                sqlx::query_as("SELECT drift_at, drift_summary FROM lending_state WHERE id = 1")
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            match row {
+                Some((Some(at), summary)) => Ok(vec![
+                    ("drift_at_ms", at.to_string()),
+                    ("drift", summary.unwrap_or_default()),
+                ]),
+                _ => Err(AppError::Conflict("No vault drift is waiting.".into())),
+            }
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let done = sqlx::query(
+                "UPDATE lending_state SET drift_at = NULL, drift_summary = NULL
+                 WHERE id = 1 AND drift_at IS NOT NULL",
+            )
+            .execute(tx.conn())
+            .await?
+            .rows_affected();
+            if done == 0 {
+                return Err(AppError::Conflict("No vault drift is waiting.".into()));
+            }
+            tx.append_event(ev(
+                "vault.drift_acknowledged",
+                Actor::Person(ctx.person),
+                None,
+                json!({ "proof": proof_id }),
+            ))
+            .await?;
+            Ok(json!({ "acknowledged": true }))
+        })
+    }
+}
+
 /// Resume a paused identity. It gives access back, so it needs a passkey.
 #[derive(Debug)]
 pub struct IdentityResume;
@@ -423,6 +490,96 @@ impl StepUpAction for IdentityResume {
                 .await
                 .map_err(app_error)?;
             Ok(json!({ "identity": id.to_string(), "resumed": resumed }))
+        })
+    }
+}
+
+/// Replace a key's value after it was rotated at its service. A swapped value can send an agent
+/// somewhere else (a webhook secret, say), so it needs a passkey. The terms are the key's facts
+/// now, including when it was last rotated; the value arrives only with the finish and goes
+/// straight to the vault in `after_commit`. Refused while the key is out on a loan.
+#[derive(Debug)]
+pub struct KeyReplaceValue;
+
+fn key_id(ctx: &StepUpCtx) -> AppResult<KeyId> {
+    ctx.subject
+        .as_deref()
+        .and_then(|s| KeyId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+impl StepUpAction for KeyReplaceValue {
+    fn name(&self) -> &'static str {
+        kh_lend::REPLACE_ACTION
+    }
+
+    fn prepare(
+        &self,
+        subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .as_deref()
+            .and_then(|s| KeyId::parse(s).ok())
+            .ok_or_else(|| AppError::bad("Which key?"))?;
+        Ok((Some(id.to_string()), json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            l.replace_value_fields(conn, key_id(ctx)?)
+                .await
+                .map_err(app_error)
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        _tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        // Nothing changes here: the value is written, and the key marked rotated, only once the
+        // vault has it, in `after_commit`.
+        Box::pin(async move { Ok(json!({ "key": key_id(ctx)?.to_string(), "proof": proof_id })) })
+    }
+
+    fn takes_value(&self, _ctx: &StepUpCtx) -> bool {
+        true
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        value: Option<Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let key = key_id(ctx)?;
+            let proof = reply["proof"]
+                .as_str()
+                .ok_or_else(|| AppError::Internal(anyhow::anyhow!("the step-up gave no proof")))
+                .and_then(|p| ProofId::new(p).map_err(app_error))?;
+            let value = value.ok_or_else(|| AppError::bad("Give the new value."))?;
+            l.replace_value(key, ctx.person, &proof, value)
+                .await
+                .map_err(|e| match e {
+                    LendError::Vault(f) => {
+                        tracing::warn!(error = %f, "the vault failed to take a replaced value");
+                        AppError::Conflict(
+                            "The vault did not take the new value, so nothing changed. Try again."
+                                .into(),
+                        )
+                    }
+                    e => app_error(e),
+                })?;
+            Ok(json!({ "key": key.to_string(), "replaced": true }))
         })
     }
 }

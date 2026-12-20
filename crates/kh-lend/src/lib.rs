@@ -19,6 +19,7 @@
 mod approve;
 pub mod backend;
 mod error;
+mod keys;
 mod read;
 pub mod redact;
 mod requests;
@@ -32,6 +33,7 @@ pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
 };
 pub use error::{Halt, LendError};
+pub use keys::{AddKey, REPLACE_ACTION};
 pub use read::ReadInput;
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
 pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};
@@ -208,13 +210,17 @@ pub(crate) async fn halted_in(
     vault: VaultState,
     now: i64,
 ) -> Result<Option<Halt>, LendError> {
-    let shut: Option<i64> =
-        sqlx::query_scalar("SELECT shut_down_at FROM lending_state WHERE id = 1")
+    let switch: Option<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT shut_down_at, drift_at FROM lending_state WHERE id = 1")
             .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
+            .await?;
+    let (shut, drift) = switch.unwrap_or((None, None));
     if shut.is_some() {
         return Ok(Some(Halt::ShutDown));
+    }
+    // A vault whose layout changed may let a loan token read more than it was lent for.
+    if drift.is_some() {
+        return Ok(Some(Halt::VaultDrift));
     }
     let queued: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM revocations
