@@ -1,9 +1,8 @@
 //! The calls `kh` makes, following `docs/api/openapi.yaml`.
 //!
-//! Only [`Api::read`] ever receives a value. Its answer is read into wiped
-//! memory and parsed into [`Secret`]s; nothing else in this module holds one.
+//! No call here receives a stored value: Keyholder never hands one to an agent.
+//! The only secret this module holds is the agent's own `kh_` token.
 
-use std::collections::BTreeMap;
 use std::io::Read;
 use std::time::Duration;
 
@@ -66,24 +65,6 @@ pub struct NewKeyRequest<'a> {
     pub reason: &'a str,
 }
 
-/// `POST /api/v1/read`.
-#[derive(Debug, Serialize)]
-pub struct ReadBody<'a> {
-    /// A key id or name.
-    pub key: &'a str,
-    /// A particular loan, if the agent named one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub loan: Option<String>,
-    /// Why.
-    pub reason: &'a str,
-    /// This binary's SHA-256.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_sha256: Option<&'a str>,
-    /// The command the value is for; left out for `kh get`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub argv: Option<Vec<String>>,
-}
-
 /// The parts of a loan the CLI uses.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LoanBrief {
@@ -123,55 +104,6 @@ pub struct RuleBrief {
     pub rule: String,
     /// What it says.
     pub message: String,
-}
-
-/// The answer to one use. It holds the value; it has no `Serialize`.
-#[derive(Debug, Deserialize)]
-pub struct ReadResult {
-    /// The value, by field.
-    pub fields: BTreeMap<String, Secret>,
-    /// The key's kind.
-    pub kind: KeyKind,
-    /// The loan after this use.
-    pub loan: LoanBrief,
-    /// The use.
-    #[serde(rename = "use")]
-    pub use_: UseBrief,
-}
-
-/// One use.
-#[derive(Debug, Clone, Deserialize)]
-pub struct UseBrief {
-    /// The use id.
-    pub id: String,
-    /// Which use of the loan, from 1.
-    pub n: u32,
-}
-
-/// `GET /api/v1/client`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ClientHashes {
-    /// The server's version.
-    #[serde(default)]
-    pub server_version: String,
-    /// Whether unlisted clients are refused.
-    pub enforce: bool,
-    /// The published builds.
-    #[serde(default)]
-    pub clients: Vec<ClientBuild>,
-}
-
-/// One published build.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ClientBuild {
-    /// Its version.
-    #[serde(default)]
-    pub version: String,
-    /// Its target triple.
-    #[serde(default)]
-    pub target: String,
-    /// Its SHA-256, lower-case hex.
-    pub sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -297,29 +229,6 @@ impl Api {
             &format!("api/v1/loans/{id}/report"),
             Some(body),
         )?)
-    }
-
-    /// `GET /api/v1/client`.
-    ///
-    /// # Errors
-    /// Any refusal or transport failure.
-    pub fn client_hashes(&self) -> Result<ClientHashes, Error> {
-        let v = self.json(Method::GET, "api/v1/client", None)?;
-        serde_json::from_value(v).map_err(|_| bad_answer("the client hashes"))
-    }
-
-    /// `POST /api/v1/read`: one use. Never retried.
-    ///
-    /// # Errors
-    /// Any refusal or transport failure.
-    pub fn read(&self, body: &ReadBody<'_>) -> Result<ReadResult, Error> {
-        let raw = self.call(Method::POST, "api/v1/read", Some(to_body(body)?))?;
-        let result: ReadResult =
-            serde_json::from_slice(&raw).map_err(|_| bad_answer("the read"))?;
-        if result.fields.is_empty() {
-            return Err(bad_answer("the read"));
-        }
-        Ok(result)
     }
 
     fn request_call(

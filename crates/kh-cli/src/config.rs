@@ -8,16 +8,13 @@
 //! | CA file | `--ca-file` | `KH_CA_FILE` | the Mozilla roots |
 //!
 //! A token file must not be readable by group or others, as with SSH keys.
-//! `kh run` removes every one of these variables from the child's
-//! environment, so the command never sees the agent's token.
 
 use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::secret::Secret;
 
-/// The environment variables `kh` reads. `kh run` strips all of them from the
-/// child's environment.
+/// The environment variables `kh` reads.
 pub const OWN_VARS: &[&str] = &["KH_URL", "KH_TOKEN", "KH_TOKEN_FILE", "KH_CA_FILE"];
 
 /// The settings for one command.

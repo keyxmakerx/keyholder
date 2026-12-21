@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Keyholder agent API
   version: 1.0.0-draft
-  summary: The bearer API that AI agents and the kh CLI use to ask for, use and give back keys.
+  summary: The bearer API that AI agents and the kh CLI use to ask for loans of keys and give them back.
   description: |
     This is the contract between Keyholder's server and its agents: the `kh` CLI, `kh mcp`, and anything
     else that holds a `kh_` token. It covers spec section 7 and the v2 additions.
@@ -22,8 +22,9 @@ info:
       zero-width, text-direction or private-use characters, no whitespace at either end, and no run of more than
       three whitespace characters. A refusal names the field and the position, never the character itself.
     - Errors always have the `Error` shape, with a stable `code` to branch on and a `message` a person can read.
-    - `POST /api/v1/read` is the only route that ever returns a secret value. Its answer carries
-      `Cache-Control: no-store`. No route echoes a value back in an error.
+    - No route ever returns a stored secret value, in an answer or in an error. The no-leak suite plants
+      marker values and calls every route in this contract to prove it. `POST /api/v1/read`, which used to
+      return one, answers `410 values_not_given`.
     - Rate limits: 60 calls a minute per identity, and 10 unknown tokens per 5 minutes per address. Past either,
       the answer is `429` with `Retry-After`. Repeated refusals raise an `api.slowed` event for the owner.
 
@@ -272,76 +273,25 @@ paths:
     post:
       tags: [loans]
       operationId: read
-      summary: One use; the only route that ever returns a value
+      summary: Gone. No route returns a stored value
+      deprecated: true
       description: |
-        Spends one use of a loan and returns the key's value.
-
-        The use is recorded, with its reason and redacted command line, before the vault is asked. A use that
-        cannot be recorded is not made. One call is exactly one read at the vault, and that read spends one of
-        the loan token's uses whatever its answer. **Never retry this call automatically**: a call that timed
-        out may already have spent its use. Look at `GET /api/v1/status` instead.
-
-        The key may be named by id or by name. If `loan` is left out, the server picks the identity's active loan
-        for that key that expires first. Naming a key the identity has no usable loan for gets
-        `409 no_usable_loan`, the same whether or not the key exists. Naming a canary gets the same answer and
-        trips the canary.
-
-        Each loan may be read at most 30 times an hour (the owner can change this). Past it, the loan pauses
-        until a person lets it go on, and the read gets `409 loan_paused`.
-
-        `argv` is the command the value is for, as the client is about to run it. The server redacts it before
-        storing: values of known secret flags and headers (`-p…`, `--password=…`, `Authorization: …`,
-        `token=…` and similar) are replaced with `[redacted]`, and so is any part that matches the value
-        returned by this read, or its base64, hex or URL encoding. Keyholder's own vault token cannot read
-        values, so this read's value is the only one it can compare against. Only the redacted form and a
-        SHA-256 of the full command are kept.
-
-        The use itself (loan, number, reason, time) is recorded before the vault is asked. The redacted
-        command line can only be formed once the value is known, so it is stored beside the use, once, after
-        the read has answered; nothing of the command line is written before then. If the read fails, the line
-        is stored with only the patterns redacted. If that write fails, the use still stands without a command
-        line, an event says so, and the value is still returned.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReadBody"
-            example:
-              key: forgejo-ci-token
-              reason: Push the release tag for v0.4.1 to the forge
-              argv: [git, push, origin, v0.4.1]
+        Keyholder never hands a stored secret to an agent. This route used to return a key's value; since
+        0.2.0 it answers `410 values_not_given` to every call, whatever the body, and reads nothing, spends no
+        use and records nothing. A loan is used through Keyholder instead, never by reading its value.
       responses:
-        "200":
-          description: The value, and what is left of the loan.
-          headers:
-            Cache-Control:
-              description: Always `no-store`.
-              schema:
-                type: string
-                const: no-store
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "410":
+          description: Always. Nothing was read.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ReadResult"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/TooLarge"
-        "422":
-          $ref: "#/components/responses/InvalidText"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "502":
-          $ref: "#/components/responses/VaultFailed"
-        "503":
-          $ref: "#/components/responses/LendingHalted"
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: values_not_given
+                  message: Keyholder never hands a stored value to an agent; use the loan through Keyholder instead
 
   /api/v1/loans/{id}/return:
     parameters:
@@ -1026,68 +976,6 @@ components:
           description: Open loans by expiry, then loans ended in the last hour, newest first.
           items:
             $ref: "#/components/schemas/Loan"
-
-    ReadBody:
-      type: object
-      additionalProperties: false
-      required: [key, reason]
-      properties:
-        key:
-          $ref: "#/components/schemas/KeyRef"
-        loan:
-          $ref: "#/components/schemas/LoanId"
-        reason:
-          $ref: "#/components/schemas/Reason"
-        client_sha256:
-          type: string
-          pattern: "^[0-9a-f]{64}$"
-          description: |
-            The SHA-256 of the client binary making the call. Stored with the use. When the owner turns on
-            enforcement, a read from a hash that is not published is refused with `403 client_not_published`.
-        argv:
-          type: array
-          description: |
-            The command the value is for. Each argument is checked as text; together, joined by single spaces,
-            they may be at most 2000 characters. Redacted before it is stored (see the route). Leave it out for
-            `kh get --to-file`.
-          minItems: 1
-          maxItems: 256
-          items:
-            type: string
-            minLength: 1
-            maxLength: 2000
-
-    ReadResult:
-      type: object
-      required: [fields, kind, loan, use]
-      properties:
-        fields:
-          type: object
-          description: |
-            The key's value, by field. Put it where it is needed and nowhere else; never print it. A `login`
-            has `username` and `password`. Every other kind has one field, `value`; an `env` blob comes as one
-            `value` for the client to parse.
-          minProperties: 1
-          additionalProperties:
-            type: string
-          examples:
-            - value: "<the value>"
-            - username: "<the username>"
-              password: "<the password>"
-        kind:
-          $ref: "#/components/schemas/KeyKind"
-        loan:
-          $ref: "#/components/schemas/Loan"
-        use:
-          type: object
-          required: [id, n]
-          properties:
-            id:
-              $ref: "#/components/schemas/UseId"
-            n:
-              type: integer
-              minimum: 1
-              description: Which use of the loan this was, from 1.
 
     ReturnResult:
       type: object

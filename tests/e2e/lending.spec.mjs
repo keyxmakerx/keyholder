@@ -107,7 +107,8 @@ function agent(token) {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     });
-    return { status: r.status, json: await r.json() };
+    const text = await r.text();
+    return { status: r.status, text, json: JSON.parse(text) };
   };
   return { get: (p) => call("GET", p), post: (p, b) => call("POST", p, b) };
 }
@@ -226,13 +227,12 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await expect(page.locator(".kh-keytag")).toContainText("2 of 2 reads left");
   expect(await signs()).toBe(before + 2);
 
-  // The agent reads the real value from the vault.
+  // No route hands the value to the agent, and asking spends nothing.
   const read = await ai.post("/api/v1/read", { key: "grafana/api_key", reason: REASON });
-  expect(read.status).toBe(200);
-  expect(read.json.fields).toEqual({ value: VALUE });
+  expect(read.status).toBe(410);
+  expect(read.text).not.toContain(VALUE);
   await page.reload();
-  await expect(page.locator(".kh-feed")).toContainText("Build box read grafana/api_key");
-  await expect(page.locator(".kh-keytag")).toContainText("1 of 2 reads left");
+  await expect(page.locator(".kh-keytag")).toContainText("2 of 2 reads left");
   await shot(page, "now-out");
 
   // Take it back from Now: no passkey, and the loan is gone.
@@ -243,12 +243,9 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await expect(page.getByRole("table")).toContainText("taken back");
   await shot(page, "now-back");
   expect(await signs()).toBe(before + 2);
-  const after = await ai.post("/api/v1/read", { key: "grafana/api_key", reason: REASON });
-  expect(after.status).toBe(409);
-  expect(after.json.error.code).toBe("no_usable_loan");
 
   // Add a key on the Keys screen: no passkey. Then replace its value: one signature. A loan of it
-  // then reads the new value from the vault.
+  // still hands the agent nothing.
   await page.getByRole("link", { name: "Keys" }).click();
   await page.getByRole("link", { name: "Add a key" }).click();
   await page.getByLabel("Name", { exact: true }).fill("e2e/forge");
@@ -279,8 +276,8 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await expect(page).toHaveURL(`${ORIGIN}/`);
   expect(await signs()).toBe(before + 5);
   const fresh = await ai.post("/api/v1/read", { key: "e2e/forge", reason: REASON });
-  expect(fresh.status).toBe(200);
-  expect(fresh.json.fields).toEqual({ value: NEW_VALUE });
+  expect(fresh.status).toBe(410);
+  expect(fresh.text).not.toContain(NEW_VALUE);
 
   // A second request, declined from its card with no passkey.
   const again = await ai.post("/api/v1/requests/new", {

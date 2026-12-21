@@ -41,7 +41,7 @@ pub const MAX_WHITESPACE_RUN: usize = 3;
 pub enum TextField {
     /// Why a request or a use is needed. Spec 4.3: at least 15 characters.
     Reason,
-    /// The command line a use is for, as `kh run` reports it.
+    /// The command line a use is for, as the client reports it.
     CommandLine,
     /// The name of a service a new key is for.
     ServiceName,

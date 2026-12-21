@@ -1,6 +1,6 @@
 # The no-leak suite
 
-Keyholder's promise is that a secret value is shown only to the loan that was approved for it. The suite
+Keyholder's promise is that it never hands a stored secret to an agent. The suite
 (`crates/kh-noleak`) tests the promise from the outside: it plants marker secrets, drives the system, and fails
 if any marker shows up where it must not.
 
@@ -32,7 +32,7 @@ The detector tests itself (`tests/detector.rs`) and has a negative control again
 | Alerts and notifications | every channel's outgoing payload, including minimal-content mode |
 | Files in `/data` | `observe_dir` after the scenario, after a restart, and after a backup |
 | Error messages | `Display`, `Debug` and pretty `Debug` of every error a bad input can reach |
-| Child process output | `kh run` stdout and stderr, other than what the command was given on purpose |
+| Agent API answers | every operation in `docs/api/openapi.json`, its status line, headers and body (`tests/agent_api.rs`) |
 
 ## Adding a scenario when a crate lands
 
@@ -49,12 +49,12 @@ crate.
   unsafe settings, token files at rest with a negative control, and, in the `real-vault` CI job against each
   server, the full write, mint, unwrap, read, refuse and take-back path, the drift report, and the vault's own
   audit log (file device and stdout).
-- Covered: `kh-cli` (`tests/kh_cli.rs`, against the mock server from kh-cli's tests): `kh run` masks a value
-  printed whole, split across writes, one byte per write, mid-line, after a long prefix ordinary output shares,
-  and in a dump of the environment, for single values, login fields and `.env` values. `kh`'s notes, its
-  errors (including a wrong token and an `.env` line that is really a value) and the `Debug` output of
-  everything holding a value carry no marker, and nor does a file `kh get` refused to write or removed.
-  Masking does not promise to catch encoded or partial values, so they are not tested (spec 6.4).
+- Covered: the agent API (`tests/agent_api.rs`): with marker values stored through approvals and the Keys
+  screen and loans of them approved, every operation in the contract is called, before and after the loans end,
+  with good and bad bodies and a wrong token. No answer may hold a marker, the vault may not be read for an agent,
+  and an operation in the contract with no call here fails the test.
+- Covered: `kh-cli` (`tests/kh_cli.rs`): `kh` holds no value, only its own token, which its errors and the `Debug`
+  output of its client do not show.
 - Covered: `kh-server` alert channels (`tests/server.rs`): webhook and ntfy URLs are sealed in `/data`, and never
   appear in a channel's display hint, its `Debug` form, events or send errors. The browser test also scans the
   data directory for the webhook URL.

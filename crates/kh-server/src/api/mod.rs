@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -20,7 +20,7 @@ use axum::routing::{get, post};
 use kh_core::id::{IdentityId, LoanId, RequestId};
 use kh_core::model::KeyKind;
 use kh_core::text::{TextError, TextField};
-use kh_lend::{Halt, KeyRequest, LendError, NewKeyRequest, ReadInput};
+use kh_lend::{Halt, KeyRequest, LendError, NewKeyRequest};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -46,7 +46,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/requests/key", post(request_key))
         .route("/v1/requests/new", post(request_new))
         .route("/v1/requests/{id}", get(get_request).delete(cancel_request))
-        .route("/v1/read", post(read))
+        .route("/v1/read", post(read_gone))
         .route("/v1/loans/{id}/return", post(return_loan))
         .route("/v1/loans/{id}/report", post(report_loan))
         .route("/v1/client", get(client))
@@ -318,12 +318,6 @@ fn body_problem(e: &serde_json::Error) -> String {
     }
 }
 
-fn no_store(mut r: Response) -> Response {
-    r.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    r
-}
-
 fn ok(v: Value) -> Response {
     (StatusCode::OK, axum::Json(v)).into_response()
 }
@@ -488,85 +482,14 @@ async fn cancel_request(a: Agent, Path(id): Path<String>) -> ApiResult {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReadBody {
-    key: String,
-    #[serde(default)]
-    loan: Option<String>,
-    reason: String,
-    #[serde(default)]
-    client_sha256: Option<String>,
-    #[serde(default)]
-    argv: Option<Vec<String>>,
-}
-
-impl std::fmt::Debug for ReadBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The command line may hold secrets; it is redacted before it is stored, and never logged.
-        f.debug_struct("ReadBody")
-            .field("key", &self.key)
-            .field("loan", &self.loan)
-            .finish_non_exhaustive()
-    }
-}
-
-async fn read(a: Agent, Body16(b): Body16<ReadBody>) -> ApiResult {
-    let loan = match b.loan.as_deref() {
-        None => None,
-        // A malformed loan id names no usable loan.
-        Some(l) => Some(LoanId::parse(l).map_err(|_| lend_error(LendError::LoanNotUsable))?),
-    };
-    let out = a
-        .lending
-        .read(
-            a.identity,
-            ReadInput {
-                key: b.key,
-                loan,
-                reason: b.reason,
-                argv: b.argv,
-                client_sha256: b.client_sha256,
-            },
-        )
-        .await;
-    let out = match out {
-        Ok(o) => o,
-        Err(e) => return Err(read_error(&a, loan, e).await),
-    };
-    let mut fields = serde_json::Map::new();
-    for (k, v) in &out.fields {
-        fields.insert((*k).to_owned(), Value::String(v.as_str().to_owned()));
-    }
-    let body = json!({
-        "fields": fields,
-        "kind": out.kind.as_str(),
-        "loan": json::loan(&out.loan),
-        "use": { "id": out.use_id.to_string(), "n": out.n },
-    });
-    drop(fields);
-    drop(out);
-    let bytes = serde_json::to_vec(&body).unwrap_or_default();
-    drop(body);
-    let mut r = Response::new(Body::from(bytes));
-    r.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    Ok(no_store(r))
-}
-
-async fn read_error(a: &Agent, loan: Option<LoanId>, e: LendError) -> ApiError {
-    let with_loan = matches!(e, LendError::LoanNotUsable | LendError::LoanPaused { .. });
-    let mut err = lend_error(e);
-    if with_loan
-        && let Some(id) = loan
-        && let Ok(s) = a.lending.status(a.identity).await
-        && let Some(l) = s.loans.iter().find(|l| l.id == id)
-    {
-        err = err.with("loan", json::loan(l));
-    }
-    err
+/// `POST /api/v1/read` is gone: Keyholder never hands a stored secret to an agent. The route stays
+/// only to say so, with `410 Gone`, whatever the body. It reads nothing and spends nothing.
+async fn read_gone(_a: Agent) -> ApiError {
+    ApiError::new(
+        StatusCode::GONE,
+        "values_not_given",
+        "Keyholder never hands a stored value to an agent; use the loan through Keyholder instead",
+    )
 }
 
 async fn return_loan(a: Agent, Path(id): Path<String>) -> ApiResult {
