@@ -81,7 +81,7 @@ back, but not used.
 | `kh_` tokens hashed at rest; each lasts at most 90 days, works from one address, and is replaced with a passkey or revoked in one click; use from any other address is refused, recorded and alerted | A4 reusing a token from a backup; A2 using a copied token from another machine, or after it expired or was replaced | A2 on the same machine, or on another machine that can take the bound address on the network or sits behind the same NAT; a thief who uses an unbound token before its own machine does, within the hour (the real agent is then refused and the owner alerted) |
 | No answer to an agent holds a stored value, checked by the no-leak suite over every contract operation | A1 and A2 learning a value from Keyholder, now or after the loan | misuse of brokered access while the loan lasts |
 | Use recorded before every vault read; one read uses one vault use | silent extra reads | nothing today: no route reads for an agent until the broker ships |
-| Hash-chained event log; OpenBao audit shipped off the host directly. The outside anchor is **not wired yet** (being built) | quiet edits to single events | someone who controls the database rewriting the whole chain until the anchor ships; A5 not writing events; the vault audit log is the independent trail |
+| Hash-chained event log; its head is sent to a receiver on another machine that only adds, and compared at every start and daily; a difference halts lending until a passkey; OpenBao audit shipped off the host directly | quiet edits to Keyholder's history, cutting off its newest events, or rewriting it all, by A4 or anyone who can write the database | events of the last minute, not sent yet; A5 inside the server process, who can write false events, write none, or stop the check (the vault audit log is the independent trail); someone who also controls the receiver's machine; an owner who runs without a receiver |
 | Token files encrypted with a key derived from Keyholder's token, which is not in `/data` | A4 reading loan tokens from a copy of `/data` | A4 holding both `/data` and the token file |
 | Strict CSP, CSRF tokens, `SameSite=Strict`, origin checks; the API ignores cookies | A3 cross-site attacks | an attacker with the approver's unlocked device |
 | Text from agents is bounded, single-line, and refused if it holds control, zero-width or direction characters | A1 spoofing the interface with crafted text | persuasive but plain text |
@@ -109,9 +109,8 @@ back, but not used.
 
 - Build the broker (Brokered tier), as a separate process that holds only the current loan's token.
 - Build the root helper with named tasks, and one-off commands for identities the owner allows.
-- Build the outside anchor for the event log.
 - SSH certificates, with the server lockdown they need to be recorded, after the root helper.
-- The audit match runs inside Keyholder, so whoever controls that process controls the match. Shipping the vault's
+- The audit match and the comparison with the outside copy run inside Keyholder, so whoever controls that process controls both. Shipping the vault's
   stdout audit copy to another host keeps a trail that neither can change.
 - Behind a mesh or reverse proxy, `kh_` tokens are bound to the address a proxy named in
   `KEYHOLDER_TRUSTED_PROXIES` reports. A binding stronger than an address, such as a key held in the machine's

@@ -511,6 +511,75 @@ impl StepUpAction for AuditAck {
     }
 }
 
+/// Accept that the event log and its outside copy differ, as after restoring a backup, and let lending go on. The outside
+/// copy keeps what it had, and this approval is what later checks look for.
+#[derive(Debug)]
+pub struct AnchorAck;
+
+impl StepUpAction for AnchorAck {
+    fn name(&self) -> &'static str {
+        "anchor.ack"
+    }
+
+    fn prepare(
+        &self,
+        _subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        Ok((None, json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        _ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let s = crate::anchor::state(conn).await?;
+            match (s.halted_at, s.finding, s.next_from) {
+                (Some(at), Some(finding), Some(from)) => Ok(vec![
+                    ("halted_at_ms", at.to_string()),
+                    ("finding", finding),
+                    ("log_agrees_up_to_event", from.to_string()),
+                ]),
+                _ => Err(AppError::Conflict("No log mismatch is waiting.".into())),
+            }
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let s = crate::anchor::state(tx.conn()).await?;
+            let (Some(finding), Some(epoch), Some(from)) = (s.finding, s.next_epoch, s.next_from)
+            else {
+                return Err(AppError::Conflict("No log mismatch is waiting.".into()));
+            };
+            sqlx::query(
+                "UPDATE anchor_state SET epoch = ?, from_seq = ?, confirmed_seq = NULL, confirmed_at = NULL,
+                     halted_at = NULL, finding = NULL, next_epoch = NULL, next_from = NULL
+                 WHERE id = 1",
+            )
+            .bind(epoch)
+            .bind(from)
+            .execute(tx.conn())
+            .await?;
+            tx.append_event(ev(
+                "anchor.restarted",
+                Actor::Person(ctx.person),
+                None,
+                json!({ "epoch": epoch, "from": from, "finding": finding, "proof": proof_id }),
+            ))
+            .await?;
+            Ok(json!({ "acknowledged": true }))
+        })
+    }
+}
+
 /// Resume a paused identity. It gives access back, so it needs a passkey.
 #[derive(Debug)]
 pub struct IdentityResume;

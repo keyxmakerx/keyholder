@@ -75,6 +75,10 @@ services:
       # Agent tokens work from one address. Behind a reverse proxy, name the proxy here, so Keyholder can see which
       # machine each agent is on: an address or range, separated by commas. See docs/lending.md, Agent tokens.
       # KEYHOLDER_TRUSTED_PROXIES: "172.18.0.2"
+      # The outside copy of the event log, on a machine that shares no host and no account with this one. See
+      # "The outside copy of the event log" in deploy/README.md. Set both, and mount the key file below.
+      # KEYHOLDER_ANCHOR_URL: "http://10.0.0.9:8099"
+      # KEYHOLDER_ANCHOR_KEY_FILE: "/run/keyholder/anchor-key"
     volumes:
       - ./tls/ca.crt:/run/keyholder/ca.crt:ro
       # A named volume by default, which the wizard fills. To use tokens that setup.sh wrote on the host instead,
@@ -83,6 +87,7 @@ services:
       - kh-data:/data
       - kh-snapshots:/snapshots
       - bao-audit:/vault-audit:ro
+      # - ./anchor-key:/run/keyholder/anchor-key:ro
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped

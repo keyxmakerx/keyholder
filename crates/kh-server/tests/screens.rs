@@ -1102,3 +1102,83 @@ async fn a_vault_read_nobody_approved_halts_until_acknowledged_with_a_passkey() 
     assert!(!now.contains(r#"data-action="audit.ack""#));
     s.store.verify(&[]).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_cut_log_halts_until_a_passkey_starts_a_new_run_of_anchors() {
+    use kh_server::anchor::{AnchorConfig, Anchoring};
+    use kh_server::anchor_log::{AnchorLog, router as anchor_router};
+    use kh_server::anchor_wire::Key;
+
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, _) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+
+    let dir = std::env::temp_dir().join(format!("kh-anchor-{}", ulid::Ulid::generate()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key_file = dir.join("key");
+    std::fs::write(&key_file, "07".repeat(32)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = AnchorConfig {
+        url: format!("http://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        key_file,
+    };
+    let receiver = anchor_router(Key::from_bytes([7; 32]), AnchorLog::open(&dir).unwrap());
+    tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let http = kh_server::alerts::http_client().unwrap();
+    let start = || Anchoring::new(Some(&cfg), s.store.clone(), http.clone(), None).unwrap();
+
+    start().step().await.unwrap();
+    let anchored = s.store.head().await.unwrap();
+    // The last two events are cut off, as someone with the database file can.
+    for sql in [
+        "DROP TRIGGER events_no_delete",
+        "DROP TRIGGER event_anchors_no_delete",
+        "DELETE FROM event_anchors",
+        "DELETE FROM events WHERE seq > (SELECT max(seq) - 2 FROM events)",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    s.store.verify(&[]).await.unwrap();
+    start().step().await.unwrap();
+    let now = page(&mut owner, "/").await;
+    at(&now, r#"data-action="anchor.ack""#);
+    at(
+        &now,
+        &format!("the outside copy has seen event {}", anchored.seq),
+    );
+    assert_eq!(event_count(&s, "anchor.mismatch").await, 1);
+    // Still so after a restart, and said once.
+    start().step().await.unwrap();
+    assert_eq!(event_count(&s, "anchor.mismatch").await, 1);
+
+    let (terms, fin) = owner
+        .step_up("anchor.ack", None, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(
+        terms.to_string().contains("Newer events were removed"),
+        "{terms}"
+    );
+    let now = page(&mut owner, "/").await;
+    assert!(!now.contains(r#"data-action="anchor.ack""#));
+
+    // The new run is kept beside the old one, and the log matches again.
+    start().step().await.unwrap();
+    start().step().await.unwrap();
+    let now = page(&mut owner, "/").await;
+    assert!(!now.contains(r#"data-action="anchor.ack""#));
+    let kept = std::fs::read_to_string(dir.join("anchors.jsonl")).unwrap();
+    assert!(kept.contains(&anchored.hash.to_string()), "{kept}");
+    assert!(kept.contains(r#""epoch":1"#), "{kept}");
+    let mut conn = s.store.pool().acquire().await.unwrap();
+    let state = kh_server::anchor::state(&mut conn).await.unwrap();
+    let head = s.store.head().await.unwrap();
+    assert_eq!((state.epoch, state.confirmed_seq), (1, Some(head.seq)));
+    let settings = page(&mut owner, "/settings").await;
+    at(&settings, "Outside copy of the event log");
+}
