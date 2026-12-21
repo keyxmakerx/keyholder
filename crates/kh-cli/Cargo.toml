@@ -19,7 +19,7 @@ name = "kh_cli"
 path = "src/lib.rs"
 
 [dependencies]
-kh-core = { version = "0.1.0-beta.2", path = "../kh-core" }
+kh-core = { version = "0.2.0-beta.1", path = "../kh-core" }
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "blocking"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
@@ -32,11 +32,11 @@ webpki-roots = "1"
 zeroize = "1.9.2"
 
 [dev-dependencies]
-kh-lend = { version = "0.1.0-beta.2", path = "../kh-lend" }
-kh-server = { version = "0.1.0-beta.2", path = "../kh-server" }
-kh-store = { version = "0.1.0-beta.2", path = "../kh-store" }
-kh-testkit = { version = "0.1.0-beta.2", path = "../kh-testkit" }
-kh-vault = { version = "0.1.0-beta.2", path = "../kh-vault" }
+kh-lend = { version = "0.2.0-beta.1", path = "../kh-lend" }
+kh-server = { version = "0.2.0-beta.1", path = "../kh-server" }
+kh-store = { version = "0.2.0-beta.1", path = "../kh-store" }
+kh-testkit = { version = "0.2.0-beta.1", path = "../kh-testkit" }
+kh-vault = { version = "0.2.0-beta.1", path = "../kh-vault" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
