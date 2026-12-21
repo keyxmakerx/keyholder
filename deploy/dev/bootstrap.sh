@@ -30,7 +30,12 @@ set --
 [ -e "$deploy/secrets/snapshot-token" ] || set -- "$@" --snapshot-token-out "$deploy/secrets/snapshot-token"
 BAO_TOKEN=$root "$deploy/openbao/setup.sh" "$@"
 # A throwaway stack run without root cannot chown the tokens to the container's user (65532), so make them
-# readable by everyone instead. deploy/secrets/ itself stays 0700, so no other user on this host can reach
-# them; the container sees only the bind-mounted files.
-[ "$(id -u)" = 0 ] || chmod 0444 "$deploy"/secrets/*-token
+# readable by everyone on this host instead. The container mounts the whole folder, so its user must be able to
+# enter that too.
+if [ "$(id -u)" = 0 ]; then
+  chown 65532:65532 "$deploy/secrets"
+else
+  chmod 0711 "$deploy/secrets"
+  chmod 0444 "$deploy"/secrets/*-token
+fi
 echo "unsealed and laid out; tokens are in deploy/secrets/ (vault-token, observer-token, snapshot-token)"
