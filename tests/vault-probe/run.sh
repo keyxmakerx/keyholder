@@ -115,6 +115,10 @@ echo "== the kh CLI against kh-server over the real vault against $target"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_TOKEN_FILE=$work/lending \
   cargo test --locked -p kh-cli --test real_server
 
+echo "== git and kh through the broker over the real vault against $target"
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_TOKEN_FILE=$work/lending \
+  cargo test --locked -p kh-cli --test broker
+
 echo "== kh-server drift check and unseal against $target"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root KH_TEST_VAULT_UNSEAL_KEY=$unseal_key \
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \

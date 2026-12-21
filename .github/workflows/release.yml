@@ -127,8 +127,8 @@ jobs:
       - name: image context
         run: |
           mkdir -p image/linux/amd64 image/linux/arm64
-          cp in/build-x86_64-unknown-linux-musl/keyholder image/linux/amd64/keyholder
-          cp in/build-aarch64-unknown-linux-musl/keyholder image/linux/arm64/keyholder
+          cp in/build-x86_64-unknown-linux-musl/keyholder{,-broker} image/linux/amd64/
+          cp in/build-aarch64-unknown-linux-musl/keyholder{,-broker} image/linux/arm64/
           cp assets/clients.json image/clients.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

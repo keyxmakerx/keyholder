@@ -10,7 +10,7 @@ push an image or create a release. It then:
 
 1. **verify tag**: the tag must equal the workspace version in `Cargo.toml`, and its commit must be on `main`.
 2. **build**: `kh` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows
-   (x86_64, static CRT); also the `keyholder` server for the two Linux targets. `--locked`, paths remapped, archive
+   (x86_64, static CRT); also the `keyholder` server and `keyholder-broker` for the two Linux targets. `--locked`, paths remapped, archive
    order and times fixed, so the same commit packs to the same archive. Linux builds fail if the binary is not
    static.
 3. **assemble**: archives, `SHA256SUMS`, and `clients.json` (the SHA-256 of each raw `kh` binary, in the shape of

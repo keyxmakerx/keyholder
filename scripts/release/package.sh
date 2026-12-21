@@ -3,11 +3,11 @@
 #
 #   scripts/release/package.sh <rust-target-triple> <out-dir>
 #
-# Builds `kh` for every target and `keyholder` (the server) for the Linux musl targets, then writes into
+# Builds `kh` for every target, and `keyholder` (the server) and `keyholder-broker` for the Linux musl targets, then writes into
 # <out-dir>:
 #   kh-<version>-<target>.tar.gz   (.zip on Windows): the kh binary, LICENSE and a short README
 #   binaries.tsv                   one line per built binary: <name> <target> <sha256 of the raw binary>
-#   keyholder                      the server binary, Linux only (it goes into the image, not into an archive)
+#   keyholder, keyholder-broker    the server and the broker, Linux only (they go into the image, not into an archive)
 #
 # The sha256 in binaries.tsv is of the raw `kh` file, because that is what `kh` hashes when it checks itself
 # against GET /api/v1/client. The archive's own hash goes into SHA256SUMS in the assemble step.
@@ -31,7 +31,7 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=/src --remap-path-pref
 case "$target" in *windows-msvc) RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static" ;; esac
 
 packages=(-p kh-cli)
-if $linux_musl; then packages+=(-p kh-server); fi
+if $linux_musl; then packages+=(-p kh-server -p kh-broker); fi
 cargo build --release --locked --target "$target" "${packages[@]}"
 
 bin_dir="target/$target/release"
@@ -39,14 +39,14 @@ mkdir -p "$out"
 
 if $linux_musl; then
   # A musl build that quietly linked glibc dynamically would not run in the distroless image.
-  for b in kh keyholder; do
+  for b in kh keyholder keyholder-broker; do
     if ! file "$bin_dir/$b" | grep -Eq 'statically linked|static-pie linked'; then
       echo "error: $bin_dir/$b is not statically linked" >&2
       file "$bin_dir/$b" >&2
       exit 1
     fi
   done
-  cp "$bin_dir/keyholder" "$out/keyholder"
+  cp "$bin_dir/keyholder" "$bin_dir/keyholder-broker" "$out/"
 fi
 
 if command -v sha256sum >/dev/null; then

@@ -8,9 +8,9 @@ desk in front of it: a web app for the person, and an API and CLI for the agents
 short-lived credential made for one loan, or one approved action carried out for it. No route returns a value,
 and a test over every route in the agent API proves it on every build.
 
-**Status: early development.** Since 0.2.0 no loan hands out a value. The broker that lets an agent use a loan,
-and the root helper that runs approved tasks as root, are being built. Until they ship, an approved loan can be
-asked for and taken back, but not used. **Every key lent with 0.1.0-beta.1 or 0.1.0-beta.2 reached the agent's
+**Status: early development.** Since 0.2.0 no loan hands out a value: agents use web APIs and git over HTTPS
+[through a broker](docs/broker.md) that adds the key. The root helper that runs approved tasks as root is being
+built. **Every key lent with 0.1.0-beta.1 or 0.1.0-beta.2 reached the agent's
 machine: rotate it.**
 
 ## How it works
@@ -20,7 +20,8 @@ machine: rotate it.**
 3. A person approves on their phone or desktop with a passkey, and may shorten the terms.
 4. OpenBao issues a token that can read exactly that one key, for exactly that time and number of reads. The agent
    never holds it.
-5. The agent uses the loan through Keyholder, which adds the credential itself and records every request.
+5. The agent sends its requests through Keyholder's broker (`kh git`, `kh send`), which adds the credential, allows
+   only the hosts, methods and paths you chose for that key, and records every request.
 6. Taking a loan back revokes the token at the vault at once.
 
 ## Honest limits
