@@ -20,13 +20,14 @@ use axum::routing::{get, post};
 use kh_core::id::{IdentityId, LoanId, RequestId};
 use kh_core::model::KeyKind;
 use kh_core::text::{TextError, TextField};
-use kh_lend::{Halt, KeyRequest, LendError, NewKeyRequest, ReadInput};
+use kh_lend::{AuthOutcome, Halt, KeyRequest, LendError, NewKeyRequest, ReadInput};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::lending::Lending;
-use crate::web::{AppState, BODY_LIMIT, ClientIp};
+use crate::web::client::From;
+use crate::web::{AppState, BODY_LIMIT};
 
 /// The contract, as JSON, built from `docs/api/openapi.yaml` (checked by a test).
 pub const OPENAPI_JSON: &str = include_str!("../../../../docs/api/openapi.json");
@@ -82,7 +83,7 @@ impl ApiError {
         Self::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            "no valid identity token",
+            "this token does not work here: it may be wrong, expired, replaced, or used from another machine",
         )
     }
 
@@ -216,9 +217,8 @@ impl FromRequestParts<AppState> for Agent {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
-        let ClientIp(ip) = ClientIp::from_request_parts(parts, app)
-            .await
-            .unwrap_or(ClientIp([0, 0, 0, 0].into()));
+        let Ok(From(caller)) = From::from_request_parts(parts, app).await;
+        let ip = caller.ip;
         if app
             .limiter
             .exhausted("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
@@ -249,11 +249,50 @@ impl FromRequestParts<AppState> for Agent {
         let Some(lending) = app.lending.clone() else {
             return Err(ApiError::halted(Halt::VaultUnreachable));
         };
-        match lending.authenticate(token).await.map_err(lend_error)? {
-            Some(identity) => Ok(Self { identity, lending }),
-            None => Err(bad()),
+        // Every refusal answers the same, so a copied token teaches its holder nothing. The owner sees why.
+        match lending
+            .authenticate(token, caller)
+            .await
+            .map_err(lend_error)?
+        {
+            AuthOutcome::Agent(identity) => return Ok(Self { identity, lending }),
+            AuthOutcome::Unknown | AuthOutcome::Expired => {}
+            AuthOutcome::MachineUnknown => tracing::warn!(
+                address = %ip,
+                "an agent's first call came through a proxy Keyholder does not trust, so its token could not be \
+                 bound to a machine: set KEYHOLDER_TRUSTED_PROXIES to that proxy's address"
+            ),
+            AuthOutcome::WrongMachine {
+                identity,
+                name,
+                first,
+            } => {
+                tracing::warn!(%identity, address = %ip, "a live agent token was used from another machine");
+                if first {
+                    alert_wrong_machine(app.clone(), name, ip);
+                }
+            }
         }
+        Err(bad())
     }
+}
+
+/// Tells the owner, without holding up the answer.
+fn alert_wrong_machine(app: AppState, name: String, ip: std::net::IpAddr) {
+    tokio::spawn(async move {
+        let message = format!(
+            "The token of {name} was used from {ip}, which is not the machine it is bound to, and was refused. \
+             Someone may have copied it. If you did not move this AI, replace or revoke its token on its page."
+        );
+        crate::alerts::notify_all(
+            app.store.pool(),
+            app.alert_key.as_ref(),
+            &app.http,
+            "Keyholder: an AI's token was used from another machine",
+            &message,
+        )
+        .await;
+    });
 }
 
 /// A JSON body: at most 16 KiB, no unknown fields. Read by hand so every failure is in the

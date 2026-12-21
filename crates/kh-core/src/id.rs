@@ -258,6 +258,12 @@ prefixed_id!(
     UseId,
     "u_"
 );
+prefixed_id!(
+    /// One bearer token of an AI identity: `t_` plus a ULID. It names the token in events and on
+    /// screens; it is not the token.
+    TokenId,
+    "t_"
+);
 
 #[cfg(test)]
 mod tests {

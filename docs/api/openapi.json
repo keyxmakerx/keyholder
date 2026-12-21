@@ -155,7 +155,7 @@
             }
           }
         },
-        "description": "No token, an unknown or rotated token, or a token used from somewhere it is not bound to. Code:\n`unauthorized`. The answer is the same for each, and says nothing more.\n"
+        "description": "No token, or one that is unknown, expired, replaced, revoked, not used within an hour of being issued, or\nused from a machine it is not bound to. Code: `unauthorized`. The answer is the same for each, and says\nnothing more; the owner sees which it was. Do not retry: ask the owner for a new token.\n"
       },
       "VaultFailed": {
         "content": {
@@ -1135,6 +1135,27 @@
         "format": "date-time",
         "type": "string"
       },
+      "TokenInfo": {
+        "properties": {
+          "bound_to": {
+            "description": "The only address, or IPv6 /64, the token works from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "description": "When the token stops working. Only the owner can issue another.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at",
+          "bound_to"
+        ],
+        "type": "object"
+      },
       "UseId": {
         "pattern": "^u_[0-7][0-9a-hjkmnp-tv-z]{25}$",
         "type": "string"
@@ -1177,6 +1198,17 @@
             "description": "Reads one loan may make in an hour before it pauses.",
             "minimum": 1,
             "type": "integer"
+          },
+          "token": {
+            "description": "The token this call used. `null` only if it was ended while the call ran.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TokenInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1184,7 +1216,8 @@
           "ceiling",
           "paused",
           "lending",
-          "read_limit_per_hour"
+          "read_limit_per_hour",
+          "token"
         ],
         "type": "object"
       }

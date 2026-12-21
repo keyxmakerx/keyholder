@@ -93,7 +93,7 @@ was required, and the signature against the stored public key.
 | 2 and 3 | Connecting and checking the vault; these arrive with the vault client. |
 | 4. Alerts | A webhook (Discord, Slack or any JSON receiver) or an ntfy topic. The wizard waits until a test arrives. URLs must be `https`, or `http` to a private IP; they are never shown in full or logged. |
 | 5. Recovery sheet | Instance details, the recovery steps and a recovery code, shown once and stored as an Argon2id hash. |
-| 6. AI identity | Optional. The enrollment token is shown once and stored as a SHA-256. |
+| 6. AI identity | Optional. The enrollment token is shown once and stored as a SHA-256. It lasts 30 days and binds to the first address that uses it, within an hour. More identities can be added later from the AI identities page (see `docs/lending.md`, Agent tokens). |
 
 The spec says the setup code is "printed in the container log". Threat model rule 6 says it must never reach the
 log stack, and the container log is usually what the log stack reads. So the server only logs how to get a code,
@@ -132,6 +132,6 @@ ceiling.
 
 - Without a vault configured, `keyholder reset-owner` ends loans in the database only; there are no tokens it can
   reach. With one, it revokes them (see `docs/lending.md`).
-- Rate limits key on the socket address. Behind a reverse proxy that is the proxy, until trusted-proxy settings
-  exist.
+- Rate limits key on the client's address. Behind a reverse proxy that is the proxy, unless
+  `KEYHOLDER_TRUSTED_PROXIES` names it.
 - The event head is not yet sent to alert channels as an outside anchor; that comes with the alerts wave.

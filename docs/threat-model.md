@@ -58,7 +58,7 @@ engines. Brokered is the goal for 1.0 (decided 2026-12-19).
 | Audit match on loan creation and reads | A5 minting or reading quietly: every `kh-loan` token created without a matching approval is flagged | A5 that also controls the log stack |
 | Passkey step-up, with the WebAuthn challenge bound to a hash of the exact terms | A3 approving with a stolen session; an XSS or session bug changing the terms; anyone denying an approval later | an approver who approves a bad request |
 | Server-known facts first on the approval card, the agent's reason last and labelled | the agent's wording hiding what is being lent | an approver who does not read |
-| `kh_` tokens hashed at rest, bound to a source address or mesh peer, easy to rotate | A4 reusing a token from a backup; A2 using a copied token from another machine | A2 on the same machine |
+| `kh_` tokens hashed at rest; each lasts at most 90 days, works from one address, and is replaced with a passkey or revoked in one click; use from any other address is refused, recorded and alerted | A4 reusing a token from a backup; A2 using a copied token from another machine, or after it expired or was replaced | A2 on the same machine, or on another machine that can take the bound address on the network or sits behind the same NAT; a thief who uses an unbound token before its own machine does, within the hour (the real agent is then refused and the owner alerted) |
 | Use recorded before the read; one read uses one vault use | silent extra reads | reads by a holder of an already-read value |
 | Hash-chained event log with an outside anchor; OpenBao audit shipped off the host directly | quiet edits to Keyholder's history | A5 not writing events; the vault audit log is the independent trail |
 | Token files encrypted with a key derived from Keyholder's token, which is not in `/data` | A4 reading loan tokens from a copy of `/data` | A4 holding both `/data` and the token file |
@@ -84,4 +84,6 @@ engines. Brokered is the goal for 1.0 (decided 2026-12-19).
 ## Open items
 
 - Design the Brokered tier: an HTTP injection proxy first, then SSH certificates and database users.
-- Decide how source-address binding for `kh_` tokens works behind a mesh or reverse proxy.
+- Behind a mesh or reverse proxy, `kh_` tokens are bound to the address a proxy named in
+  `KEYHOLDER_TRUSTED_PROXIES` reports. A binding stronger than an address, such as a key held in the machine's
+  hardware, is not designed yet.

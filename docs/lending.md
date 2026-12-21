@@ -11,6 +11,7 @@ How `kh-server` runs the lending core (`kh-lend`) and serves the agent API. The 
 | `KEYHOLDER_VAULT_TOKEN_FILE` | Keyholder's own vault token. Must not be inside `KEYHOLDER_DATA_DIR`: the token is also the key for the loan token files there. |
 | `KEYHOLDER_VAULT_CA_FILE` | The CA that signed the vault's certificate. Required for `https`; the system roots are not trusted. |
 | `KEYHOLDER_CLIENTS_FILE` | The release's `clients.json`, served by `GET /api/v1/client`. The image sets it. |
+| `KEYHOLDER_TRUSTED_PROXIES` | The reverse proxies in front of Keyholder: addresses or ranges, separated by commas, such as `10.0.0.2, 172.18.0.0/16`. Only these may say, in `X-Forwarded-For`, which machine a request came from. |
 | `KEYHOLDER_UTC_OFFSET_MINUTES` | The owner's time zone, as minutes east of UTC, for a ceiling's hours. Default 0. |
 
 The server refuses to start without the first two. The host commands (`setup-code`, `recover`, `verify`, …)
@@ -28,8 +29,32 @@ and bearer tokens before the UI. Bodies are JSON with no unknown fields, at most
 so every failure keeps the contract's error shape. Every answer is `Cache-Control: no-store`.
 
 An address gets 600 calls a minute. After 20 calls with a missing or unknown token in 10 minutes, every call
-from it gets `429` until the window passes. Behind a reverse proxy the address is the proxy's, until
-trusted-proxy settings exist.
+from it gets `429` until the window passes. Behind a reverse proxy the address is the proxy's, unless
+`KEYHOLDER_TRUSTED_PROXIES` names it.
+
+### Agent tokens
+
+An identity has one token at a time. The owner issues it on the identity's page with a passkey (`token.issue`),
+and it is shown once; `identity_tokens` holds its SHA-256.
+
+- **It expires.** 1 to 90 days, 30 by default. The owner gets an alert a week before, unless it was issued for a
+  week or less.
+- **It works from one machine.** The owner gives the machine's address (or its IPv6 /64), or leaves it empty: the
+  first address that uses the token is then the only one, and it must be used within an hour. The address never
+  changes afterwards. A machine that moves needs a new token.
+- **It can be replaced and revoked.** Issuing a token ends the one before at once. Revoking needs no passkey.
+- **Use from another machine is refused**, with the same `401` as an unknown token. The first try from each address
+  writes `token.refused` and alerts every channel; the identity's page lists the addresses.
+
+Behind a reverse proxy, every agent seems to come from the proxy. Name the proxy in `KEYHOLDER_TRUSTED_PROXIES`, and
+have it append to or overwrite `X-Forwarded-For`. If a request carries a forwarding header from a proxy that is not
+named, Keyholder can't tell which machine it came from, so it won't bind a token to it: the call gets `401` and the
+log says why. Docker can hide addresses too: a port published through its userland proxy shows every caller as the
+network's gateway. If an identity's page shows a token bound to an address such as `172.18.0.1`, it is bound to
+nothing useful; put a proxy that Keyholder trusts in front, or use host networking.
+
+Tokens from before this existed (0.1.0-beta.1 and beta.2) never expired and worked from anywhere. Migration 0040
+ends them all. The Now page lists each identity that needs a new one.
 
 `GET /api/v1/openapi.json` serves `docs/api/openapi.json`, which is generated from the YAML. After editing
 the YAML, run `KH_WRITE_OPENAPI=1 cargo test -p kh-server --test openapi`.

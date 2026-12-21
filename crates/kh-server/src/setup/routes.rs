@@ -17,7 +17,7 @@ use crate::auth::people;
 use crate::auth::routes::FinishRegistration;
 use crate::db::settings;
 use crate::events::{Actor, PersonId, ev};
-use crate::util::{b64url, b64url_decode, clean_line, now, random_bytes, sha256};
+use crate::util::{b64url, b64url_decode, clean_line, now};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::{self, Kind, Session};
 use crate::web::{AppState, Chrome, ClientIp, page, see_other, see_other_with_cookie};
@@ -625,47 +625,31 @@ async fn identity_submit(
             error: Some("Give it a name, such as CI bot.".into()),
         });
     };
-    // The enrollment token is shown once. Only its SHA-256 is kept. The ceiling starts closed: it allows
-    // nothing until the owner sets one.
-    let token = format!("kh_{}", b64url(&random_bytes::<32>()));
-    let ms = kh_store::now_ms();
-    let id = loop {
-        if let Some(id) =
-            kh_core::IdentityId::from_parts(u64::try_from(ms).unwrap_or(0), random_bytes())
-        {
-            break id;
-        }
-    };
     let mut tx = app.store.begin_write().await?;
-    if kh_store::rows::insert_identity(tx.conn(), id, &name, &kh_core::Ceiling::closed(), ms)
-        .await
-        .is_err()
-    {
-        let error = Some("An identity with that name already exists.".into());
+    let Some(id) = crate::screens::identities::create_in(&mut tx, &name, person).await? else {
+        tx.rollback().await?;
         return page(&IdentityPage {
             c,
             steps: steps(p, 5),
             created: None,
-            error,
+            error: Some("An identity with that name already exists.".into()),
         });
-    }
-    sqlx::query("UPDATE identities SET token_hash = ? WHERE id = ?")
-        .bind(sha256(token.as_bytes()).as_slice())
-        .bind(id.to_string())
-        .execute(tx.conn())
-        .await?;
-    tx.append_event(ev(
-        "identity.created",
-        Actor::Person(person),
-        Some(id.to_string()),
-        json!({ "name": name }),
-    ))
-    .await?;
+    };
+    // The token is shown once. Its ceiling starts closed, so it allows nothing until the owner, with a
+    // passkey, sets one.
+    let terms = kh_lend::TokenTerms {
+        days: kh_lend::tokens::DEFAULT_TOKEN_DAYS,
+        machine: None,
+    };
+    let token =
+        kh_lend::tokens::issue_token_in(&mut tx, id, person, terms, None, kh_store::now_ms())
+            .await
+            .map_err(crate::auth::lend_actions::app_error)?;
     tx.commit().await?;
     page(&IdentityPage {
         c,
         steps: steps(p, 5),
-        created: Some((name, token)),
+        created: Some((name, token.to_string())),
         error: None,
     })
 }

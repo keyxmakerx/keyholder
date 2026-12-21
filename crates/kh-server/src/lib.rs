@@ -30,6 +30,12 @@ fn start_ops(
 ) -> anyhow::Result<()> {
     let http = alerts::http_client()?;
     let alert_key = cfg.alert_key()?.map(std::sync::Arc::new);
+    ops::start_token_warnings(
+        store.clone(),
+        http.clone(),
+        alert_key.clone(),
+        cfg.utc_offset_minutes,
+    );
     match &cfg.observer {
         Some(oc) => ops::start_drift(ops::DriftCheck {
             observer: std::sync::Arc::new(kh_vault::VaultClient::new(oc)?),

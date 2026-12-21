@@ -239,6 +239,65 @@ pub fn start_drift(check: DriftCheck) {
     tokio::spawn(check.run());
 }
 
+/// How often tokens are checked for expiring soon.
+const TOKENS_EVERY: Duration = Duration::from_secs(3600);
+
+/// Tells the owner about AI tokens that expire within a week, once each.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn warn_expiring_tokens(
+    store: &Store,
+    http: &reqwest::Client,
+    alert_key: Option<&crate::sealed::AlertKey>,
+    utc_offset_minutes: i32,
+) -> Result<usize, kh_lend::LendError> {
+    let soon = kh_lend::tokens::take_expiring(store, kh_store::now_ms()).await?;
+    if !soon.is_empty() {
+        let list = soon
+            .iter()
+            .map(|t| {
+                let on = crate::screens::fmt::date(t.expires_ms, utc_offset_minutes);
+                format!("{} on {on}", t.name)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::alerts::notify_all(
+            store.pool(),
+            alert_key,
+            http,
+            "Keyholder: an AI's token expires soon",
+            &format!(
+                "These AI identities stop working when their token expires: {list}. Replace the token on the \
+                 identity's page if you still need it."
+            ),
+        )
+        .await;
+    }
+    Ok(soon.len())
+}
+
+/// Starts the token expiry check in the background.
+pub fn start_token_warnings(
+    store: Store,
+    http: reqwest::Client,
+    alert_key: Option<Arc<crate::sealed::AlertKey>>,
+    utc_offset_minutes: i32,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(TOKENS_EVERY);
+        loop {
+            tick.tick().await;
+            if let Err(e) =
+                warn_expiring_tokens(&store, &http, alert_key.as_deref(), utc_offset_minutes).await
+            {
+                tracing::warn!(error = %e, "could not check for tokens that expire soon");
+            }
+        }
+    });
+}
+
 /// Starts scheduled snapshots in the background: each run records `vault.snapshot_taken` or, with an alert,
 /// `vault.snapshot_failed`.
 ///

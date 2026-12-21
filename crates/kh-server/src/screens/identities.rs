@@ -4,24 +4,26 @@
 use std::collections::HashMap;
 
 use askama::Template;
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
+use axum::{Form, Json};
 use kh_core::ceiling::Ceiling;
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId};
 use kh_core::model::{ExposureTier, KeyKind};
+use serde::Deserialize;
 use serde_json::json;
 
 use super::ceiling::no_looser;
 use super::query::{self, IdentityRow};
 use super::{Tier, chrome, fmt, person_or_redirect};
-use crate::auth::lend_actions::check_ceiling;
+use crate::auth::lend_actions::{app_error, check_ceiling};
 use crate::auth::routes::require_person;
-use crate::events::ev;
+use crate::events::{PersonId, WriteTx, ev};
+use crate::util::clean_line;
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
-use crate::web::{AppState, Chrome, page};
+use crate::web::{AppState, Chrome, page, see_other};
 
 #[derive(Debug)]
 pub struct IdentityView {
@@ -34,6 +36,71 @@ pub struct IdentityView {
     pub pending: i64,
     pub loans_30d: i64,
     pub ceiling: String,
+    pub token: TokenView,
+}
+
+/// An identity's token in words. Never the token.
+#[derive(Debug, Default)]
+pub struct TokenView {
+    /// "Works from 10.0.0.5, expires in 12 days".
+    pub line: String,
+    /// It has a token that was not replaced or revoked, even if it ran out.
+    pub exists: bool,
+    /// It can't call Keyholder until it gets a new one.
+    pub needs: bool,
+    pub works_from: String,
+    pub expires: String,
+}
+
+impl TokenView {
+    fn new(i: &IdentityRow, now: i64, offset: i32) -> Self {
+        let Some(t) = &i.token else {
+            return Self {
+                line: "No token".into(),
+                needs: true,
+                ..Self::default()
+            };
+        };
+        let expires = format!(
+            "{} ({})",
+            fmt::date(t.expires_ms, offset),
+            if t.expires_ms <= now {
+                "expired".into()
+            } else {
+                fmt::ahead(t.expires_ms, now)
+            }
+        );
+        let (line, works_from) = match (&t.bound_to, t.claim_by_ms) {
+            _ if t.expires_ms <= now => (
+                "Token expired".into(),
+                t.bound_to
+                    .clone()
+                    .unwrap_or_else(|| "nowhere: it was never used".into()),
+            ),
+            (Some(b), _) => (
+                format!("Works from {b}, expires {}", fmt::ahead(t.expires_ms, now)),
+                b.clone(),
+            ),
+            (None, Some(c)) if c > now => (
+                "Waiting for its first use".into(),
+                format!(
+                    "the first address that uses it, {} at the latest",
+                    fmt::ahead(c, now)
+                ),
+            ),
+            (None, _) => (
+                "Token never used in time".into(),
+                "nowhere: it was not used within an hour".into(),
+            ),
+        };
+        Self {
+            line,
+            exists: true,
+            needs: !t.is_live(now),
+            works_from,
+            expires,
+        }
+    }
 }
 
 fn status(i: &IdentityRow) -> (String, bool) {
@@ -55,7 +122,7 @@ fn ceiling_line(c: &Ceiling) -> String {
 }
 
 impl IdentityView {
-    fn new(i: &IdentityRow, now: i64) -> Self {
+    fn new(i: &IdentityRow, now: i64, offset: i32) -> Self {
         let (status, paused) = status(i);
         Self {
             href: format!("/identities/{}", i.id),
@@ -69,6 +136,7 @@ impl IdentityView {
             pending: i.pending,
             loans_30d: i.loans_30d,
             ceiling: ceiling_line(&i.ceiling),
+            token: TokenView::new(i, now, offset),
         }
     }
 }
@@ -78,6 +146,7 @@ impl IdentityView {
 struct ListPage {
     c: Chrome,
     identities: Vec<IdentityView>,
+    error: Option<&'static str>,
 }
 
 /// `GET /identities`.
@@ -85,16 +154,114 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
     if let Err(r) = person_or_redirect(&app, &s).await? {
         return Ok(r);
     }
+    render_list(&app, &s, None).await
+}
+
+async fn render_list(
+    app: &AppState,
+    s: &Session,
+    error: Option<&'static str>,
+) -> AppResult<Response> {
     let now = fmt::now_ms();
     let identities = query::identities(app.store.pool(), now)
         .await?
         .iter()
-        .map(|i| IdentityView::new(i, now))
+        .map(|i| IdentityView::new(i, now, app.cfg.utc_offset_minutes))
         .collect();
     page(&ListPage {
-        c: chrome(&app, "AI identities", "identities", &s).await?,
+        c: chrome(app, "AI identities", "identities", s).await?,
         identities,
+        error,
     })
+}
+
+/// Adds an identity with a closed ceiling and no token, inside the caller's transaction. `None`
+/// when the name is taken.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn create_in(
+    tx: &mut WriteTx,
+    name: &str,
+    by: PersonId,
+) -> AppResult<Option<IdentityId>> {
+    let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM identities WHERE name = ?")
+        .bind(name)
+        .fetch_optional(tx.conn())
+        .await?;
+    if taken.is_some() {
+        return Ok(None);
+    }
+    let ms = kh_store::now_ms();
+    let id = loop {
+        if let Some(id) =
+            IdentityId::from_parts(u64::try_from(ms).unwrap_or(0), crate::util::random_bytes())
+        {
+            break id;
+        }
+    };
+    kh_store::rows::insert_identity(tx.conn(), id, name, &Ceiling::closed(), ms).await?;
+    tx.append_event(ev(
+        "identity.created",
+        Actor::Person(by),
+        Some(id.to_string()),
+        json!({ "name": name }),
+    ))
+    .await?;
+    Ok(Some(id))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NewIdentity {
+    name: String,
+}
+
+/// `POST /identities`. No passkey: the new identity can do nothing until its ceiling is raised and
+/// it gets a token, and both need one.
+pub async fn create(
+    State(app): State<AppState>,
+    s: Session,
+    Form(f): Form<NewIdentity>,
+) -> AppResult<Response> {
+    let person = match person_or_redirect(&app, &s).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let Some(name) = clean_line(&f.name, 64) else {
+        return render_list(&app, &s, Some("Give it a name, such as CI bot.")).await;
+    };
+    let mut tx = app.store.begin_write().await?;
+    let Some(id) = create_in(&mut tx, &name, person).await? else {
+        tx.rollback().await?;
+        return render_list(&app, &s, Some("An identity with that name already exists.")).await;
+    };
+    tx.commit().await?;
+    Ok(see_other(&format!("/identities/{id}")))
+}
+
+/// `POST /identities/{id}/token/revoke`. No passkey: taking access away is always allowed.
+pub async fn revoke_token(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let id = IdentityId::parse(&id).map_err(|_| AppError::NotFound)?;
+    let mut tx = app.store.begin_write().await?;
+    kh_lend::tokens::revoke_token_in(&mut tx, id, person, kh_store::now_ms())
+        .await
+        .map_err(app_error)?;
+    tx.commit().await?;
+    Ok(see_other(&format!("/identities/{id}")))
+}
+
+/// An address that tried this identity's token and was refused.
+#[derive(Debug)]
+pub struct RefusedView {
+    pub address: String,
+    pub tries: i64,
+    pub last: String,
 }
 
 /// A checkbox or radio in the ceiling editor.
@@ -119,6 +286,7 @@ struct ShowPage {
     c: Chrome,
     id: String,
     i: IdentityView,
+    refused: Vec<RefusedView>,
     max_open: u32,
     dur_value: i64,
     dur_hours: bool,
@@ -150,6 +318,18 @@ pub async fn show(
         .await?
         .ok_or(AppError::NotFound)?;
     let c = &row.ceiling;
+    let refused = match &row.token {
+        None => Vec::new(),
+        Some(t) => query::token_refusals(pool, &t.id)
+            .await?
+            .into_iter()
+            .map(|(address, tries, last)| RefusedView {
+                address,
+                tries,
+                last: fmt::ago(last, now),
+            })
+            .collect(),
+    };
     let keys = query::keys(pool).await?;
     let folders = query::folders(pool)
         .await?
@@ -213,7 +393,8 @@ pub async fn show(
     page(&ShowPage {
         c: chrome(&app, row.name.clone(), "identity", &s).await?,
         id: row.id.clone(),
-        i: IdentityView::new(&row, now),
+        i: IdentityView::new(&row, now, app.cfg.utc_offset_minutes),
+        refused,
         max_open: c.max_open_loans,
         dur_value: if dur_hours {
             secs / 3600

@@ -1750,6 +1750,7 @@ dependencies = [
  "getrandom 0.4.4",
  "kh-core",
  "kh-store",
+ "kh-testkit",
  "kh-vault",
  "serde",
  "serde_json",
