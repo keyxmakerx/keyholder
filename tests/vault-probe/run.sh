@@ -75,10 +75,11 @@ for _ in $(seq 30); do curl -sf "$addr/v1/sys/health" >/dev/null && break; sleep
 if [[ $target == compose ]]; then
   unseal_key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["unseal_keys_b64"][0])' "$repo/deploy/dev/.state/init.json")
 else
-  # They answer health checks a moment before they print it.
-  for _ in $(seq 30); do
+  # A dev server answers health checks about 0.1 s before it prints the key, so wait for it.
+  for _ in $(seq 100); do
     unseal_key=$(docker logs "$name" 2>&1 | sed -n 's/^Unseal Key: //p' | head -1)
-    [[ -n $unseal_key ]] && break; sleep 1
+    [[ -n $unseal_key ]] && break
+    sleep 0.1
   done
 fi
 [[ -n $unseal_key ]] || { echo "no unseal key found for $target" >&2; exit 1; }
