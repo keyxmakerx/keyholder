@@ -1,0 +1,264 @@
+# 0003: Root through a helper that checks the passkey itself
+
+- Status: proposed
+- Date: 2026-12-21
+- Decided by the owner, 2026-12-21: root is owner-defined named tasks. Anything else is refused, unless the owner
+  allows that AI identity to ask for one-off exact commands. No timed root.
+
+## Context
+
+An agent sometimes needs root on a machine. Lending it a sudo password hands it the password. The first redesign
+let an agent ask for any exact command, minus a list of banned ones. The second review showed ordinary commands,
+such as `tar -xf site-assets.tar -C /`, that add a root user without matching any list. It also showed that a
+helper which takes Keyholder's word for an approval makes a break-in at Keyholder root on every machine.
+
+This note covers the design. No code exists yet. The threat model changes in the pull requests that build each part.
+
+## Decision in short
+
+`kh-hostd` is a small root-owned service on each machine. `kh sudo` talks to it over a local socket. The helper runs
+something as root only when all of these hold, and it checks each one itself:
+
+1. The calling account is enrolled, and has no other way to root that the helper can see.
+2. A policy signed by the owner's passkey allows that identity this task, or one-off commands, on this machine.
+3. The owner's passkey signed the exact run, which the helper wrote and which works once.
+4. Keyholder has recorded that the run is starting.
+
+If any check fails or can't be made, nothing runs.
+
+## Who is trusted with what
+
+| Part | Trusted to | Not trusted to |
+| --- | --- | --- |
+| Agent, `kh sudo` | ask | describe the command, name its own identity, or say what was approved |
+| Keyholder | show the card, carry the signature, keep the record, refuse | approve anything, change a policy, or start a run |
+| `kh-hostd` | state the facts, verify, run, report | choose what may run |
+| Owner's passkey | approve one run, or one version of the policy | |
+
+A hacked Keyholder can refuse or delay runs. It can't start one: a run exists only if an enrolled account on that
+machine asked the helper for it. It could still show the owner a false card while the hijacked agent asks for
+something else. That needs both to be compromised, and the signed policy still limits what the agent can ask for.
+
+## Enrolment
+
+1. In the web app the owner names the machine and confirms with a passkey (`host.enrol`). Keyholder shows a one-time
+   code that lasts 15 minutes.
+2. On the machine the owner runs `sudo kh-hostd enrol https://keyholder.example` with their own sudo, and types the
+   code at a prompt. It is never an argument, so it stays out of the process list and shell history.
+3. The helper stores, readable by root only: its host id and `khh_` token (Keyholder keeps a hash), Keyholder's
+   exact origin and passkey domain, and the owner's passkey **public** keys. It prints a fingerprint of those keys.
+   The owner compares it with the web app, and with any machine enrolled before, then types `yes`.
+
+This is trust on first use. If Keyholder is already hacked during the first enrolment, the fingerprint in the web
+app is no help. Comparing with an earlier machine is.
+
+**Passkeys added later.** The helper accepts a new key only with a signature by one it already trusts
+(`host.trust`). Removing a key needs no signature, because it only takes access away. After `reset-owner`, no old
+key remains, so each machine must be enrolled again at its own console. Only owners' keys are trusted, not
+approvers'.
+
+**PIN or biometric.** The helper always requires user verification, even when `keyholder no-pin` is set.
+
+**Agent accounts.** The helper refuses an account, at enrolment and again before every run, if:
+
+- it is uid 0;
+- it, or the live calling process, is in `sudo`, `wheel`, `admin`, `root`, `docker`, `lxd`, `incus`, `incus-admin`,
+  `libvirt`, `disk`, `shadow` or `kmem`. The owner can add groups to this list, not remove them;
+- `sudo -l -U` says anything except that it may not run sudo, or `/etc/doas.conf` names it or its groups;
+- any of these can't be determined.
+
+It can't see every route to root, such as a polkit rule or a setuid program. The setup page says so.
+
+## The policy
+
+One policy covers the whole install. For each machine it holds a **section**:
+
+- the accounts, by name and uid, and the identity each belongs to;
+- which tasks each identity may ask for, and whether it may ask for one-off commands (off by default);
+- the task definitions, and additions to the alarm list.
+
+Saving it takes one passkey tap (`root.policy`). The signed terms hold a serial number and the SHA-256 of every
+machine's section. The helper gets that signed list and its own section only, so one machine doesn't learn about
+the others. It refuses a serial lower than the highest it has seen. Keyholder checks the same policy before a card
+exists. The helper checks it again.
+
+This replaces the separate `identity.root_ceiling` and `never_list.change` step-ups in the plan. One document gives
+one diff to read and one thing for the helper to verify.
+
+A hacked Keyholder can withhold a newer policy, so a removed permission might linger on a machine. The per-run tap
+still applies. The machine page shows the serial each helper last reported.
+
+## Named tasks
+
+```json
+{
+  "name": "restart-site",
+  "title": "Restart a website",
+  "program": "/usr/bin/systemctl",
+  "args": ["restart", "{unit}"],
+  "inputs": { "unit": { "type": "choice", "values": ["nginx.service", "site.service"] } },
+  "timeout_secs": 60,
+  "output": "none"
+}
+```
+
+The agent runs `kh sudo restart-site unit=nginx.service --why "…"`.
+
+- The program is an absolute path. There is no shell, and no way to add arguments.
+- An input fills a whole argument, or follows fixed text (`--unit={unit}`). It never splits into two.
+- Input types are `choice`, `int` with a range, `name` (letters, digits, `.`, `_`, `@`, `-`, not starting with `-` or
+  `.`, at most 64 characters) and `file` (below). There are no custom patterns, because a loose pattern is an easy
+  mistake to make.
+- Environment variables and the working directory are fixed in the task.
+- The editor refuses shells and interpreters with inline code, and warns about programs that can start others.
+
+**Every run needs a tap**, for tasks too. A task makes the card short and safe to read; it doesn't remove the
+person. Letting chosen tasks run without a tap would be a separate decision for the owner.
+
+## One-off commands
+
+Only for an identity whose signed policy allows them:
+
+```sh
+kh sudo --once --file conf=./app.conf --why "…" -- /usr/bin/install -m 644 {conf} /etc/app/app.conf
+```
+
+- `kh` reads the file with the agent's own permissions and sends the bytes. The helper never opens a path for the
+  agent, so it can't be used to read files the agent can't.
+- The helper writes the bytes to a root-only folder. The card shows the full contents, and the command uses that copy.
+  Editing the original later changes nothing.
+- Input files must be valid text with no invisible or control characters except newline and tab, at most 64 KiB
+  each and 128 KiB together. What can't be shown isn't accepted. The same rule covers a task's `file` input.
+- If any other argument contains a path that the calling account could change, or that lies in a folder it could
+  change, the request is refused with a hint to use `--file`. The command runs in `/`, and relative paths are
+  checked from there.
+- Shells, and interpreters with inline code, are refused.
+- The card warns when the program is known to start other programs or unpack files (`tar`, `find`, `env`, `apt`,
+  `systemctl` and so on).
+
+**What this doesn't catch:** a file named inside another file, such as a unit file that points into the agent's
+folder. One-off commands rest on the person reading the card. That is why they are off by default.
+
+## The alarm list
+
+The list covers creating or changing accounts, groups and passwords; sudoers and PAM; SSH access; and the helper's
+own files. A match raises an alert, counts towards pausing the identity, and refuses the request without a card.
+
+The list is not what makes this safe, and no other rule may rely on it. The allow-list does that. Refusing on a match
+costs nothing: the owner can still run such a command with their own sudo. The owner can add entries. The built-in
+ones can't be removed.
+
+## What the owner signs
+
+The helper, not Keyholder, writes a **run document**. It is JSON with a fixed field order and holds:
+
+- version, host id, and a one-time number of 32 random bytes;
+- account name and uid, identity id, and policy serial;
+- task name, or `one-off`;
+- the program's resolved path and SHA-256, every argument, the working directory and the environment;
+- the name, size and SHA-256 of every input file;
+- the timeout, and whether output is returned.
+
+Keyholder stores it unchanged and shows it on the card. The step-up `root.approve` puts the whole text into the
+existing signed terms, so the passkey signs `SHA-256(domain, terms hash, nonce)` as it does today.
+
+The helper then checks, with the keys it stored:
+
+1. the action is exactly `root.approve`, and the terms hold exactly the expected fields;
+2. the run document in the terms is byte for byte the one it wrote;
+3. the challenge derives from those terms, and the origin and passkey domain are the stored ones;
+4. the signature is valid, by a trusted owner key, with user verification;
+5. the run is still waiting, and is no more than 15 minutes old by the machine's monotonic clock.
+
+Waiting runs live only in the helper's memory. A restart forgets them, so an old approval can never be replayed.
+
+The code that builds terms and verifies proofs moves from `kh-server` to a small crate, `kh-proof`, which both use.
+Two copies could drift apart.
+
+## Running it
+
+1. The helper asks Keyholder to record the start. Keyholder refuses if the identity is paused, everything is shut
+   down, or the run isn't approved. No recorded start, no run.
+2. It checks the account and the program again. Every folder on the program's real path, and the file itself, must
+   belong to root and be writable by nobody else. The SHA-256 must match the run document.
+3. It marks the run as spent, then starts the program from the file handle it hashed, not from the path.
+4. The environment holds only a fixed `PATH`, `HOME=/root`, `LANG` and the task's own variables. Standard input is
+   empty, and there is no terminal.
+5. At the timeout (5 minutes by default, 1 hour at most) it kills the whole process group.
+6. It reports the exit code, the duration, and the length and SHA-256 of the output. If the report can't be
+   delivered, it is kept on disk and retried, and the helper starts nothing else until it gets through.
+
+One root command runs at a time per machine.
+
+**Output.** The agent gets the exit code only. A task can set `"output": "return"`, which returns up to 64 KiB; the
+editor warns that output can hold secrets. One-off commands never return output. The full output, up to 10 MiB, goes
+to a log on the machine that only root can read, kept for 90 days.
+
+## Keyholder's side
+
+Root requests get their own tables, since `requests` and `loans` need a key.
+
+| Thing | Names |
+| --- | --- |
+| Migrations | 0020 hosts and enrolment codes, 0021 policies and sections, 0022 root requests, input files and runs |
+| Ids | `h_` host, `x_` root request |
+| Step-ups | `host.enrol`, `host.trust`, `root.policy`, `root.approve` |
+| Events | `host.enrolled`, `host.removed`, `host.trusted`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.expired`, `root.started`, `root.ran` |
+| Host API | under `/api/v1/root/`, with the host's `khh_` token. An agent's `kh_` token gets a 401 there |
+
+- The helper only makes outgoing HTTPS calls, and waits on a long poll. No port is opened on the machine.
+- Root requests count towards the same flood and decline brakes as key requests. Pausing an identity, a canary, and
+  "Shut it all down" also end its waiting root requests.
+- Events hold hashes and names, not file contents. Contents stay with the request, and no agent route returns them.
+- A run that started and never reported shows as "result unknown", with an alert.
+- The no-leak suite drives `kh sudo` and the host API with marker values, including one in a root command's output.
+
+## What this doesn't stop
+
+- **An approved command that does harm.** Root is still root for that one command.
+- **The owner approving without reading.** Tasks help. One-off commands don't.
+- **A running command.** Pausing or shutting down stops the next run, not the current one, since killing a package
+  upgrade halfway can break the machine. The timeout is the limit.
+- **A process that leaves its group** and outlives the command.
+- **Slow leaks through exit codes.** A one-off `grep -q` answers one yes or no question. Each costs a tap.
+- **Other holes on the machine**, such as a kernel bug or a setuid program.
+- **A stolen `khh_` token.** It can file false requests and reports for that machine, but can't approve or run
+  anything. Reading it already takes root there.
+
+`kh-hostd` must not run on the Keyholder or vault host. The enrol command refuses if Keyholder's address is local.
+
+## Verified
+
+Tested on Ubuntu 24.04 on 2026-12-21, with stand-in files:
+
+| Test | Result |
+| --- | --- |
+| Open a program, replace the file at its path, then start it from the handle | the original ran |
+| Start a `#!` script from a close-on-exec handle through `/proc/self/fd` | fails: the interpreter can't open it |
+| The same through `/proc/<helper pid>/fd` | runs. `$0` is that path, so a script can't rely on its own name |
+| A process whose live groups differ from its account's, over a Unix socket | `SO_PEERGROUPS` shows the live groups |
+| `sudo -n -l -U <account>`, sudo 1.9.15 | exits 0 whether or not the account has sudo, so the helper must match the text, in the C locale. Anything unexpected counts as "has sudo" |
+
+sudo-rs documents the same `-l -U` options. Its exact wording is not tested yet, and must be before release.
+
+## Alternatives
+
+| Alternative | Why not |
+| --- | --- |
+| Any exact command, minus a banned list | bypassed in the second review; the owner chose named tasks |
+| `sudoers` rules for each task | no approval per run, no record outside the machine, and argument wildcards are easy to get wrong |
+| A sudo plugin | sudo-rs, Ubuntu's default since 25.10, has no plugins |
+| Timed root through PAM | for those minutes the agent can do anything, including turning off the helper |
+| Keyholder tells the helper "approved" | a hacked Keyholder is then root on every machine |
+
+## Build order
+
+Each step is its own pull request, with its part of the threat model:
+
+1. `kh-proof`, the policy and run document types, and their checks, in `kh-core`.
+2. Migrations, the root request flow and the host API in the server.
+3. `kh-hostd` and `kh sudo`, with tests that try each bypass above.
+4. The screens: machines, policy editor, approval card.
+5. Packaging: static binary, systemd unit, install page.
+
+Nothing is usable before step 4, so no half-built version can grant root.
