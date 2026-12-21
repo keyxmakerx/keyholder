@@ -103,7 +103,7 @@ impl App {
         let alert_key = cfg.alert_key()?;
         Ok(App {
             alert_key,
-            passkeys: Passkeys::new(&cfg),
+            passkeys: Passkeys::new(cfg.rp_id(), cfg.origin.clone()),
             origin: cfg.origin_str(),
             host_header: cfg.host_header(),
             limiter: ratelimit::RateLimiter::default(),
