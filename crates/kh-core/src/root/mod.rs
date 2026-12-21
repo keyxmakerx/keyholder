@@ -4,6 +4,7 @@
 //! runs. Both use this code, which does no I/O. What needs the machine (who owns a file, which groups an account
 //! is in) is the helper's part.
 
+pub mod account;
 pub mod command;
 pub mod policy;
 pub mod run;
