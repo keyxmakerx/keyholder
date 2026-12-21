@@ -56,8 +56,9 @@ string_enum!(
         /// An issuer mints a short-lived, narrow credential for this loan and
         /// destroys it at take-back or expiry.
         Minted => "minted",
-        /// A static value handed to `kh run` or `kh get`. Once read, it is
-        /// known to the agent's host until it is rotated.
+        /// A static value. No route hands one to an agent any more; keys of
+        /// this tier wait for the broker, and keys lent with 0.1.0 betas,
+        /// when they were handed out, should be rotated.
         Exposed => "exposed",
     }
 );
