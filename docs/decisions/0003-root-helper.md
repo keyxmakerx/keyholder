@@ -1,6 +1,6 @@
 # 0003: Root through a helper that checks the passkey itself
 
-- Status: proposed
+- Status: accepted (2026-12-21)
 - Date: 2026-12-21
 - Decided by the owner, 2026-12-21: root is owner-defined named tasks. Anything else is refused, unless the owner
   allows that AI identity to ask for one-off exact commands. No timed root.
@@ -109,7 +109,9 @@ The agent runs `kh sudo restart-site unit=nginx.service --why "…"`.
 - Input types are `choice`, `int` with a range, `name` (letters, digits, `.`, `_`, `@`, `-`, not starting with `-` or
   `.`, at most 64 characters) and `file` (below). There are no custom patterns, because a loose pattern is an easy
   mistake to make.
-- Environment variables and the working directory are fixed in the task.
+- Environment variables and the working directory are fixed in the task. Variables that can load code or change how a
+  program is read are refused: `LD_*`, `GCONV_PATH`, `PYTHON*`, `PERL5*`, `NODE_OPTIONS`, `BASH_ENV`, `ENV` and
+  `IFS`. The editor refuses them, and so does the helper.
 - The editor refuses shells and interpreters with inline code, and warns about programs that can start others.
 
 **Every run needs a tap**, for tasks too. A task makes the card short and safe to read; it doesn't remove the
@@ -239,7 +241,8 @@ Tested on Ubuntu 24.04 on 2026-12-21, with stand-in files:
 | A process whose live groups differ from its account's, over a Unix socket | `SO_PEERGROUPS` shows the live groups |
 | `sudo -n -l -U <account>`, sudo 1.9.15 | exits 0 whether or not the account has sudo, so the helper must match the text, in the C locale. Anything unexpected counts as "has sudo" |
 
-sudo-rs documents the same `-l -U` options. Its exact wording is not tested yet, and must be before release.
+sudo-rs documents the same `-l -U` options. Its exact wording is not tested yet. It must be before `kh-hostd`
+merges, and an unknown wording counts as "has sudo".
 
 ## Alternatives
 
@@ -255,8 +258,8 @@ sudo-rs documents the same `-l -U` options. Its exact wording is not tested yet,
 
 Each step is its own pull request, with its part of the threat model:
 
-1. `kh-proof`, the policy and run document types, and their checks, in `kh-core`.
-2. Migrations, the root request flow and the host API in the server.
+1. `kh-proof`: the existing terms and proof code, moved out of `kh-server` with no change in behaviour.
+2. The policy and run document types with their checks, migrations, the root request flow and the host API in the server.
 3. `kh-hostd` and `kh sudo`, with tests that try each bypass above.
 4. The screens: machines, policy editor, approval card.
 5. Packaging: static binary, systemd unit, install page.
