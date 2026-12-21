@@ -45,3 +45,10 @@ path = "fuzz_targets/ceiling.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "broker_target"
+path = "fuzz_targets/broker_target.rs"
+test = false
+doc = false
+bench = false

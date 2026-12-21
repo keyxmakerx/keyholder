@@ -1,0 +1,114 @@
+# 0002: The HTTP broker is a separate process
+
+- Status: accepted (Director, 2026-12-21)
+- Date: 2026-12-21
+
+## Context
+
+No answer to an agent may contain a stored value, and there is no switch to allow it. An agent that needs a web
+API or git over HTTPS sends its request to a broker. The broker adds the credential and forwards the request to a
+host the owner chose for that key.
+
+That puts traffic an agent controls, and answers a remote service controls, next to a stored value. This record
+says where that code runs, what it can reach, and which rules bound it.
+
+## Decision
+
+### Its own process and its own origin
+
+The broker is a new crate, `kh-broker`, run as its own service. It is not part of `kh-server`, for two reasons:
+
+- **What a bug reaches.** `kh-server` holds Keyholder's vault token, the database and the approvals. The broker
+  parses hostile input all day, so it gets none of those.
+- **Whose origin the answers have.** An HTML page or script from a service, served from Keyholder's origin, would
+  run as Keyholder in the approver's browser. The broker therefore has its own origin, which must differ from
+  `KEYHOLDER_ORIGIN`. Every answer also carries `Content-Security-Policy: sandbox` and `nosniff`.
+
+### One request
+
+```
+agent ── kh_ token ──▶ kh-broker ── begin ──▶ kh-server   checks, records, answers with the loan token
+                          │                                and the approved destination
+                          ├── read once ──▶ vault          spends one use
+                          ├── request + credential ──▶ the service
+                          └── finish ──▶ kh-server         records status and sizes
+agent ◀── scrubbed answer ─┘
+```
+
+1. The agent calls `/broker/{loan}/{host}/{path}` with its own `kh_` token, as a bearer token or as the password
+   of basic auth, which is what git sends.
+2. The broker asks `kh-server` to begin, passing on the address the agent called from. `kh-server` checks the token, the identity, the loan, the halts and the
+   key's destination, and counts the request. It writes the request and `broker.request` **before** it answers. A
+   request that cannot be recorded is not made.
+3. The answer holds the loan's token and the approved destination. The broker reads the key once, drops the token,
+   and forwards the request.
+4. The broker reports status and sizes, which `kh-server` writes with `broker.result`. A request with no report is
+   marked as having an unknown result.
+
+A refusal is decided by `kh-server`, is recorded as `broker.refused`, and never reaches the vault.
+
+### The channel between them
+
+A Unix socket in a volume that only the two services mount. It has no network address, so an agent cannot reach
+it. Each end checks the other's user id from the kernel (`SO_PEERCRED`) before it sends anything. The two services
+run as different users.
+
+### Limits on a key
+
+A brokered key has a **destination**, written by a person:
+
+- **Hosts.** Exact names, `https` only, no wildcards. Loopback, link-local and similar addresses are refused, both
+  as written and after the name resolves. Private addresses are allowed, because many forges live on one.
+- **How the credential is attached.** Bearer, basic, or one named header. Never in the URL, where it would be
+  logged.
+- **What is allowed.** Rules of actions and paths, plus deny rules, which win. A new key allows `GET` and `HEAD`
+  only.
+- **Its certificate authority**, for a service with a private one. Otherwise the system roots.
+
+`git-fetch` and `git-push` are actions of their own. A git push is a `POST`, but a rule that allows `POST` never
+allows a push.
+
+A path is made canonical before it is matched, and the canonical form is what is sent. Anything a server could read
+in two ways is refused: dot segments, empty segments, encoded slashes, needlessly encoded letters, double
+encoding, `;` parameters.
+
+A destination is never edited. A change writes a new version, needs a passkey (`key.destination`), and is recorded
+as `key.destination_set`. A loan points at the version that was approved, so a later change does not alter it.
+
+### Counting
+
+Each request is one vault read, so the loan token's `num_uses` caps the requests and every one shows in the vault's
+audit log. No value is kept between requests. The approval card says that uses are requests.
+
+One git push is several requests, so the pause after 30 reads in an hour does not apply. A brokered loan pauses
+after 300 requests in an hour, or 20 refused ones. An identity's ceiling can lower both.
+
+## What a break-in at the broker gives
+
+| It can | It cannot |
+| --- | --- |
+| see `kh_` tokens, loan tokens and values for requests that pass through it while it is compromised | read any other key: it has no vault token of its own |
+| use a loan token it saw until its uses, its time or a take-back end it | approve, mint a loan, or change a destination |
+| misreport the result of a request | remove the record that the request began |
+
+## What this does not stop
+
+- **Misuse inside the limits.** An agent allowed to delete a repository can delete it.
+- **Making a new credential.** A service may return a new token from a route the owner allowed. Read-only keys and
+  deny rules on token routes limit this. The broker cannot recognise a value it has never seen.
+- **Meaning inside a body.** The broker sees method, host and path. It does not read GraphQL, or `_method` in a form
+  body. It cannot tell a force push from a push. Use the service's own protections for these.
+- **A service that transforms the credential.** Answers are scrubbed of the value and its common encodings. That is
+  a backstop, not a guarantee.
+
+Not supported: Git LFS, whose answers carry credentials of their own; WebSockets; paths that need an encoded slash,
+such as GitLab project names (use the numeric id).
+
+## Alternatives
+
+- **Inside `kh-server`.** One service fewer, but it shares a process with the vault token and an origin with the
+  approvals.
+- **A value cached for the loan.** Fewer vault reads, but a value would stay in memory between requests and the
+  vault's audit log would no longer match the requests.
+- **A transparent proxy.** Works with any tool unchanged, but needs a certificate authority on the agent's machine.
+  It can come later.

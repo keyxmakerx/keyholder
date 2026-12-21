@@ -8,6 +8,7 @@
 //!
 //! Spec: sections 3, 4.3 and 6.2.
 
+pub mod broker;
 pub mod ceiling;
 pub mod event;
 pub mod id;

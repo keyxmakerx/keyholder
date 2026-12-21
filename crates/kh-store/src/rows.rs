@@ -5,11 +5,14 @@
 //! the row and its event commit together. The schema's triggers refuse any
 //! write that would change history, whatever the caller does.
 
+use kh_core::broker::Destination;
 use kh_core::ceiling::Ceiling;
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, RequestId, UseId};
 use kh_core::model::{ExposureTier, KeyKind, LoanEnd, Terms};
 use kh_core::text::AiText;
+use sha2::{Digest, Sha256};
+use sqlx::Row;
 use sqlx::sqlite::SqliteConnection;
 
 use crate::StoreError;
@@ -81,6 +84,113 @@ pub async fn insert_key(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// One stored version of a key's destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinationRow {
+    /// The row, which a loan points at.
+    pub id: i64,
+    /// The version, from 1.
+    pub version: u32,
+    /// SHA-256 of the stored bytes.
+    pub sha256: [u8; 32],
+    /// The destination.
+    pub destination: Destination,
+}
+
+/// Adds the next version of a brokered key's destination.
+///
+/// # Errors
+///
+/// Fails on a database error, or if the key is not a live brokered key.
+pub async fn insert_destination(
+    conn: &mut SqliteConnection,
+    key: KeyId,
+    destination: &Destination,
+    by: PersonId,
+    now_ms: i64,
+) -> Result<DestinationRow, StoreError> {
+    let json = serde_json::to_string(destination)?;
+    let sha256: [u8; 32] = Sha256::digest(json.as_bytes()).into();
+    let row = sqlx::query(
+        "INSERT INTO key_destinations (key_id, version, destination, sha256, created_at, created_by)
+         VALUES (?1, (SELECT coalesce(max(version), 0) + 1 FROM key_destinations WHERE key_id = ?1),
+                 ?2, ?3, ?4, ?5)
+         RETURNING id, version",
+    )
+    .bind(key.to_string())
+    .bind(json)
+    .bind(&sha256[..])
+    .bind(now_ms)
+    .bind(by.to_string())
+    .fetch_one(conn)
+    .await?;
+    Ok(DestinationRow {
+        id: row.try_get("id")?,
+        version: row.try_get("version")?,
+        sha256,
+        destination: destination.clone(),
+    })
+}
+
+fn destination_row(row: &sqlx::sqlite::SqliteRow) -> Result<DestinationRow, StoreError> {
+    let json: String = row.try_get("destination")?;
+    let stored: Vec<u8> = row.try_get("sha256")?;
+    let sha256: [u8; 32] = Sha256::digest(json.as_bytes()).into();
+    // The passkey signed this hash, so a row that no longer matches it is not what was approved.
+    if stored != sha256 {
+        return Err(StoreError::Corrupt("destination hash"));
+    }
+    Ok(DestinationRow {
+        id: row.try_get("id")?,
+        version: row.try_get("version")?,
+        sha256,
+        destination: serde_json::from_str(&json).map_err(|_| StoreError::Corrupt("destination"))?,
+    })
+}
+
+/// A key's destination now: its newest version, if it has one.
+///
+/// # Errors
+///
+/// Fails on a database error, or if the stored row does not match its hash.
+pub async fn current_destination(
+    conn: &mut SqliteConnection,
+    key: KeyId,
+) -> Result<Option<DestinationRow>, StoreError> {
+    sqlx::query(
+        "SELECT id, version, destination, sha256 FROM key_destinations
+         WHERE key_id = ? ORDER BY version DESC LIMIT 1",
+    )
+    .bind(key.to_string())
+    .fetch_optional(conn)
+    .await?
+    .as_ref()
+    .map(destination_row)
+    .transpose()
+}
+
+/// The destination a loan was approved for, if it has one.
+///
+/// # Errors
+///
+/// Fails on a database error, or if the stored row does not match its hash.
+pub async fn loan_destination(
+    conn: &mut SqliteConnection,
+    loan: LoanId,
+) -> Result<Option<DestinationRow>, StoreError> {
+    sqlx::query(
+        "SELECT d.id, d.version, d.destination, d.sha256
+         FROM loans l JOIN key_destinations d ON d.id = l.destination_id
+         WHERE l.id = ?",
+    )
+    .bind(loan.to_string())
+    .fetch_optional(conn)
+    .await?
+    .as_ref()
+    .map(destination_row)
+    .transpose()
 }
 
 /// Adds an AI identity.
@@ -305,6 +415,8 @@ pub struct NewLoan {
     pub tier: ExposureTier,
     /// The terms; at most the approved terms.
     pub terms: Terms,
+    /// For a brokered key, the approved version of its destination ([`DestinationRow::id`]).
+    pub destination: Option<i64>,
 }
 
 /// Adds a loan. Write it, and its event, before the token is minted.
@@ -320,8 +432,8 @@ pub async fn insert_loan(
     let expires = now_ms + i64::from(l.terms.duration_secs) * 1000;
     sqlx::query(
         "INSERT INTO loans (id, request_id, identity_id, key_id, tier, duration_secs, max_uses,
-             created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             created_at, expires_at, destination_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(l.id.to_string())
     .bind(l.request.to_string())
@@ -332,6 +444,7 @@ pub async fn insert_loan(
     .bind(i64::from(l.terms.uses))
     .bind(now_ms)
     .bind(expires)
+    .bind(l.destination)
     .execute(conn)
     .await?;
     Ok(())

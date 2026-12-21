@@ -1833,6 +1833,7 @@ version = "0.1.0-beta.2"
 dependencies = [
  "kh-core",
  "serde_json",
+ "sha2",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",

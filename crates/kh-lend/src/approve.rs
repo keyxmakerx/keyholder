@@ -336,6 +336,7 @@ impl<B: Backend> Lender<B> {
                 key,
                 tier: f.tier,
                 terms,
+                destination: None,
             },
             now,
         )

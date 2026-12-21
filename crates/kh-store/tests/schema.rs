@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use kh_core::broker::{Access, Attach, Destination, Host};
 use kh_core::ceiling::Ceiling;
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, RequestId, UseId};
@@ -129,6 +130,7 @@ impl World {
                 key: self.key,
                 tier: ExposureTier::Exposed,
                 terms,
+                destination: None,
             },
             T0 + 2,
         )
@@ -408,6 +410,7 @@ async fn loans_come_only_from_approved_requests() {
         key: w.key,
         tier: ExposureTier::Exposed,
         terms: t,
+        destination: None,
     };
     refused(
         rows::insert_loan(tx.conn(), &loan(pending, terms(60, 1)), T0).await,
@@ -659,10 +662,182 @@ async fn no_loans_of_deleted_keys_or_canaries_or_to_paused_identities() {
                 key: w.key,
                 tier: ExposureTier::Exposed,
                 terms: terms(60, 1),
+                destination: None,
             },
             T0 + 2,
         )
         .await;
         refused(r, "cannot get a loan");
     }
+}
+
+fn destination(host: &str) -> Destination {
+    Destination::new(
+        vec![Host::parse(host).unwrap()],
+        Attach::Bearer,
+        Access::read_only(),
+        None,
+    )
+    .unwrap()
+}
+
+async fn brokered_key(w: &World, name: &str) -> KeyId {
+    let id = KeyId::from_parts(1, rnd()).unwrap();
+    let mut tx = w.store.begin_write().await.unwrap();
+    rows::insert_key(
+        tx.conn(),
+        &NewKey {
+            id,
+            name,
+            folder: None,
+            kind: KeyKind::Token,
+            tier: ExposureTier::Brokered,
+            description: "",
+            admin: false,
+            canary: false,
+        },
+        T0,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn destinations_are_versions_that_never_change() {
+    let w = world().await;
+    let key = brokered_key(&w, "forge").await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    assert_eq!(
+        rows::current_destination(tx.conn(), key).await.unwrap(),
+        None
+    );
+    let (a, b) = (destination("a.example"), destination("b.example"));
+    let one = rows::insert_destination(tx.conn(), key, &a, w.person, T0)
+        .await
+        .unwrap();
+    let two = rows::insert_destination(tx.conn(), key, &b, w.person, T0)
+        .await
+        .unwrap();
+    assert_eq!((one.version, two.version), (1, 2));
+    assert_eq!(one.destination, a);
+    assert_eq!(
+        rows::current_destination(tx.conn(), key).await.unwrap(),
+        Some(two)
+    );
+    refused(
+        exec(tx.conn(), "UPDATE key_destinations SET destination = '{}'").await,
+        "a destination cannot change",
+    );
+    refused(
+        exec(tx.conn(), "DELETE FROM key_destinations").await,
+        "destinations are never deleted",
+    );
+    refused(
+        exec(
+            tx.conn(),
+            "INSERT INTO key_destinations (key_id, version, destination, sha256, created_at, created_by)
+             SELECT key_id, 9, destination, sha256, created_at, created_by
+             FROM key_destinations WHERE version = 1",
+        )
+        .await,
+        "a destination is the next version",
+    );
+    // Only a brokered key has one, and not once it is deleted.
+    refused(
+        rows::insert_destination(tx.conn(), w.key, &a, w.person, T0).await,
+        "a destination is the next version",
+    );
+    exec(
+        tx.conn(),
+        "UPDATE keys SET deleted_at = 1 WHERE name = 'forge'",
+    )
+    .await
+    .unwrap();
+    refused(
+        rows::insert_destination(tx.conn(), key, &a, w.person, T0).await,
+        "a destination is the next version",
+    );
+}
+
+#[tokio::test]
+async fn a_destination_changed_behind_the_schema_is_refused() {
+    let w = world().await;
+    let key = brokered_key(&w, "forge").await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    rows::insert_destination(tx.conn(), key, &destination("a.example"), w.person, T0)
+        .await
+        .unwrap();
+    exec(tx.conn(), "DROP TRIGGER key_destinations_no_update")
+        .await
+        .unwrap();
+    exec(
+        tx.conn(),
+        "UPDATE key_destinations SET destination = replace(destination, 'a.example', 'evil.example')",
+    )
+    .await
+    .unwrap();
+    refused(
+        rows::current_destination(tx.conn(), key).await,
+        "destination hash",
+    );
+}
+
+#[tokio::test]
+async fn a_loan_keeps_the_destination_it_was_approved_for() {
+    let mut w = world().await;
+    let other = brokered_key(&w, "other").await;
+    w.key = brokered_key(&w, "forge").await;
+    let request = w.approved(terms(60, 1)).await;
+    let exposed = w.approved(terms(60, 1)).await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    let theirs =
+        rows::insert_destination(tx.conn(), other, &destination("o.example"), w.person, T0)
+            .await
+            .unwrap();
+    let ours = rows::insert_destination(tx.conn(), w.key, &destination("a.example"), w.person, T0)
+        .await
+        .unwrap();
+    let loan = |request, tier, d: i64| NewLoan {
+        id: LoanId::from_parts(3, rnd()).unwrap(),
+        request,
+        identity: w.identity,
+        key: w.key,
+        tier,
+        terms: terms(60, 1),
+        destination: Some(d),
+    };
+    refused(
+        rows::insert_loan(
+            tx.conn(),
+            &loan(request, ExposureTier::Brokered, theirs.id),
+            T0,
+        )
+        .await,
+        "one of its own key's",
+    );
+    refused(
+        rows::insert_loan(
+            tx.conn(),
+            &loan(exposed, ExposureTier::Exposed, ours.id),
+            T0,
+        )
+        .await,
+        "one of its own key's",
+    );
+    let l = loan(request, ExposureTier::Brokered, ours.id);
+    rows::insert_loan(tx.conn(), &l, T0).await.unwrap();
+    // A later version does not alter the loan.
+    rows::insert_destination(tx.conn(), w.key, &destination("b.example"), w.person, T0)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows::loan_destination(tx.conn(), l.id).await.unwrap(),
+        Some(ours)
+    );
+    refused(
+        exec(tx.conn(), "UPDATE loans SET destination_id = NULL").await,
+        "the destination of a loan cannot change",
+    );
 }
