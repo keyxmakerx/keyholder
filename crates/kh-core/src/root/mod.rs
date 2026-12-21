@@ -1,0 +1,15 @@
+//! Root on a machine: the policy, the rules for commands, and the run document. Decision 0003.
+//!
+//! `kh-server` checks a request with these rules before a person sees it, and `kh-hostd` checks it again before it
+//! runs. Both use this code, which does no I/O. What needs the machine (who owns a file, which groups an account
+//! is in) is the helper's part.
+
+pub mod command;
+pub mod policy;
+pub mod run;
+pub mod shown;
+
+pub use command::{Alarm, CommandRefusal, Warning, alarm, check_command};
+pub use policy::{Grant, Input, PolicyError, Section, Task};
+pub use run::{FileFact, ProgramFact, RunDoc, RunError};
+pub use shown::ShownError;
