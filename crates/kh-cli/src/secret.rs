@@ -15,9 +15,8 @@ impl Secret {
         Self(Zeroizing::new(s))
     }
 
-    /// The secret itself. Every call site is a place a value can go, so keep
-    /// them few: the environment of `kh run`, the file of `kh get`, the
-    /// output masker and the `Authorization` header.
+    /// The secret itself: the agent's own `kh_` token. Its only call site is
+    /// the `Authorization` header.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0

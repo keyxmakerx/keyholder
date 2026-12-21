@@ -92,7 +92,8 @@ function agent(token) {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     });
-    return { status: r.status, json: await r.json() };
+    const text = await r.text();
+    return { status: r.status, text, json: JSON.parse(text) };
   };
   return { get: (p) => call("GET", p), post: (p, b) => call("POST", p, b) };
 }
@@ -207,9 +208,10 @@ test("a new vault set up from the wizard, a loan, and an unseal from Now", async
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);
   await expect(page.getByRole("heading", { name: "1 key out" })).toBeVisible();
+  // No route hands the value to the agent.
   const read = await ai.post("/api/v1/read", { key: "webhooks/api_key", reason: REASON });
-  expect(read.status).toBe(200);
-  expect(read.json.fields).toEqual({ value: VALUE });
+  expect(read.status).toBe(410);
+  expect(read.text).not.toContain(VALUE);
 
   // Shut it all down, which seals the vault, and reopen lending.
   const halt = page.getByRole("button", { name: "Shut it all down" });

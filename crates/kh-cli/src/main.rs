@@ -1,8 +1,8 @@
 //! `kh`, the client that AI agents use to ask for and use keys.
 //!
-//! There is no command that prints a value, and there must never be one
-//! (spec 4.4). Values go to a command's environment (`kh run`) or to a new
-//! 0600 file (`kh get --to-file`).
+//! No `kh` command receives a stored value, and none ever will: Keyholder never
+//! hands a stored secret to an agent. `kh` asks for loans, waits for a person,
+//! and gives loans back; the loan is used through Keyholder.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,11 +10,9 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
-use kh_cli::getfile::GetArgs;
-use kh_cli::run::{RunArgs, check_text};
 use kh_cli::wait::Waited;
 use kh_cli::{Error, duration, output};
-use kh_core::text::TextField;
+use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
 
@@ -22,9 +20,8 @@ use serde_json::Value;
 #[command(
     name = "kh",
     version,
-    about = "Ask Keyholder for a key, wait for a person to approve, and use it without seeing it.",
-    after_help = "No kh command prints a value. Use `kh run` to put it in a command's environment, \
-                  or `kh get --to-file` to write it to a new file with mode 0600."
+    about = "Ask Keyholder for a loan of a key, wait for a person to approve, and give it back.",
+    after_help = "No kh command receives a stored value: Keyholder never hands one to an agent."
 )]
 struct Cli {
     /// Keyholder's address, such as https://keyholder.lan.
@@ -79,10 +76,6 @@ enum Cmd {
         #[arg(long)]
         note: String,
     },
-    /// Spend one use: run a command with the value in its environment only.
-    Run(RunCmd),
-    /// Spend one use: write the value to a new file with mode 0600.
-    Get(GetCmd),
 }
 
 #[derive(Args, Debug)]
@@ -120,43 +113,6 @@ struct RequestCmd {
     /// With --wait: give up after this long.
     #[arg(long, default_value = "30m", requires = "wait")]
     timeout: String,
-}
-
-#[derive(Args, Debug)]
-struct RunCmd {
-    /// The key, by id (k_…) or name.
-    key: String,
-    /// Why this use is needed, in at least 15 characters.
-    #[arg(long)]
-    why: String,
-    /// The environment variable for the value. A login gets NAME_USERNAME and
-    /// NAME_PASSWORD; an env key sets its own variables.
-    #[arg(long, default_value = kh_cli::envfile::DEFAULT_VAR)]
-    env: String,
-    /// Use this loan rather than the one that expires first.
-    #[arg(long)]
-    loan: Option<String>,
-    /// The command to run, after --.
-    #[arg(last = true, required = true)]
-    command: Vec<String>,
-}
-
-#[derive(Args, Debug)]
-struct GetCmd {
-    /// The key, by id (k_…) or name.
-    key: String,
-    /// Why this use is needed, in at least 15 characters.
-    #[arg(long)]
-    why: String,
-    /// The new file to write. It must not exist.
-    #[arg(long, value_name = "PATH", required = true)]
-    to_file: PathBuf,
-    /// For a key with several fields, the one to write.
-    #[arg(long)]
-    field: Option<String>,
-    /// Use this loan rather than the one that expires first.
-    #[arg(long)]
-    loan: Option<String>,
 }
 
 fn main() {
@@ -203,8 +159,6 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
                 )));
             }
         }
-        Cmd::Run(r) => check_text(TextField::Reason, &r.why)?,
-        Cmd::Get(g) => check_text(TextField::Reason, &g.why)?,
         _ => {}
     }
     let api = connect(&cli)?;
@@ -264,30 +218,12 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             }
             Ok(0)
         }
-        Cmd::Run(r) => kh_cli::run::run(
-            &api,
-            &RunArgs {
-                key: r.key.clone(),
-                loan: r.loan.as_deref().map(parse_loan_id).transpose()?,
-                why: r.why.clone(),
-                env: r.env.clone(),
-                argv: r.command.clone(),
-            },
-        ),
-        Cmd::Get(g) => {
-            kh_cli::getfile::get(
-                &api,
-                &GetArgs {
-                    key: g.key.clone(),
-                    loan: g.loan.as_deref().map(parse_loan_id).transpose()?,
-                    why: g.why.clone(),
-                    to_file: g.to_file.clone(),
-                    field: g.field.clone(),
-                },
-            )?;
-            Ok(0)
-        }
     }
+}
+
+/// Checks an argument the way the server will, so a bad one costs no call.
+fn check_text(field: TextField, text: &str) -> Result<(), Error> {
+    validate(field, text).map_err(|e| Error::Usage(e.to_string()))
 }
 
 /// The shortest loan the API accepts (`Terms.duration_secs`).

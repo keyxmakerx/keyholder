@@ -1,8 +1,8 @@
 //! No-leak scenarios for `kh-server`: a new key's value given at the step-up finish, a key added on
 //! the Keys screen, a value replaced with a passkey (each also when the vault refuses it), and
-//! secrets on a read's command line, must reach no log line, no row (ceremonies, proofs, events, uses), no
-//! file in the data directory and no error, whether the finish fails or succeeds. Only the read's
-//! own answer carries the value. Alert channel URLs are credentials too: they are sealed in `/data`.
+//! secrets on the command line of a call to the old read route, must reach no log line, no row
+//! (ceremonies, proofs, events, uses), no file in the data directory, no error and no answer to the
+//! agent, whether the finish fails or succeeds. Alert channel URLs are credentials too: they are sealed in `/data`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -196,30 +196,21 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
         )
         .await
         .unwrap();
-    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
-    assert!(
-        read.body.contains(value.value()),
-        "the read answers with the value"
-    );
+    // The old read route hands out nothing: it answers 410 and never asks the vault.
+    assert_eq!(read.status, StatusCode::GONE, "{}", read.body);
+    assert_eq!(vault.reads(), 0);
+    h.observe_str("read answer", &read.body);
+    let loan = ok["loan"].as_str().unwrap().to_owned();
     // A read that fails, after the loan is gone, with the secret again.
     let back = agent
-        .post(
-            &format!(
-                "/api/v1/loans/{}/return",
-                read.json().unwrap()["loan"]["id"].as_str().unwrap()
-            ),
-            &json!({}),
-        )
+        .post(&format!("/api/v1/loans/{loan}/return"), &json!({}))
         .await
         .unwrap();
     h.observe_str("return answer", &back.body);
     // A "didn't work" report on the ended loan, quoting the secret in a header.
     let report = agent
         .post(
-            &format!(
-                "/api/v1/loans/{}/report",
-                read.json().unwrap()["loan"]["id"].as_str().unwrap()
-            ),
+            &format!("/api/v1/loans/{loan}/report"),
             &json!({
                 "outcome": "failed",
                 "note": format!("psql refused Authorization: Bearer {} with an error", flag.value()),
@@ -240,7 +231,7 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
         )
         .await
         .unwrap();
-    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.status, StatusCode::GONE);
     h.observe_str("refused read answer", &refused.body);
     // Keys added on the Keys screen, once refused by the vault and once taken.
     vault.set_unreachable(true);
@@ -314,7 +305,7 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
     }
 
     let rows = dump(&store).await;
-    assert!(rows.contains("grafana-reader") && rows.contains("[redacted]"));
+    assert!(rows.contains("grafana-reader"));
     h.observe_str("database rows", &rows);
     store.verify(&[]).await.unwrap();
     // Push the WAL into the main file so freed pages are looked at too.
@@ -331,8 +322,11 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
     );
     h.assert_clean();
 
-    // The harness itself: the read's answer, which must carry the value, is found.
-    h.observe_str("the read's own answer", &read.body);
+    // The harness itself: the value, where the vault holds it, is found.
+    h.observe_str(
+        "the vault's own copy",
+        &vault.value(&key).unwrap_or_default(),
+    );
     assert!(h.check().is_err());
 }
 
