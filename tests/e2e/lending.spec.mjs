@@ -278,6 +278,10 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   const fresh = await ai.post("/api/v1/read", { key: "e2e/forge", reason: REASON });
   expect(fresh.status).toBe(410);
   expect(fresh.text).not.toContain(NEW_VALUE);
+  // Nothing used the loan, so it is still out; give it back before the next request.
+  const forgeLoan = (await ai.get(`/api/v1/requests/${forge.json.id}`)).json.loan.id;
+  const back = await ai.post(`/api/v1/loans/${forgeLoan}/return`, {});
+  expect(back.status).toBe(200);
 
   // A second request, declined from its card with no passkey.
   const again = await ai.post("/api/v1/requests/new", {
