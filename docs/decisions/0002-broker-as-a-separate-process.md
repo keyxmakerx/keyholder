@@ -62,7 +62,8 @@ A brokered key has a **destination**, written by a person:
 - **How the credential is attached.** Bearer, basic, or one named header. Never in the URL, where it would be
   logged.
 - **What is allowed.** Rules of actions and paths, plus deny rules, which win. A new key allows `GET` and `HEAD`
-  only.
+  only. The page that sets them can try a method and URL with the broker's own check, and names the rule that
+  allowed or refused it.
 - **Its certificate authority**, for a service with a private one. Otherwise the system roots.
 
 `git-fetch` and `git-push` are actions of their own. A git push is a `POST`, but a rule that allows `POST` never
@@ -92,6 +93,12 @@ as `key.destination_set`. A loan points at the version that was approved, so a l
   vault's host are refused when a destination is written, and again by the broker before it reads the key. This
   compares names, not addresses, because a service often shares one reverse proxy with Keyholder. When a host has
   the same address as Keyholder or the vault, the page that sets the destination and the approval card say so.
+- **Every forwarded request is marked.** The broker adds `Keyholder-Broker: 1`. `kh-server` and the broker refuse
+  any request that carries it, so the broker cannot be aimed at either of them through another name, and cannot
+  loop. The vault does not know the header. There the name check, the vault's own tokens and the warning remain.
+- **The broker's own errors are fixed text.** The agent, the events and the logs get a label from a closed list and
+  its sentence: never the text of a library's error, which can hold a filled-in header, and never bytes from the
+  service. A stored value that no header can hold, such as one with a line break inside, fails with such a label.
 
 | Limit | Value |
 | --- | --- |
@@ -133,8 +140,14 @@ after 300 requests in an hour, or 20 refused ones. An identity's ceiling can low
 - **A service that transforms the credential.** Answers are scrubbed of the value and its common encodings. That is
   a backstop, not a guarantee.
 
-Not supported: Git LFS, whose answers carry credentials of their own; WebSockets; paths that need an encoded slash,
-such as GitLab project names (use the numeric id).
+Not supported:
+
+- Git LFS, whose answers carry credentials of their own.
+- WebSockets.
+- Paths that need an encoded slash, such as GitLab project names (use the numeric id).
+- Requests signed with the key instead of carrying it, as AWS does.
+- OAuth token exchange, and services that need a login step or cookies. The session a login gives back would reach
+  the agent. Owners should deny login and token routes, and the page that sets a destination says so.
 
 ## Alternatives
 
