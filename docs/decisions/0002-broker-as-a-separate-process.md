@@ -89,9 +89,9 @@ as `key.destination_set`. A loan points at the version that was approved, so a l
   is forbidden, and connects to one of those same addresses. A second lookup cannot swap it. Each request has its
   own connection, no proxy is used, and nothing is retried.
 - **Keyholder and the vault are never destinations.** The host of `KEYHOLDER_ORIGIN`, the broker's own host and the
-  vault's host are refused when a destination is written, and again by the broker before it reads the key. At
-  connect time the broker also looks up Keyholder and the vault, and refuses a service whose address is the same as
-  one of theirs, so a second name for them is caught too. If it cannot look them up, it sends nothing.
+  vault's host are refused when a destination is written, and again by the broker before it reads the key. This
+  compares names, not addresses, because a service often shares one reverse proxy with Keyholder. When a host has
+  the same address as Keyholder or the vault, the page that sets the destination and the approval card say so.
 
 | Limit | Value |
 | --- | --- |
