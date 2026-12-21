@@ -75,6 +75,38 @@ encoding, `;` parameters.
 A destination is never edited. A change writes a new version, needs a passkey (`key.destination`), and is recorded
 as `key.destination_set`. A loan points at the version that was approved, so a later change does not alter it.
 
+### Rules for forwarding
+
+- **Only listed headers pass, in both directions.** The agent's `Authorization`, `Cookie`, `Proxy-*`, `Forwarded`
+  and `X-Forwarded-*` never reach the service, nor does anything else that is not on the list. The broker sets
+  `Host` itself, from the approved destination, and adds the credential last.
+- **Answers lose** `Set-Cookie`, every header not on the list, and any occurrence of the credential in the headers
+  that are left. The body is scrubbed the same way. The broker asks for uncompressed answers and refuses a
+  compressed one, because it could not be scrubbed.
+- **Redirects are never followed.** A 3xx goes back to the agent as it is. If the agent follows it, that is a new
+  request, without the credential unless it comes through the broker and passes every check again.
+- **The address that was checked is the address used.** The broker resolves a name once, refuses it if any address
+  is forbidden, and connects to one of those same addresses. A second lookup cannot swap it. Each request has its
+  own connection, no proxy is used, and nothing is retried.
+- **Keyholder and the vault are never destinations.** The host of `KEYHOLDER_ORIGIN`, the broker's own host and the
+  vault's host are refused when a destination is written, and again by the broker before it reads the key. This
+  compares names, so a second name for one of them is not caught. Such a request would still carry only that key's
+  own credential.
+
+| Limit | Value |
+| --- | --- |
+| Path, query | 2048 and 4096 bytes |
+| Request body | 256 MiB |
+| Answer body | 1 GiB |
+| Connecting to the service | 10 seconds |
+| Silence from the service | 120 seconds |
+| One request in all | 1 hour, or until the loan ends |
+| Requests carried at once | 256 |
+
+A body with a stated length over its limit is refused before anything is sent. One without a stated length is cut
+off at the limit and recorded as cut off. The broker asks every few seconds whether the loan still stands, and cuts
+the request off when it does not.
+
 ### Counting
 
 Each request is one vault read, so the loan token's `num_uses` caps the requests and every one shows in the vault's
