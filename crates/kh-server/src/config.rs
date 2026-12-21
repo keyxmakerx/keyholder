@@ -21,6 +21,9 @@ pub struct Config {
     /// The vault settings for the read-only observer token that runs the drift check. `None` when
     /// `KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE` is unset: Keyholder runs, and says drift is not checked.
     pub observer: Option<kh_vault::VaultConfig>,
+    /// The vault's audit file, from `KEYHOLDER_VAULT_AUDIT_FILE`: each read in it is matched with an approved loan.
+    /// `None`: Keyholder runs, and says reads are not matched.
+    pub audit_file: Option<PathBuf>,
     /// Scheduled Raft snapshots, when `KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE` and `KEYHOLDER_SNAPSHOT_DIR` are set.
     pub snapshots: Option<Snapshots>,
     /// Set when the vault is configured but Keyholder has no tokens yet: the setup wizard initialises and lays out
@@ -68,6 +71,7 @@ impl Config {
             )?),
             None => None,
         };
+        cfg.audit_file = env_path("KEYHOLDER_VAULT_AUDIT_FILE");
         cfg.snapshots = snapshots_from_env(cfg.vault.as_ref(), secrets.as_deref())?;
         cfg.clients_file = std::env::var("KEYHOLDER_CLIENTS_FILE")
             .ok()
@@ -96,6 +100,7 @@ impl Config {
             data_dir,
             vault: None,
             observer: None,
+            audit_file: None,
             snapshots: None,
             vault_setup: None,
             utc_offset_minutes: 0,

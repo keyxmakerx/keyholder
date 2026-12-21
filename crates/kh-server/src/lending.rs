@@ -11,11 +11,12 @@ use std::time::Duration;
 use kh_core::event::Actor;
 use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId};
 use kh_lend::{
-    AddKey, ApprovalInput, Approved, AuthOutcome, Backend, Caller, DrainReport, Halt, KeyRequest,
-    LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
-    ShutdownReport, Status, WhoAmI,
+    AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, Caller, DrainReport, Halt,
+    KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation,
+    Revocation, ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
+use kh_vault::auditlog::{Batch, Cursor};
 use sqlx::SqliteConnection;
 use zeroize::Zeroizing;
 
@@ -113,6 +114,12 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     fn sweep(&self) -> R<'_, DrainReport>;
     /// Ends loans left issuing by a crash. Run once at start.
     fn recover_issuing(&self) -> R<'_, u32>;
+    /// Where the vault's audit file was read up to.
+    fn audit_cursor(&self) -> R<'_, Option<Cursor>>;
+    /// Matches new entries of the vault's audit file with what was approved.
+    fn match_audit<'a>(&'a self, batch: &'a Batch) -> R<'a, AuditReport>;
+    /// The audit file could not be read.
+    fn audit_unreadable<'a>(&'a self, why: &'a str) -> R<'a, AuditReport>;
 }
 
 impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
@@ -227,6 +234,15 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     }
     fn recover_issuing(&self) -> R<'_, u32> {
         Box::pin(Lender::recover_issuing(self))
+    }
+    fn audit_cursor(&self) -> R<'_, Option<Cursor>> {
+        Box::pin(Lender::audit_cursor(self))
+    }
+    fn match_audit<'a>(&'a self, batch: &'a Batch) -> R<'a, AuditReport> {
+        Box::pin(Lender::match_audit(self, batch))
+    }
+    fn audit_unreadable<'a>(&'a self, why: &'a str) -> R<'a, AuditReport> {
+        Box::pin(Lender::audit_unreadable(self, why))
     }
 }
 

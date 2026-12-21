@@ -24,6 +24,7 @@ pub struct FakeVault {
     s: Arc<Mutex<State>>,
     sealed: Arc<AtomicBool>,
     unreachable: Arc<AtomicBool>,
+    lose_mint: Arc<AtomicBool>,
     next: Arc<AtomicU32>,
 }
 
@@ -61,6 +62,11 @@ impl FakeVault {
     #[must_use]
     pub fn revoked(&self) -> Vec<String> {
         self.s.lock().unwrap().revoked.clone()
+    }
+
+    /// Loses the answer to the next mint: the vault makes the token, and Keyholder never hears of it.
+    pub fn lose_next_mint(&self) {
+        self.lose_mint.store(true, Ordering::SeqCst);
     }
 
     /// Reads made with loan tokens.
@@ -119,6 +125,9 @@ impl Backend for FakeVault {
             .unwrap()
             .tokens
             .insert(accessor.clone(), (t.key.to_string(), t.uses, false));
+        if self.lose_mint.swap(false, Ordering::SeqCst) {
+            return Err(down("the answer was lost"));
+        }
         Ok(Minted {
             wrapped: format!("wrap-{accessor}"),
             accessor,

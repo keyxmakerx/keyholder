@@ -19,6 +19,9 @@ pub enum Halt {
     RevocationsPending,
     /// The drift check found the vault's layout changed, and no person has acknowledged it.
     VaultDrift,
+    /// The vault's log shows a read or a loan token that was never approved, or the log can no
+    /// longer be matched, and no person has acknowledged it.
+    AuditMismatch,
 }
 
 impl Halt {
@@ -31,6 +34,7 @@ impl Halt {
             Self::ShutDown => "shut_down",
             Self::RevocationsPending => "revocations_pending",
             Self::VaultDrift => "vault_drift",
+            Self::AuditMismatch => "audit_mismatch",
         }
     }
 
@@ -46,6 +50,9 @@ impl Halt {
             }
             Self::VaultDrift => {
                 "the vault's policies or settings changed; nothing is lent until a person checks it"
+            }
+            Self::AuditMismatch => {
+                "the vault's log does not match what was approved; nothing is lent until a person checks it"
             }
         }
     }

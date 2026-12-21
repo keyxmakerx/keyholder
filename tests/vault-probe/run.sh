@@ -23,6 +23,7 @@ VAULT_1_21=hashicorp/vault:1.21@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec
 VAULT_2=hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
 
 cleanup() {
+  [[ -n "${mirror:-}" ]] && kill "$mirror" 2>/dev/null
   [[ "${KEEP:-}" == 1 ]] && return
   docker rm -f "$name" "$name-fresh" >/dev/null 2>&1 || true
   if [[ "$target" == compose ]]; then
@@ -86,7 +87,8 @@ fi
 
 if [[ $target == vault-* ]]; then
   # Vault accepts audit devices through the API; match the layout's two devices.
-  VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=file file file_path=/tmp/audit.log >/dev/null
+  VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=file file file_path=/tmp/audit.log \
+    hmac_accessor=false >/dev/null
   VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=stdout file file_path=stdout >/dev/null
 fi
 if [[ $target != compose ]]; then
@@ -118,6 +120,20 @@ KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root KH_TE
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
   cargo test --locked -p kh-server --test real_vault -- --test-threads=1
 
+echo "== the audit match against $target"
+# The test follows a live copy of the vault's audit file, which only the vault's own user can read here.
+case $target in
+  openbao) docker exec "$name" tail -n +1 -F /tmp/kh-dev-audit.log > "$work/audit.log" 2>/dev/null & ;;
+  compose) $compose exec -T openbao tail -n +1 -F /openbao/logs/audit.log > "$work/audit.log" 2>/dev/null & ;;
+  *) docker exec "$name" tail -n +1 -F /tmp/audit.log > "$work/audit.log" 2>/dev/null & ;;
+esac
+mirror=$!
+sleep 6 # what the tests above did must be old by the time this one starts looking
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root KH_TEST_VAULT_TOKEN_FILE=$work/lending \
+  KH_TEST_VAULT_AUDIT_FILE=$work/audit.log \
+  cargo test --locked -p kh-server --test audit_match
+kill "$mirror" 2>/dev/null || true; mirror=
+
 echo "== no-leak scenario against $target, including the vault's audit log"
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_AUDIT_CMD=$audit_cmd \
   KH_TEST_VAULT_TOKEN_FILE=$work/lending KH_TEST_VAULT_OBSERVER_TOKEN_FILE=$work/observer \
@@ -127,6 +143,13 @@ if [[ $target == compose ]]; then
   echo "== audit devices wrote the use header"
   docker compose -f "$repo/deploy/compose.yaml" exec -T openbao grep -q '"x-keyholder-use"' /openbao/logs/audit.log
   echo "ok   audit log has X-Keyholder-Use"
+  echo "== Keyholder's user can read the audit file, and not write it"
+  # The same user, group and read-only mount as the keyholder service in deploy/compose.yaml.
+  as_keyholder=(docker run --rm --user 65532:65532 --group-add 1000 --cap-drop ALL -v keyholder_bao-audit:/vault-audit:ro
+    --entrypoint sh "$OPENBAO" -c)
+  "${as_keyholder[@]}" 'head -c 1 /vault-audit/audit.log' | grep -q '{'
+  ! "${as_keyholder[@]}" 'echo >> /vault-audit/audit.log' 2>/dev/null
+  echo "ok   readable and read-only"
 fi
 
 echo "== first-run setup from the wizard against a new, uninitialised $target"

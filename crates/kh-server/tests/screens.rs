@@ -853,3 +853,85 @@ async fn identities_and_tokens_after_setup() {
     assert_eq!(event_count(&s, "token.revoked").await, 1);
     s.store.verify(&[]).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_vault_read_nobody_approved_halts_until_acknowledged_with_a_passkey() {
+    use std::io::Write as _;
+
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    // This server follows no audit file, and says so.
+    let now = page(&mut owner, "/").await;
+    at(&now, r#"data-audit="unmatched""#);
+    at(&now, "KEYHOLDER_VAULT_AUDIT_FILE");
+
+    let dir = std::env::temp_dir().join(format!("kh-audit-{}", ulid::Ulid::generate()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("audit.log");
+    std::fs::write(&path, "").unwrap();
+    let lender = kh_lend::Lender::new(
+        s.store.clone(),
+        s.vault.clone(),
+        kh_lend::SystemClock::default(),
+        kh_lend::Config::default(),
+    );
+    let mut m = kh_server::audit::AuditMatch::new(
+        path.clone(),
+        Arc::new(lender),
+        s.store.clone(),
+        kh_server::alerts::http_client().unwrap(),
+        None,
+    );
+    assert_eq!(
+        m.step().await.unwrap(),
+        Some(kh_lend::AuditReport::default())
+    );
+
+    let at_time = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let line = json!({
+        "time": at_time,
+        "type": "response",
+        "auth": { "accessor": "stranger" },
+        "request": {
+            "id": "r1", "operation": "read",
+            "path": "kv/data/kh/k_01mad6a85snmkt91cxqhay5fnq", "remote_address": "10.0.0.9",
+        },
+        "response": {},
+    });
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(f, "{line}").unwrap();
+    let report = m.step().await.unwrap().unwrap();
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(event_count(&s, "audit.mismatch").await, 1);
+
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body(1))
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.body);
+    assert!(r.body.contains("audit_mismatch"), "{}", r.body);
+
+    let now = page(&mut owner, "/").await;
+    at(&now, "What did not match:");
+    at(&now, "from 10.0.0.9 with a token Keyholder did not lend");
+    at(&now, r#"data-action="audit.ack""#);
+    let (terms, fin) = owner
+        .step_up("audit.ack", None, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(terms.to_string().contains("10.0.0.9"), "{terms}");
+    assert_eq!(event_count(&s, "audit.acknowledged").await, 1);
+    let now = page(&mut owner, "/").await;
+    assert!(!now.contains(r#"data-action="audit.ack""#));
+    s.store.verify(&[]).await.unwrap();
+}

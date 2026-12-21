@@ -11,6 +11,7 @@
 //!
 //! Spec: sections 4.5, 4.7, 5 and 6.1. Threat model: `docs/threat-model.md`.
 
+pub mod auditlog;
 mod client;
 mod config;
 pub mod drift;
