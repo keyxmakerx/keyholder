@@ -1,18 +1,20 @@
 //! No-leak scenarios for `kh-lend`: a lent value, a loan token and secrets on the command line
-//! must reach no row, event, error or file Keyholder writes. Only the read's own answer carries
-//! the value.
+//! must reach no row, event, error or file Keyholder writes. The lending core never holds a value
+//! after it is stored; the loan's token goes only to the broker, in a grant.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "../../kh-lend/tests/common/mod.rs"]
 mod proofs;
 
+use kh_core::broker::Destination;
 use kh_core::ceiling::{Ceiling, Scope};
-use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, UseId};
+use kh_core::desk::{Finish, Outcome};
+use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId};
 use kh_core::model::{ExposureTier, KeyKind, Terms};
 use kh_lend::{
-    ApprovalInput, Backend, Config, Expose, FailureKind, KeyRequest, Lender, MintTerms, Minted,
-    ReadInput, SystemClock, VaultFailure, VaultState,
+    ApprovalInput, Backend, BrokerAsk, Config, FailureKind, KeyRequest, Lender, MintTerms, Minted,
+    SystemClock, VaultFailure, VaultState,
 };
 use kh_noleak::{Harness, Shape};
 use kh_store::Store;
@@ -22,26 +24,17 @@ use std::sync::{Arc, Mutex};
 
 const T0: i64 = 1_766_160_000_000;
 
-/// A vault that holds one value and hands out one planted loan token.
+/// A vault that hands out one planted loan token.
 #[derive(Clone)]
 struct Fake {
-    value: String,
     token: String,
     files: Arc<Mutex<BTreeMap<String, String>>>,
-    fail_read: bool,
-}
-
-struct Secret(String);
-impl Expose for Secret {
-    fn expose(&self) -> &str {
-        &self.0
-    }
+    lost_file: bool,
 }
 
 impl Backend for Fake {
     type Wrapped = ();
     type Token = String;
-    type Value = Secret;
     fn state(&self) -> VaultState {
         VaultState::Ready
     }
@@ -62,13 +55,6 @@ impl Backend for Fake {
     ) -> Result<String, VaultFailure> {
         Ok(self.token.clone())
     }
-    async fn read(&self, t: &String, _k: KeyId, _u: UseId) -> Result<Secret, VaultFailure> {
-        assert_eq!(t, &self.token);
-        if self.fail_read {
-            return Err(VaultFailure::new(FailureKind::Refused, "permission denied"));
-        }
-        Ok(Secret(self.value.clone()))
-    }
     async fn revoke(&self, _a: &str) -> Result<(), VaultFailure> {
         Ok(())
     }
@@ -81,6 +67,9 @@ impl Backend for Fake {
         Ok(())
     }
     fn load_token(&self, l: LoanId, _a: &str) -> Result<String, VaultFailure> {
+        if self.lost_file {
+            return Err(VaultFailure::new(FailureKind::TokenFile, "no token file"));
+        }
         Ok(self.files.lock().unwrap()[&l.to_string()].clone())
     }
     fn delete_token(&self, l: LoanId) -> Result<(), VaultFailure> {
@@ -89,13 +78,25 @@ impl Backend for Fake {
     }
 }
 
+/// The forge, for reading everything but `/admin`.
+fn destination() -> Destination {
+    serde_json::from_value(serde_json::json!({
+        "hosts": ["forge.example"],
+        "attach": { "as": "bearer" },
+        "access": {
+            "allow": [{ "actions": ["GET"], "path": "/**" }],
+            "deny": [{ "actions": ["GET"], "path": "/admin/**" }],
+        },
+    }))
+    .unwrap()
+}
+
 #[tokio::test]
-async fn lending_and_reading_leave_no_marker_behind() {
+async fn lending_and_using_leave_no_marker_behind() {
     let mut h = Harness::new();
-    let value = h.plant("lent value", Shape::Secret);
     let loan_token = h.plant("loan token", Shape::VaultToken);
-    let flag_secret = h.plant("password on the command line", Shape::Secret);
-    let header_secret = h.plant("bearer token in a header", Shape::AgentToken);
+    let flag_secret = h.plant("password in a query", Shape::Secret);
+    let header_secret = h.plant("token in a host name", Shape::AgentToken);
 
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -126,7 +127,7 @@ async fn lending_and_reading_leave_no_marker_behind() {
             name: "forge-token",
             folder: Some(folder),
             kind: KeyKind::ApiKey,
-            tier: ExposureTier::Exposed,
+            tier: ExposureTier::Brokered,
             description: "",
             admin: false,
             canary: false,
@@ -138,10 +139,9 @@ async fn lending_and_reading_leave_no_marker_behind() {
     tx.commit().await.unwrap();
 
     let fake = Fake {
-        value: value.value().to_owned(),
         token: loan_token.value().to_owned(),
         files: Arc::default(),
-        fail_read: false,
+        lost_file: false,
     };
     let lender = Lender::new(
         store.clone(),
@@ -167,6 +167,11 @@ async fn lending_and_reading_leave_no_marker_behind() {
         new_key: None,
     };
     let person = PersonId::from_parts(1, [4; 10]).unwrap();
+    let mut tx = store.begin_write().await.unwrap();
+    rows::insert_destination(tx.conn(), key, &destination(), person, T0)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     let p = proofs::proof(&lender, r.id, person, &input).await;
     let mut tx = store.begin_write().await.unwrap();
     let a = lender
@@ -176,57 +181,55 @@ async fn lending_and_reading_leave_no_marker_behind() {
     tx.commit().await.unwrap();
     h.observe_debug("issued loan", &lender.issue(a.loan, None).await.unwrap());
 
-    let v = value.value();
-    let argv = vec![
-        "curl".to_owned(),
-        format!("--password={}", flag_secret.value()),
-        "-H".to_owned(),
-        format!("Authorization: Bearer {}", header_secret.value()),
-        format!("https://forge.example/api?data={v}"),
-        v.to_owned(),
-    ];
-    let out = lender
-        .read(
-            bot,
-            ReadInput {
-                key: "forge-token".into(),
-                loan: None,
-                reason: "push the release tag to the forge".into(),
-                argv: Some(argv),
-                client_sha256: None,
-            },
-        )
+    // Requests that carry secrets where an agent may put them by mistake.
+    let loan = a.loan.to_string();
+    let query = format!("password={}", flag_secret.value());
+    let ask = |path: &'static str| BrokerAsk {
+        loan: &loan,
+        host: "forge.example",
+        method: "GET",
+        path,
+        query: Some(&query),
+    };
+    let grant = lender.broker_begin(bot, ask("/user")).await.unwrap();
+    assert_eq!(grant.loan_token.expose(), loan_token.value());
+    h.observe_debug("grant", &grant);
+    lender
+        .broker_finish(Finish {
+            use_id: grant.use_id,
+            outcome: Outcome::Answered,
+            status: Some(200),
+            sent: 0,
+            received: 12,
+        })
         .await
         .unwrap();
-    // The answer is the one place the value may be; its Debug form must not show it.
-    assert_eq!(out.fields[0].1.as_str(), v);
-    h.observe_debug("read output", &out);
+    let wrong_host = format!("{}.example", header_secret.value());
+    let refused = [
+        ask("/admin/keys"),
+        BrokerAsk {
+            host: &wrong_host,
+            ..ask("/user")
+        },
+    ];
+    for ask in refused {
+        let e = lender.broker_begin(bot, ask).await.unwrap_err();
+        h.observe_value("refusal", &e);
+    }
     h.observe_debug("status", &lender.status(bot).await.unwrap());
 
-    // A failing read: the error must not carry the value or the token.
+    // The token file is gone: the error must not carry the token.
     let failing = Lender::new(
         store.clone(),
         Fake {
-            fail_read: true,
+            lost_file: true,
             ..fake
         },
         SystemClock::default(),
         Config::default(),
     );
-    let e = failing
-        .read(
-            bot,
-            ReadInput {
-                key: "forge-token".into(),
-                loan: None,
-                reason: "push the release tag to the forge".into(),
-                argv: None,
-                client_sha256: None,
-            },
-        )
-        .await
-        .unwrap_err();
-    h.observe_value("read error", &e);
+    let e = failing.broker_begin(bot, ask("/user")).await.unwrap_err();
+    h.observe_value("token error", &e);
 
     for e in store.events_after(0, 10_000).await.unwrap() {
         h.observe_debug("event", &e);

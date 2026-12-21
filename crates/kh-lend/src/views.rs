@@ -2,12 +2,12 @@
 //! schemas in `docs/api/openapi.yaml`; times are Unix milliseconds here and the server formats
 //! them as RFC 3339.
 
+use kh_core::broker::Destination;
 use kh_core::ceiling::{Ceiling, Hours, Refusal};
-use kh_core::id::{IdentityId, KeyId, LoanId, RequestId, UseId};
+use kh_core::id::{IdentityId, KeyId, LoanId, RequestId};
 use kh_core::model::{ExposureTier, KeyKind, LoanEnd, LoanState, RequestState, Terms};
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use zeroize::Zeroizing;
 
 use crate::error::{Halt, LendError};
 
@@ -110,6 +110,8 @@ pub struct LoanView {
     pub reported_ms: Option<i64>,
     /// The retry a person invited after the report.
     pub retry: Option<RetryView>,
+    /// Where the broker may send the key, as approved for this loan.
+    pub destination: Option<Destination>,
 }
 
 /// A retry invitation, as the loan's identity sees it.
@@ -159,8 +161,8 @@ pub struct WhoAmI {
     pub paused: Option<Paused>,
     /// Why lending is stopped, if it is.
     pub halted: Option<Halt>,
-    /// Reads one loan may make in an hour.
-    pub read_limit_per_hour: u32,
+    /// Requests one loan may make through the broker in an hour.
+    pub requests_per_hour: u32,
 }
 
 /// `GET /api/v1/status`.
@@ -174,35 +176,6 @@ pub struct Status {
     pub requests: Vec<RequestView>,
     /// Open loans by expiry, then loans ended in the last hour, newest first.
     pub loans: Vec<LoanView>,
-}
-
-/// The answer to one read.
-pub struct ReadOutput {
-    /// The value, by field: `value`, or `username` and `password` for a login.
-    pub fields: Vec<(&'static str, Zeroizing<String>)>,
-    /// The key's kind.
-    pub kind: KeyKind,
-    /// The loan, after this use.
-    pub loan: LoanView,
-    /// The use.
-    pub use_id: UseId,
-    /// Which use of the loan it was.
-    pub n: u32,
-}
-
-impl std::fmt::Debug for ReadOutput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReadOutput")
-            .field(
-                "fields",
-                &self.fields.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-            )
-            .field("kind", &self.kind)
-            .field("loan", &self.loan.id)
-            .field("use_id", &self.use_id)
-            .field("n", &self.n)
-            .finish()
-    }
 }
 
 /// Whether a take-back reached the vault.
@@ -262,7 +235,8 @@ pub(crate) const LOAN_COLUMNS: &str =
     l.expires_at, l.paused_reason, l.ended_at, l.end_reason,
     (SELECT lr.reported_at FROM loan_reports lr WHERE lr.loan_id = l.id) AS reported_at,
     (SELECT ri.expires_at FROM retry_invitations ri WHERE ri.loan_id = l.id) AS retry_expires_at,
-    (SELECT ri.retry_request FROM retry_invitations ri WHERE ri.loan_id = l.id) AS retry_request";
+    (SELECT ri.retry_request FROM retry_invitations ri WHERE ri.loan_id = l.id) AS retry_request,
+    (SELECT d.destination FROM key_destinations d WHERE d.id = l.destination_id) AS destination";
 
 fn corrupt(what: &'static str) -> LendError {
     LendError::Store(kh_store::StoreError::Corrupt(what))
@@ -317,6 +291,10 @@ pub(crate) fn loan_from_row(r: &SqliteRow) -> Result<LoanView, LendError> {
                     .transpose()?,
             }),
         },
+        destination: r
+            .try_get::<Option<String>, _>("destination")?
+            .map(|d| serde_json::from_str(&d).map_err(|_| corrupt("destination")))
+            .transpose()?,
     })
 }
 

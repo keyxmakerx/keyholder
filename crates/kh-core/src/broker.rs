@@ -217,6 +217,7 @@ const RESERVED_HEADERS: &[&str] = &[
     "forwarded",
     "host",
     "keep-alive",
+    "keyholder-broker",
     "origin",
     "range",
     "referer",
@@ -227,6 +228,20 @@ const RESERVED_HEADERS: &[&str] = &[
     "user-agent",
     "via",
 ];
+
+impl fmt::Display for Attach {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bearer => f.write_str("a bearer token"),
+            Self::Basic { username: Some(u) } => write!(f, "the password of basic auth for {u}"),
+            Self::Basic { username: None } => {
+                f.write_str("basic auth, with the username the key holds")
+            }
+            Self::Header { name, prefix } if prefix.is_empty() => write!(f, "the header {name}"),
+            Self::Header { name, prefix } => write!(f, "the header {name}, after {prefix:?}"),
+        }
+    }
+}
 
 impl Attach {
     fn check(&self) -> Result<(), Invalid> {
@@ -469,9 +484,49 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Parses a rule as [`Display`](fmt::Display) writes it: its actions, then its path, such as
+    /// `GET HEAD /api/**` or `git-push /owner/repo`. Actions may be in any letter case.
+    ///
+    /// # Errors
+    ///
+    /// No action, one that does not exist, or a path that is not a pattern.
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        let mut words: Vec<&str> = s.split_whitespace().collect();
+        let path = words
+            .pop()
+            .filter(|w| w.starts_with('/'))
+            .ok_or(Invalid("a rule ends with a path that starts with /"))?;
+        let actions = words
+            .iter()
+            .map(|w| {
+                Action::parse(&w.to_ascii_uppercase())
+                    .or_else(|| Action::parse(&w.to_ascii_lowercase()))
+                    .ok_or(Invalid(
+                        "an action is GET, HEAD, POST, PUT, PATCH, DELETE, git-fetch or git-push",
+                    ))
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        if actions.is_empty() {
+            return Err(Invalid("a rule needs at least one action"));
+        }
+        Ok(Self {
+            actions,
+            path: PathPattern::parse(path)?,
+        })
+    }
+
     fn matches(&self, t: &Target, how: Compare) -> bool {
         self.actions.contains(&t.action)
             && self.path.matches(t.rule_segments(), t.action.is_git(), how)
+    }
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for a in &self.actions {
+            write!(f, "{} ", a.as_str())?;
+        }
+        write!(f, "{}", self.path)
     }
 }
 
@@ -609,32 +664,59 @@ impl Destination {
         self.ca_pem.as_deref()
     }
 
+    /// The destination in words, one line for each part: what a person reads before they approve,
+    /// and what their passkey signs beside its hash.
+    #[must_use]
+    pub fn describe(&self) -> Vec<(&'static str, String)> {
+        let rules = |rules: &[Rule]| {
+            let lines: Vec<String> = rules.iter().map(ToString::to_string).collect();
+            if lines.is_empty() {
+                "nothing".to_owned()
+            } else {
+                lines.join("; ")
+            }
+        };
+        let hosts: Vec<String> = self.hosts.iter().map(ToString::to_string).collect();
+        vec![
+            ("sent_to", hosts.join(", ")),
+            ("sent_as", self.attach.to_string()),
+            ("may", rules(&self.access.allow)),
+            ("may_not", rules(&self.access.deny)),
+            (
+                "certificates",
+                if self.ca_pem.is_some() {
+                    "its own authority"
+                } else {
+                    "the system's"
+                }
+                .to_owned(),
+            ),
+        ]
+    }
+
     /// Checks one request.
     ///
     /// # Errors
     ///
     /// The rule it broke.
     pub fn check(&self, host: &Host, target: &Target) -> Result<(), Denied> {
+        self.decide(host, target).0
+    }
+
+    /// Checks one request, and gives the owner's rule that decided it. There is none when the
+    /// host is wrong or no rule matches.
+    pub fn decide(&self, host: &Host, target: &Target) -> (Result<(), Denied>, Option<&Rule>) {
         if !self.hosts.contains(host) {
-            return Err(Denied::Host);
+            return (Err(Denied::Host), None);
         }
-        if self
-            .access
-            .deny
-            .iter()
-            .any(|r| r.matches(target, Compare::Deny))
-        {
-            return Err(Denied::DenyRule);
+        let first = |rules: &'_ [Rule], how| rules.iter().position(|r| r.matches(target, how));
+        if let Some(i) = first(&self.access.deny, Compare::Deny) {
+            return (Err(Denied::DenyRule), self.access.deny.get(i));
         }
-        if !self
-            .access
-            .allow
-            .iter()
-            .any(|r| r.matches(target, Compare::Allow))
-        {
-            return Err(Denied::NotAllowed);
+        match first(&self.access.allow, Compare::Allow) {
+            Some(i) => (Ok(()), self.access.allow.get(i)),
+            None => (Err(Denied::NotAllowed), None),
         }
-        Ok(())
     }
 }
 
@@ -987,6 +1069,30 @@ mod tests {
         let grows = format!("/{}", "*".repeat(MAX_PATH / 3 + 1));
         assert!(grows.len() < MAX_PATH);
         assert_eq!(Target::new("GET", &grows, None), Err(Denied::Ambiguous));
+    }
+
+    #[test]
+    fn rules_read_as_they_are_written() {
+        for (line, out) in [
+            ("GET HEAD /**", "GET HEAD /**"),
+            ("  get\thead   /api/* ", "GET HEAD /api/*"),
+            ("Git-Push /owner/repo", "git-push /owner/repo"),
+        ] {
+            let r = Rule::parse(line).unwrap();
+            assert_eq!(r.to_string(), out);
+            assert_eq!(Rule::parse(&r.to_string()).unwrap(), r);
+        }
+        for bad in [
+            "",
+            "/api",
+            "GET",
+            "GET api",
+            "FETCH /api",
+            "GET /a /b",
+            "GET /a/../b",
+        ] {
+            assert!(Rule::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

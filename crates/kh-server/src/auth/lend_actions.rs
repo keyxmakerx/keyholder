@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use kh_core::broker::{Attach, Destination};
 use kh_core::ceiling::Ceiling;
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, RequestId};
@@ -15,12 +16,13 @@ use kh_core::model::{ExposureTier, Terms};
 use kh_lend::{ApprovalInput, LendError, NewKeyInput, ProofId, ValueSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::SqliteConnection;
+use sqlx::{Row as _, SqliteConnection};
 use zeroize::Zeroizing;
 
 use super::stepup::{BoxFut, StepUpAction, StepUpCtx};
 use crate::events::{WriteTx, ev};
 use crate::lending::Lending;
+use crate::screens::destination::DestinationForm;
 use crate::web::error::{AppError, AppResult};
 
 fn lending(ctx: &StepUpCtx) -> AppResult<&Arc<dyn Lending>> {
@@ -41,8 +43,9 @@ pub fn app_error(e: LendError) -> AppError {
                     .into(),
             )
         }
-        LendError::BadInput(m) => AppError::bad(m),
-        e @ (LendError::Approval(_) | LendError::InvalidText { .. }) => {
+        LendError::BadInput(m) => AppError::bad(crate::screens::keys::sentence(m)),
+        e
+        @ (LendError::Destination(_) | LendError::Approval(_) | LendError::InvalidText { .. }) => {
             AppError::bad(e.to_string())
         }
         e => AppError::Conflict(e.to_string()),
@@ -68,6 +71,8 @@ struct NewKeyBody {
     tier: ExposureTier,
     #[serde(default)]
     admin: bool,
+    /// Where it may be sent, and for what.
+    destination: DestinationForm,
     /// `entered` (the approver gives the value with the finish) or `generated`.
     value_source: String,
 }
@@ -85,10 +90,19 @@ fn approval_input(input: &Value) -> AppResult<ApprovalInput> {
                 "generated" => ValueSource::Generated,
                 _ => return Err(AppError::bad("A new key's value is entered or generated.")),
             };
+            let destination = n.destination.read(None).map_err(AppError::bad)?;
+            if value_source == ValueSource::Generated
+                && matches!(destination.attach(), Attach::Basic { username: None })
+            {
+                return Err(AppError::bad(
+                    "Give the username and password. Keyholder cannot generate a username.",
+                ));
+            }
             let name = crate::util::clean_line(&n.name, 120)
                 .ok_or_else(|| AppError::bad("Give the new key a name, up to 120 characters."))?;
             Some(NewKeyInput {
                 name,
+                destination: Some(destination),
                 folder: n.folder,
                 tier: n.tier,
                 admin: n.admin,
@@ -107,6 +121,7 @@ fn input_json(a: &ApprovalInput) -> Value {
             "folder": n.folder.map(|f| f.to_string()),
             "tier": n.tier.as_str(),
             "admin": n.admin,
+            "destination": n.destination.as_ref().map(DestinationForm::of),
             "value_source": match n.value_source {
                 ValueSource::Entered => "entered",
                 _ => "generated",
@@ -226,6 +241,16 @@ pub(crate) fn check_ceiling(c: &Ceiling) -> AppResult<()> {
     {
         return Err(AppError::bad(
             "A ceiling's longest loan is 1 minute to 24 hours, and its uses 1 to 1000.",
+        ));
+    }
+    let rates = [c.max_requests_per_hour, c.max_refusals_per_hour];
+    if rates
+        .into_iter()
+        .flatten()
+        .any(|n| !(1..=100_000).contains(&n))
+    {
+        return Err(AppError::bad(
+            "An hourly limit is 1 or more, or empty for Keyholder's own.",
         ));
     }
     if c.max_open_loans > 100 {
@@ -580,6 +605,158 @@ impl StepUpAction for KeyReplaceValue {
                     e => app_error(e),
                 })?;
             Ok(json!({ "key": key.to_string(), "replaced": true }))
+        })
+    }
+}
+
+/// Set where a key may be sent, how, and for what. The signed terms name every part of it and the
+/// version it replaces. Loans already out keep the version they were approved for.
+#[derive(Debug)]
+pub struct KeyDestination;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DestinationBody {
+    destination: DestinationForm,
+}
+
+fn destination_input(input: &Value) -> AppResult<Destination> {
+    let b: DestinationBody = serde_json::from_value(input.clone())
+        .map_err(|_| AppError::bad("That destination is not valid."))?;
+    b.destination.read(None).map_err(AppError::bad)
+}
+
+impl StepUpAction for KeyDestination {
+    fn name(&self) -> &'static str {
+        kh_lend::DESTINATION_ACTION
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .as_deref()
+            .and_then(|s| KeyId::parse(s).ok())
+            .ok_or_else(|| AppError::bad("Which key?"))?;
+        let d = destination_input(&input)?;
+        let input = json!({ "destination": DestinationForm::of(&d) });
+        Ok((Some(id.to_string()), input))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let to = destination_input(&ctx.input)?;
+            l.destination_fields(conn, key_id(ctx)?, &to)
+                .await
+                .map_err(app_error)
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let to = destination_input(&ctx.input)?;
+            let proof = ProofId::new(proof_id).map_err(app_error)?;
+            let key = key_id(ctx)?;
+            l.set_destination_in(tx, key, ctx.person, &to, &proof)
+                .await
+                .map_err(app_error)?;
+            Ok(json!({ "key": key.to_string() }))
+        })
+    }
+}
+
+/// Let a loan go on after it paused at one of its hourly limits. It gives access back, so it
+/// needs a passkey. The loan keeps the terms it was approved with.
+#[derive(Debug)]
+pub struct LoanResume;
+
+fn loan_id(ctx: &StepUpCtx) -> AppResult<LoanId> {
+    ctx.subject
+        .as_deref()
+        .and_then(|s| LoanId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+impl StepUpAction for LoanResume {
+    fn name(&self) -> &'static str {
+        "loan.resume"
+    }
+
+    fn prepare(
+        &self,
+        subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .as_deref()
+            .and_then(|s| LoanId::parse(s).ok())
+            .ok_or_else(|| AppError::bad("Which loan?"))?;
+        Ok((Some(id.to_string()), json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = loan_id(ctx)?;
+            let row = sqlx::query(
+                "SELECT i.name AS who, k.name AS key_name, l.state, l.paused_reason, l.uses_made,
+                        l.max_uses, l.expires_at
+                   FROM loans l
+                   JOIN identities i ON i.id = l.identity_id
+                   JOIN keys k ON k.id = l.key_id
+                  WHERE l.id = ?",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(AppError::NotFound)?;
+            if row.try_get::<String, _>("state")? != "paused" {
+                return Err(AppError::Conflict("This loan is not paused.".into()));
+            }
+            Ok(vec![
+                ("loan", id.to_string()),
+                ("identity_name", row.try_get("who")?),
+                ("key_name", row.try_get("key_name")?),
+                (
+                    "paused_reason",
+                    row.try_get::<Option<String>, _>("paused_reason")?
+                        .unwrap_or_default(),
+                ),
+                ("max_uses", row.try_get::<i64, _>("max_uses")?.to_string()),
+                ("uses_made", row.try_get::<i64, _>("uses_made")?.to_string()),
+                (
+                    "expires_at_ms",
+                    row.try_get::<i64, _>("expires_at")?.to_string(),
+                ),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        _proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let id = loan_id(ctx)?;
+            l.resume_loan_in(tx, id, ctx.person)
+                .await
+                .map_err(app_error)?;
+            Ok(json!({ "loan": id.to_string() }))
         })
     }
 }

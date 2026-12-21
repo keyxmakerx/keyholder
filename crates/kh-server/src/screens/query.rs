@@ -260,6 +260,7 @@ pub struct RetryFacts {
 /// What the store says about an existing key.
 #[derive(Debug, Clone)]
 pub struct KeyFacts {
+    pub id: String,
     pub name: String,
     pub folder: Option<String>,
     pub kind: KeyKind,
@@ -298,6 +299,7 @@ pub async fn request_card(pool: &SqlitePool, id: &str) -> AppResult<Option<Reque
     let ceiling: Ceiling = serde_json::from_str(&r.try_get::<String, _>("ceiling")?)?;
     let key = match (&row.key, &row.key_tier) {
         (Some(name), Some(t)) => Some(KeyFacts {
+            id: r.try_get("key_id")?,
             name: name.clone(),
             folder: r.try_get("k_folder")?,
             kind: kind(&r.try_get::<String, _>("k_kind")?),

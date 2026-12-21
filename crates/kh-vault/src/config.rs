@@ -31,43 +31,7 @@ impl VaultConfig {
     /// [`VaultError::Config`] if the address is not HTTPS (or HTTP to loopback), if HTTPS has no
     /// CA file, or if the token file is inside the data directory.
     pub fn validate(&self) -> Result<(), VaultError> {
-        match self.addr.scheme() {
-            "https" => {
-                if self.ca_file.is_none() {
-                    return Err(VaultError::Config(
-                        "an https address needs a CA file".into(),
-                    ));
-                }
-            }
-            "http" => {
-                let loopback = match self.addr.host() {
-                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                    Some(Host::Domain(d)) => d == "localhost",
-                    None => false,
-                };
-                if !loopback {
-                    return Err(VaultError::Config(
-                        "plain http is allowed to a loopback address only".into(),
-                    ));
-                }
-            }
-            _ => {
-                return Err(VaultError::Config(
-                    "the address must be http or https".into(),
-                ));
-            }
-        }
-        if !self.addr.username().is_empty() || self.addr.password().is_some() {
-            return Err(VaultError::Config(
-                "the address must not hold credentials".into(),
-            ));
-        }
-        if self.addr.query().is_some() || self.addr.fragment().is_some() {
-            return Err(VaultError::Config(
-                "the address must not have a query or fragment".into(),
-            ));
-        }
+        validate_addr(&self.addr, self.ca_file.is_some())?;
         if is_inside(&self.token_file, &self.data_dir)? {
             return Err(VaultError::Config(
                 "the vault token file must not be inside the data directory".into(),
@@ -75,6 +39,48 @@ impl VaultConfig {
         }
         Ok(())
     }
+}
+
+/// Checks an address: `https` with a CA file, or `http` to loopback, and nothing but the address.
+pub(crate) fn validate_addr(addr: &Url, has_ca: bool) -> Result<(), VaultError> {
+    match addr.scheme() {
+        "https" => {
+            if !has_ca {
+                return Err(VaultError::Config(
+                    "an https address needs a CA file".into(),
+                ));
+            }
+        }
+        "http" => {
+            let loopback = match addr.host() {
+                Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                Some(Host::Domain(d)) => d == "localhost",
+                None => false,
+            };
+            if !loopback {
+                return Err(VaultError::Config(
+                    "plain http is allowed to a loopback address only".into(),
+                ));
+            }
+        }
+        _ => {
+            return Err(VaultError::Config(
+                "the address must be http or https".into(),
+            ));
+        }
+    }
+    if !addr.username().is_empty() || addr.password().is_some() {
+        return Err(VaultError::Config(
+            "the address must not hold credentials".into(),
+        ));
+    }
+    if addr.query().is_some() || addr.fragment().is_some() {
+        return Err(VaultError::Config(
+            "the address must not have a query or fragment".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `path` resolves to somewhere inside `dir`, following symlinks.

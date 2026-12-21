@@ -73,6 +73,12 @@ impl ApiError {
         }
     }
 
+    /// The status, the code and the message, for the broker's channel.
+    pub(crate) fn parts(&self) -> (StatusCode, &str, &str) {
+        let field = |k| self.body["error"][k].as_str().unwrap_or_default();
+        (self.status, field("code"), field("message"))
+    }
+
     fn with(mut self, k: &'static str, v: Value) -> Self {
         self.body["error"][k] = v;
         self
@@ -100,7 +106,7 @@ impl ApiError {
         Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
     }
 
-    fn halted(h: Halt) -> Self {
+    pub(crate) fn halted(h: Halt) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "lending_halted",
@@ -161,7 +167,7 @@ fn text_problem(e: &TextError, argv_index: Option<usize>) -> Value {
 }
 
 /// The lending core's error as the API's. Database details are logged, never sent.
-fn lend_error(e: LendError) -> ApiError {
+pub(crate) fn lend_error(e: LendError) -> ApiError {
     let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     match e {
         LendError::Store(err) => {
@@ -219,12 +225,6 @@ impl FromRequestParts<AppState> for Agent {
         let ClientIp(ip) = ClientIp::from_request_parts(parts, app)
             .await
             .unwrap_or(ClientIp([0, 0, 0, 0].into()));
-        if app
-            .limiter
-            .exhausted("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
-        {
-            return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
-        }
         if !app
             .limiter
             .allow("api", ip, CALLS_PER_MINUTE, Duration::from_secs(60))
@@ -237,23 +237,43 @@ impl FromRequestParts<AppState> for Agent {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim);
-        let bad = || {
-            app.limiter
-                .allow("api_bad_token", ip, usize::MAX, BAD_TOKEN_WINDOW);
-            ApiError::unauthorized()
-        };
-        let Some(token) = token else {
-            return Err(bad());
-        };
-        // Without a vault nothing can be lent, so no token is worth checking.
-        let Some(lending) = app.lending.clone() else {
-            return Err(ApiError::halted(Halt::VaultUnreachable));
-        };
-        match lending.authenticate(token).await.map_err(lend_error)? {
-            Some(identity) => Ok(Self { identity, lending }),
-            None => Err(bad()),
-        }
+        let identity = identify(app, ip, token).await?;
+        let lending = app
+            .lending
+            .clone()
+            .ok_or_else(|| ApiError::halted(Halt::VaultUnreachable))?;
+        Ok(Self { identity, lending })
     }
+}
+
+/// The identity a token belongs to, whichever way it came in. Wrong tokens are counted for the
+/// address that sent them, and too many shut it out.
+pub(crate) async fn identify(
+    app: &AppState,
+    ip: std::net::IpAddr,
+    token: Option<&str>,
+) -> Result<IdentityId, ApiError> {
+    if app
+        .limiter
+        .exhausted("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
+    {
+        return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
+    }
+    let bad = || {
+        app.limiter
+            .allow("api_bad_token", ip, usize::MAX, BAD_TOKEN_WINDOW);
+        ApiError::unauthorized()
+    };
+    let token = token.ok_or_else(bad)?;
+    // Without a vault nothing can be lent, so no token is worth checking.
+    let Some(lending) = &app.lending else {
+        return Err(ApiError::halted(Halt::VaultUnreachable));
+    };
+    lending
+        .authenticate(token)
+        .await
+        .map_err(lend_error)?
+        .ok_or_else(bad)
 }
 
 /// A JSON body: at most 16 KiB, no unknown fields. Read by hand so every failure is in the
@@ -352,9 +372,11 @@ async fn request_json(a: &Agent, r: &kh_lend::RequestView) -> Value {
 
 type ApiResult = Result<Response, ApiError>;
 
-async fn whoami(a: Agent) -> ApiResult {
+async fn whoami(State(app): State<AppState>, a: Agent) -> ApiResult {
     let w = a.lending.whoami(a.identity).await.map_err(lend_error)?;
-    Ok(ok(json::whoami(&w)))
+    let broker = app.cfg.broker.as_ref();
+    let broker = broker.map(|b| b.origin.origin().ascii_serialization());
+    Ok(ok(json::whoami(&w, broker.as_deref())))
 }
 
 async fn status(a: Agent) -> ApiResult {

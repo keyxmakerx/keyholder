@@ -86,6 +86,13 @@ pub struct Ceiling {
     pub allow_admin: bool,
     /// When it may ask. `None` means any time.
     pub hours: Option<Hours>,
+    /// The most requests one brokered loan may make in an hour before it pauses. `None` means
+    /// the server's own limit, which this can lower but not raise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_requests_per_hour: Option<u32>,
+    /// The same, for requests the key's destination refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_refusals_per_hour: Option<u32>,
 }
 
 impl Ceiling {
@@ -105,6 +112,8 @@ impl Ceiling {
             allow_ssh: false,
             allow_admin: false,
             hours: None,
+            max_requests_per_hour: None,
+            max_refusals_per_hour: None,
         }
     }
 }
@@ -447,6 +456,8 @@ mod tests {
             allow_ssh: false,
             allow_admin: false,
             hours: None,
+            max_requests_per_hour: None,
+            max_refusals_per_hour: None,
         }
     }
 

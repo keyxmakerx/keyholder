@@ -191,6 +191,82 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Where a key may be sent: the fields shared by three pages (destination_fields.html).
+  const destination = {
+    // Shows the fields that fit how the key is sent. `kind` is the key's.
+    sync(kind) {
+      const as = $("d-as");
+      const login = kind === "login";
+      for (const o of as.options) o.hidden = o.disabled = (o.value === "login") !== login;
+      if (login) as.value = "login";
+      else if (as.value === "login" || !as.value) as.value = "bearer";
+      $("d-user-field").hidden = as.value !== "basic";
+      $("d-header-field").hidden = as.value !== "header";
+      $("d-prefix-field").hidden = as.value !== "header";
+    },
+    read() {
+      return {
+        hosts: $("d-hosts").value,
+        sent_as: $("d-as").value,
+        basic_user: $("d-user").value,
+        header_name: $("d-header").value,
+        header_prefix: $("d-prefix").value,
+        allow: $("d-allow").value,
+        deny: $("d-deny").value,
+        ca_pem: $("d-ca").value,
+      };
+    },
+    // Has the server read it. True when it may go on: it is valid, and any warning has been on
+    // the screen since the last press.
+    async check(kind) {
+      const { warnings } = await KH.post("/keys/destination/check", { kind, destination: this.read() });
+      const box = $("d-warnings");
+      const text = warnings.join("\n");
+      const seen = !box.hidden && box.dataset.text === text;
+      box.replaceChildren();
+      for (const w of warnings) {
+        const p = document.createElement("p");
+        p.textContent = w;
+        box.append(p);
+      }
+      if (warnings.length > 0) {
+        const p = document.createElement("p");
+        p.textContent = "Press the button again to go on.";
+        box.append(p);
+      }
+      box.dataset.text = text;
+      box.hidden = warnings.length === 0;
+      if (warnings.length > 0 && !seen) box.scrollIntoView({ block: "center" });
+      return warnings.length === 0 || seen;
+    },
+  };
+
+  // "Try a request": the server runs the broker's own check on the rules as they are typed.
+  const attempt = async (kind) => {
+    KH.clearError();
+    const says = $("d-try-says");
+    says.hidden = true;
+    try {
+      const r = await KH.post("/keys/destination/check", {
+        kind,
+        destination: destination.read(),
+        attempt: { action: $("d-try-action").value, url: $("d-try-url").value },
+      });
+      says.textContent = r.text;
+      says.hidden = false;
+    } catch (e) {
+      KH.showError(e);
+    }
+  };
+  if ($("d-try")) {
+    const kindNow = () => ($("k-kind") ? $("k-kind").value : $("d-fields").closest("form").dataset.kind);
+    $("d-try").addEventListener("click", () => attempt(kindNow()));
+    // Enter here tries the request. It must not send the form around it.
+    $("d-try-url").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); attempt(kindNow()); }
+    });
+  }
+
   if (page === "request") {
     const form = $("approve");
     const valueField = $("nk-value-field");
@@ -202,6 +278,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const syncValue = () => { if (valueField) valueField.hidden = source() !== "entered"; };
     for (const r of sources) r.addEventListener("change", syncValue);
     syncValue();
+    if (form && $("d-fields")) {
+      const kind = form.dataset.kind;
+      destination.sync(kind);
+      $("d-as").addEventListener("change", () => destination.sync(kind));
+    }
     if (form) {
       form.addEventListener("submit", async (ev) => {
         ev.preventDefault();
@@ -217,20 +298,29 @@ document.addEventListener("DOMContentLoaded", () => {
           input.new_key = {
             name: $("nk-name").value,
             folder: $("nk-folder").value || null,
-            tier: "exposed",
+            tier: "brokered",
             admin: $("nk-admin").checked,
             value_source: source(),
+            destination: destination.read(),
           };
           if (source() === "entered") {
             if (!$("nk-value").value) {
               KH.showError(new Error("Give the new key's value, or choose Generate one."));
               return;
             }
-            opts.value = $("nk-value").value;
+            const login = form.dataset.kind === "login";
+            if (login && !$("nk-user").value) {
+              KH.showError(new Error("Give the username."));
+              return;
+            }
+            opts.value = login
+              ? JSON.stringify({ username: $("nk-user").value, password: $("nk-value").value })
+              : $("nk-value").value;
           }
         }
         busy(btn, true);
         try {
+          if (input.new_key && !(await destination.check(form.dataset.kind))) return;
           await stepUp("request.approve", form.dataset.request, input, opts);
           if ($("nk-value")) $("nk-value").value = "";
           window.location.assign("/");
@@ -246,7 +336,13 @@ document.addEventListener("DOMContentLoaded", () => {
   if (page === "key-new") {
     // Show only the value fields that fit the kind and where the value comes from.
     const kind = $("k-kind");
+    const web = () => ["password", "login", "api_key", "token"].includes(kind.value);
+    const lent = () => web() && document.querySelector('input[name="lend"]:checked').value === "broker";
     const sync = () => {
+      $("k-lend").hidden = !web();
+      $("k-not-web").hidden = web();
+      $("d-fields").hidden = !lent();
+      destination.sync(kind.value);
       const login = kind.value === "login";
       const c = document.querySelector('input[name="value_source"]:checked');
       const entered = !c || c.value === "entered";
@@ -255,8 +351,64 @@ document.addEventListener("DOMContentLoaded", () => {
       $("k-pass-field").hidden = !login || !entered;
     };
     kind.addEventListener("change", sync);
-    for (const r of document.querySelectorAll('input[name="value_source"]')) r.addEventListener("change", sync);
+    for (const r of document.querySelectorAll('input[name="value_source"], input[name="lend"]')) r.addEventListener("change", sync);
+    $("d-as").addEventListener("change", sync);
     sync();
+    // Checked first, so a warning shows while the value is still in the form.
+    const form = $("new-key");
+    form.addEventListener("submit", async (ev) => {
+      if (!lent()) return;
+      ev.preventDefault();
+      KH.clearError();
+      busy($("add-key"), true);
+      try {
+        if (await destination.check(kind.value)) form.submit();
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy($("add-key"), false);
+      }
+    });
+  }
+
+  if (page === "key-destination") {
+    const form = $("destination");
+    if (form) {
+      const kind = form.dataset.kind;
+      destination.sync(kind);
+      $("d-as").addEventListener("change", () => destination.sync(kind));
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        KH.clearError();
+        const btn = $("destination-btn");
+        busy(btn, true);
+        try {
+          if (!(await destination.check(kind))) return;
+          await stepUp("key.destination", form.dataset.key, { destination: destination.read() }, { box: "destination-terms", list: "destination-terms-list" });
+          window.location.assign("/keys");
+        } catch (e) {
+          KH.showError(e);
+        } finally {
+          busy(btn, false);
+        }
+      });
+    }
+  }
+
+  // "Let it go on" on a paused loan. It gives access back, so it needs a passkey.
+  for (const btn of document.querySelectorAll(".loan-resume")) {
+    btn.addEventListener("click", async () => {
+      KH.clearError();
+      busy(btn, true);
+      try {
+        await stepUp("loan.resume", btn.dataset.loan, {}, { box: "resume-terms", list: "resume-terms-list" });
+        window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
   }
 
   if (page === "key-replace") {
@@ -322,6 +474,8 @@ document.addEventListener("DOMContentLoaded", () => {
         new_key_kinds: checked("kind"),
         allow_ssh: $("c-ssh").checked,
         allow_admin: $("c-admin").checked,
+        max_requests_per_hour: $("c-rate").value ? Number($("c-rate").value) : null,
+        max_refusals_per_hour: $("c-refused").value ? Number($("c-refused").value) : null,
         hours: $("c-any").checked ? null : { start: minute($("c-from").value), end: minute($("c-to").value) },
       };
     };

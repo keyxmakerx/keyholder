@@ -151,7 +151,7 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
             600,
             3,
             "grafana-reader",
-            "exposed",
+            "grafana.example",
             api_value.value(),
         )
         .await
@@ -170,7 +170,7 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     let login_rid = r.json().unwrap()["id"].as_str().unwrap().to_owned();
     let login = json!({ "username": "backup", "password": password.value() }).to_string();
     let ok = owner
-        .approve_new_key(&login_rid, 600, 3, "backup-db", "exposed", &login)
+        .approve_new_key(&login_rid, 600, 3, "backup-db", "grafana.example", &login)
         .await
         .unwrap();
     let login_loan = ok["loan"].as_str().unwrap().to_owned();
@@ -184,6 +184,9 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
             &[
                 ("name", "forge/deploy"),
                 ("kind", "api_key"),
+                ("hosts", "forge.example"),
+                ("sent_as", "bearer"),
+                ("allow", "GET HEAD /**"),
                 ("value_source", "entered"),
                 ("value", added.value()),
             ],

@@ -18,9 +18,9 @@
 
 mod approve;
 pub mod backend;
+mod broker;
 mod error;
 mod keys;
-mod read;
 pub mod redact;
 mod requests;
 mod retry;
@@ -32,16 +32,16 @@ pub use approve::{APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId,
 pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
 };
+pub use broker::BrokerAsk;
 pub use error::{Halt, LendError};
-pub use keys::{AddKey, REPLACE_ACTION};
-pub use read::ReadInput;
+pub use keys::{AddKey, DESTINATION_ACTION, REPLACE_ACTION};
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
 pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};
 pub use takeback::{DrainReport, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
 pub use vault::VaultBackend;
 pub use views::{
-    CeilingView, LoanView, Named, NewKeyAsk, Paused, ReadOutput, RequestView, RetryView,
-    Revocation, Status, WhoAmI, refusal_message,
+    CeilingView, LoanView, Named, NewKeyAsk, Paused, RequestView, RetryView, Revocation, Status,
+    WhoAmI, refusal_message,
 };
 
 use kh_core::ceiling::{Ceiling, KeyFacts};
@@ -63,10 +63,15 @@ pub const MIN_DURATION_SECS: u32 = 60;
 pub const MAX_USES: u32 = 1000;
 
 /// The limits the owner can change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// Reads one loan may make in an hour before it pauses (spec 4.4).
-    pub read_limit_per_hour: u32,
+    /// Host names no key may be sent to: Keyholder's, the broker's and the vault's. By name only
+    /// (decision 0002): several services often share one address behind a reverse proxy.
+    pub own_hosts: Vec<String>,
+    /// Requests one brokered loan may make in an hour before it pauses (decision 0002).
+    pub broker_requests_per_hour: u32,
+    /// Requests its destination may refuse in an hour before it pauses.
+    pub broker_refusals_per_hour: u32,
     /// Requests in the flood window that pause the identity (spec 4.3).
     pub flood_requests: u32,
     /// The flood window, in seconds.
@@ -80,7 +85,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            read_limit_per_hour: 30,
+            own_hosts: Vec::new(),
+            broker_requests_per_hour: 300,
+            broker_refusals_per_hour: 20,
             flood_requests: 10,
             flood_window_secs: 600,
             decline_streak: 3,
@@ -150,8 +157,8 @@ impl<B: Backend> Lender<B> {
 
     /// The limits.
     #[must_use]
-    pub fn config(&self) -> Config {
-        self.inner.config
+    pub fn config(&self) -> &Config {
+        &self.inner.config
     }
 
     fn now(&self) -> i64 {
@@ -376,6 +383,10 @@ pub(crate) fn event(kind: &'static str, actor: Actor) -> NewEvent {
     #[allow(clippy::expect_used)]
     let kind = EventKind::new(kind).expect("event kinds in kh-lend are valid");
     NewEvent::new(kind, actor)
+}
+
+pub(crate) fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// A fresh ULID.

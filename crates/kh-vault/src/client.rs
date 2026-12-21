@@ -69,34 +69,12 @@ impl VaultClient {
     /// # Errors
     /// [`VaultError::Config`] if the settings are unsafe or the CA cannot be read.
     pub fn with_token(config: &VaultConfig, token: VaultToken) -> Result<Self, VaultError> {
-        let mut base = config.addr.clone();
-        if !base.path().ends_with('/') {
-            let p = format!("{}/", base.path());
-            base.set_path(&p);
-        }
-        let base = base
-            .join("v1/")
-            .map_err(|_| VaultError::Config("the vault address is not a base URL".into()))?;
+        let base = api_base(&config.addr)?;
 
         // Without a CA file only loopback http is allowed (see `validate`), so the empty root
         // store means any https connection fails closed.
         let tls = tls_config(config.ca_file.as_deref())?;
-        let build = |pooled: bool| {
-            let mut b = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(redirect::Policy::none())
-                .retry(retry::never())
-                .http1_only()
-                .timeout(config.timeout)
-                .connect_timeout(config.timeout)
-                .user_agent(concat!("keyholder/", env!("CARGO_PKG_VERSION")));
-            if !pooled {
-                b = b.pool_max_idle_per_host(0);
-            }
-            b = b.tls_backend_preconfigured(tls.clone());
-            b.build()
-                .map_err(|_| VaultError::Config("cannot build the HTTP client".into()))
-        };
+        let build = |pooled| http_client(&tls, config.timeout, pooled);
         Ok(Self {
             http: build(true)?,
             once: build(false)?,
@@ -163,6 +141,40 @@ impl VaultClient {
             what: "body is not the expected JSON",
         })
     }
+}
+
+/// The `/v1/` base of the vault's API.
+pub(crate) fn api_base(addr: &Url) -> Result<Url, VaultError> {
+    let mut base = addr.clone();
+    if !base.path().ends_with('/') {
+        let p = format!("{}/", base.path());
+        base.set_path(&p);
+    }
+    base.join("v1/")
+        .map_err(|_| VaultError::Config("the vault address is not a base URL".into()))
+}
+
+/// A client that never retries, never follows a redirect and ignores proxy settings. Without
+/// `pooled` it keeps no idle connections, for loan tokens.
+pub(crate) fn http_client(
+    tls: &rustls::ClientConfig,
+    timeout: std::time::Duration,
+    pooled: bool,
+) -> Result<reqwest::Client, VaultError> {
+    let mut b = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .retry(retry::never())
+        .http1_only()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .user_agent(concat!("keyholder/", env!("CARGO_PKG_VERSION")));
+    if !pooled {
+        b = b.pool_max_idle_per_host(0);
+    }
+    b.tls_backend_preconfigured(tls.clone())
+        .build()
+        .map_err(|_| VaultError::Config("cannot build the HTTP client".into()))
 }
 
 /// Sends exactly one request. Nothing about the request or response goes into an error except the
@@ -240,7 +252,9 @@ pub(crate) fn ok(answer: Answer, path: &str) -> Result<Answer, VaultError> {
     })
 }
 
-fn tls_config(ca_file: Option<&std::path::Path>) -> Result<rustls::ClientConfig, VaultError> {
+pub(crate) fn tls_config(
+    ca_file: Option<&std::path::Path>,
+) -> Result<rustls::ClientConfig, VaultError> {
     use rustls_pki_types::{CertificateDer, pem::PemObject};
     let bad = |m: &str| VaultError::Config(format!("CA file: {m}"));
     let mut roots = rustls::RootCertStore::empty();

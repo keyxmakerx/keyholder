@@ -159,7 +159,7 @@ async fn the_screens_from_request_to_shut_down() {
             600,
             2,
             "grafana/api_key",
-            "exposed",
+            "grafana.example",
             "a-value-0c31-9d2a",
         )
         .await
@@ -168,7 +168,7 @@ async fn the_screens_from_request_to_shut_down() {
     let now = page(&mut owner, "/").await;
     at(&now, "grafana/api_key");
     at(&now, &format!(r#"action="/loans/{loan}/take-back""#));
-    at(&now, "2 of 2 reads left");
+    at(&now, "2 of 2 uses left");
     assert!(!now.contains(r#"aria-label="1 waiting""#));
 
     // Take it back from Now: a plain form, no passkey.
@@ -211,7 +211,7 @@ async fn the_screens_from_request_to_shut_down() {
     // Keys and Identities.
     let keys = page(&mut owner, "/keys").await;
     at(&keys, "grafana/api_key");
-    at(&keys, "kh-tier--exposed");
+    at(&keys, "kh-tier--brokered");
     let idents = page(&mut owner, "/identities").await;
     at(&idents, &format!(r#"href="/identities/{identity}""#));
     let ident = page(&mut owner, &format!("/identities/{identity}")).await;
@@ -322,7 +322,7 @@ async fn rotate_retry_reopen_and_resume() {
             600,
             2,
             "grafana/api_key",
-            "exposed",
+            "grafana.example",
             "a-value-0c31-9d2a",
         )
         .await
@@ -416,7 +416,7 @@ async fn rotate_retry_reopen_and_resume() {
     let field = |k: &str| t.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     assert_eq!(field("key").as_deref(), Some(key.as_str()));
     assert_eq!(field("key_name").as_deref(), Some("grafana/api_key"));
-    assert_eq!(field("tier").as_deref(), Some("exposed"));
+    assert_eq!(field("tier").as_deref(), Some("brokered"));
     assert_eq!(field("rotated_at").as_deref(), Some("never"));
     assert_eq!(
         s.vault.value(&key).as_deref(),
@@ -513,6 +513,9 @@ async fn add_a_key_and_replace_its_value() {
             &[
                 ("name", "forge/deploy"),
                 ("kind", "api_key"),
+                ("hosts", "forge.example"),
+                ("sent_as", "bearer"),
+                ("allow", "GET HEAD /**"),
                 ("value_source", "entered"),
             ],
         )
@@ -531,6 +534,9 @@ async fn add_a_key_and_replace_its_value() {
             &[
                 ("name", "forge/deploy"),
                 ("kind", "api_key"),
+                ("hosts", "forge.example"),
+                ("sent_as", "bearer"),
+                ("allow", "GET HEAD /**"),
                 ("value_source", "entered"),
                 ("value", "a-value-that-never-lands"),
             ],
@@ -551,6 +557,9 @@ async fn add_a_key_and_replace_its_value() {
             &[
                 ("name", "forge/deploy"),
                 ("kind", "api_key"),
+                ("hosts", "forge.example"),
+                ("sent_as", "bearer"),
+                ("allow", "GET HEAD /**"),
                 ("description", "Pushes tags to the forge"),
                 ("value_source", "entered"),
                 ("value", "forge-value-1-2f9c"),
@@ -573,6 +582,9 @@ async fn add_a_key_and_replace_its_value() {
             &[
                 ("name", "forge/deploy"),
                 ("kind", "api_key"),
+                ("hosts", "forge.example"),
+                ("sent_as", "bearer"),
+                ("allow", "GET HEAD /**"),
                 ("value_source", "generated"),
             ],
         )
@@ -588,6 +600,7 @@ async fn add_a_key_and_replace_its_value() {
             &[
                 ("name", "db/reader"),
                 ("kind", "login"),
+                ("lend", "store"),
                 ("username", "reader"),
                 ("value_source", "generated"),
             ],
@@ -754,4 +767,158 @@ async fn vault_drift_halts_until_acknowledged_with_a_passkey() {
         again.to_string().contains("No vault drift is waiting."),
         "{again}"
     );
+}
+
+/// Adds `forge/deploy`, sent to `forge.example` for reading, and returns its id.
+async fn add_forge_key(owner: &mut Owner, s: &Server, extra: &[(&str, &str)]) -> String {
+    let mut form = vec![
+        ("name", "forge/deploy"),
+        ("kind", "api_key"),
+        ("value_source", "entered"),
+        ("value", "forge-value-1-2f9c"),
+    ];
+    form.extend(extra);
+    let r = owner.browser.post_form("/keys", &form).await.unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    sqlx::query_scalar("SELECT id FROM keys WHERE name = 'forge/deploy'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_key_is_lent_only_once_its_owner_says_where_it_may_be_sent() {
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let identity = agent.id().await.unwrap();
+    let new = page(&mut owner, "/keys/new").await;
+    at(&new, r#"id="d-hosts""#);
+    at(&new, "GET HEAD /**</textarea>");
+
+    // Kept without a destination: the card says why it cannot be approved, and links the fix.
+    let key = add_forge_key(&mut owner, &s, &[("lend", "store")]).await;
+    owner
+        .set_ceiling(&identity, open_ceiling(&[&key], &[]))
+        .await
+        .unwrap();
+    let r = agent
+        .post(
+            "/api/v1/requests/key",
+            &json!({ "key": "forge/deploy", "duration_secs": 600, "uses": 2, "reason": REASON }),
+        )
+        .await
+        .unwrap()
+        .json()
+        .unwrap();
+    let rid = r["id"].as_str().unwrap().to_owned();
+    let card = page(&mut owner, &format!("/requests/{rid}")).await;
+    at(&card, "until you say where it may be sent");
+    at(&card, &format!(r#"href="/keys/{key}/destination""#));
+    at(&card, r#"id="approve-btn" disabled"#);
+    let e = owner.approve(&rid, 600, 2).await.unwrap_err();
+    assert!(e.to_string().contains("no destination"), "{e}");
+
+    // Wrong destinations are refused before the tap, by the check and by the step-up alike.
+    let set = |hosts: &str, allow: &str| {
+        json!({ "destination": {
+            "hosts": hosts, "sent_as": "header", "header_name": "X-Api-Key",
+            "header_prefix": "token ", "allow": allow, "deny": "GET /admin/**",
+        }})
+    };
+    for (hosts, allow, says) in [
+        ("https://forge.example/api", "GET /**", "forge.example/api"),
+        ("localhost", "GET /**", "localhost"),
+        ("forge.example", "", "allowed to do"),
+        ("forge.example", "FETCH /**", "FETCH"),
+    ] {
+        let mut body = set(hosts, allow);
+        let e = owner
+            .step_up("key.destination", Some(&key), body.clone(), None)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(says), "{e}");
+        body["kind"] = json!("api_key");
+        let r = owner
+            .browser
+            .post_json("/keys/destination/check", &body)
+            .await
+            .unwrap();
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        assert!(r.body.contains(says), "{}", r.body);
+    }
+    let mut body = set("192.0.2.10", "GET HEAD /**\ngit-push /me/app");
+    body["kind"] = json!("api_key");
+    let ok = owner
+        .browser
+        .post_json("/keys/destination/check", &body)
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(ok, json!({ "warnings": [] }));
+
+    // Set with a passkey that signs every part of it.
+    let edit = page(&mut owner, &format!("/keys/{key}/destination")).await;
+    at(&edit, "No agent can use this key until");
+    let (terms, fin) = owner
+        .step_up(
+            "key.destination",
+            Some(&key),
+            set("192.0.2.10:8443", "GET HEAD /**\ngit-push /me/app"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let terms = terms.to_string();
+    for signed in [
+        "192.0.2.10:8443",
+        "x-api-key",
+        "GET HEAD /**; git-push /me/app",
+        "GET /admin/**",
+    ] {
+        assert!(terms.contains(signed), "{signed}: {terms}");
+    }
+    assert_eq!(event_count(&s, "key.destination_set").await, 1);
+    let edit = page(&mut owner, &format!("/keys/{key}/destination")).await;
+    at(&edit, "192.0.2.10:8443</textarea>");
+    at(&edit, r#"value="token ""#);
+
+    // The card now shows what the approval signs, and says that it can change things.
+    let card = page(&mut owner, &format!("/requests/{rid}")).await;
+    let facts = at(&card, "Sent to");
+    at(&card, "192.0.2.10:8443");
+    at(&card, "One request, which is one vault read.");
+    at(&card, "after 300 requests in an hour, or 20");
+    assert!(facts < at(&card, "It can change things there"));
+    assert!(!card.contains(r#"id="blocked""#));
+    let a = owner.approve(&rid, 600, 2).await.unwrap();
+    let loan = a["loan"].as_str().unwrap().to_owned();
+
+    // A paused loan goes on with a passkey, and only while it is paused.
+    let e = owner
+        .step_up("loan.resume", Some(&loan), json!({}), None)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("not paused"), "{e}");
+    assert!(!page(&mut owner, "/").await.contains("Let it go on"));
+    sqlx::query("UPDATE loans SET state = 'paused', paused_reason = 'too fast' WHERE id = ?")
+        .bind(&loan)
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    at(&page(&mut owner, "/").await, "Let it go on");
+    let (terms, fin) = owner
+        .step_up("loan.resume", Some(&loan), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(terms.to_string().contains("too fast"));
+    assert_eq!(event_count(&s, "loan.resumed").await, 1);
+    assert!(!page(&mut owner, "/").await.contains("Let it go on"));
+    s.store.verify(&[]).await.unwrap();
 }

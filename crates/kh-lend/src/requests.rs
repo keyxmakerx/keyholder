@@ -603,6 +603,11 @@ impl<B: Backend> Lender<B> {
             }
         }
         let halted = halted_in(&mut conn, self.backend().state(), self.now()).await?;
+        let all = self.config().broker_requests_per_hour;
+        let requests_per_hour = who
+            .ceiling
+            .max_requests_per_hour
+            .map_or(all, |n| n.min(all));
         Ok(WhoAmI {
             identity: Named {
                 id: identity,
@@ -615,7 +620,7 @@ impl<B: Backend> Lender<B> {
             },
             paused: who.paused,
             halted,
-            read_limit_per_hour: self.config().read_limit_per_hour,
+            requests_per_hour,
         })
     }
 

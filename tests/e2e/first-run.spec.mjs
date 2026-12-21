@@ -189,12 +189,11 @@ test("a new vault set up from the wizard, a loan, and an unseal from Now", async
   await page.getByRole("link", { name: "Build box" }).click();
   await page.getByLabel("Longest loan").fill("10");
   await page.getByLabel("Unit").selectOption("60");
-  await page.getByLabel("Most reads per loan").fill("2");
+  await page.getByLabel("Most uses per loan").fill("2");
   await page.getByLabel("Most open loans").fill("1");
-  await page.locator('input[name="tier"][value="exposed"]').check();
   await page.locator('input[name="kind"][value="api_key"]').check();
   await page.getByRole("button", { name: "Save" }).click();
-  await expect.poll(async () => (await ai.get("/api/v1/whoami")).json.ceiling.max_tier).toBe("exposed");
+  await expect.poll(async () => (await ai.get("/api/v1/whoami")).json.ceiling.new_key_kinds).toEqual(["api_key"]);
   const asked = await ai.post("/api/v1/requests/new", {
     service: "Webhooks",
     kind: "api_key",
@@ -204,6 +203,7 @@ test("a new vault set up from the wizard, a loan, and an unseal from Now", async
   });
   expect(asked.status).toBe(201);
   await page.goto(`${ORIGIN}/requests/${asked.json.id}`);
+  await page.getByLabel("Hosts").fill("service.example");
   await page.getByLabel("Value", { exact: true }).fill(VALUE);
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);

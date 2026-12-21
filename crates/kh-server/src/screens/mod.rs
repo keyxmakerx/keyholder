@@ -5,6 +5,7 @@
 //! which only ever takes access away and so needs no passkey ([`identities`]).
 
 pub mod ceiling;
+pub mod destination;
 pub mod fmt;
 pub mod identities;
 pub mod keys;
@@ -36,6 +37,8 @@ pub fn routes() -> Router<AppState> {
         .route("/loans/{id}/retry", post(now::invite_retry))
         .route("/keys/new", get(keys::new_form))
         .route("/keys/{id}/replace", get(keys::replace_page))
+        .route("/keys/{id}/destination", get(destination::edit_page))
+        .route("/keys/destination/check", post(destination::check))
         .route("/shutdown", post(now::shut_down))
         .route("/keys", get(keys::list).post(keys::add))
         .route("/identities", get(identities::list))

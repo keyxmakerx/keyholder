@@ -7,6 +7,7 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod desk;
 pub mod events;
 pub mod home;
 pub mod lending;
@@ -137,6 +138,12 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         Some(built.seal),
         Some(built.vault),
     )?;
+    match &app.cfg.broker {
+        Some(b) => desk::start(app.clone(), b)?,
+        None => tracing::warn!(
+            "KEYHOLDER_BROKER_ORIGIN is not set, so there is no broker and agents cannot use what they are lent"
+        ),
+    }
     axum::serve(
         tokio::net::TcpListener::from_std(listener)?,
         web::router(app).into_make_service_with_connect_info::<SocketAddr>(),

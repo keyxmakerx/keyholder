@@ -384,6 +384,7 @@ impl<B: Backend> Lender<B> {
             }
             self.inner.decided.notify_waiters();
         }
+        self.sweep_broker().await?;
         self.expire_requests(now).await?;
         self.drain_revocations().await
     }

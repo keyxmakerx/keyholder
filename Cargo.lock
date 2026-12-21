@@ -1729,6 +1729,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1783,6 +1784,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
+ "futures-util",
  "hex",
  "hkdf",
  "http-body-util",
@@ -1802,6 +1804,7 @@ dependencies = [
  "sha2",
  "sqlx",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",

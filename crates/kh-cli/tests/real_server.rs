@@ -195,7 +195,7 @@ async fn kh_against_the_real_server() {
     let rid = req["id"].as_str().unwrap().to_owned();
     let first_rid = rid.clone();
     let approved = owner
-        .approve_new_key(&rid, 600, 3, "grafana-reader", "exposed", VALUE)
+        .approve_new_key(&rid, 600, 3, "grafana-reader", "grafana.example", VALUE)
         .await
         .unwrap();
     let key_id = approved["key"].as_str().unwrap().to_owned();

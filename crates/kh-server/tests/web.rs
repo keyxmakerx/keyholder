@@ -291,6 +291,26 @@ async fn pages_carry_strict_headers() {
 }
 
 #[tokio::test]
+async fn what_the_broker_forwards_is_refused() {
+    let (_, r) = app().await;
+    for uri in [
+        "/setup",
+        "/healthz",
+        "/api/v1/whoami",
+        "/static/css/keyholder.css",
+    ] {
+        let req = Request::builder()
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(kh_core::desk::MARKER_HEADER, "1")
+            .body(Body::empty())
+            .unwrap();
+        let resp = r.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::LOOP_DETECTED, "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn wrong_host_is_refused() {
     let (_, r) = app().await;
     let req = Request::builder()

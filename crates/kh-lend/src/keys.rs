@@ -6,21 +6,28 @@
 //! failed write rolls the transaction back: an added key leaves no row, and a replaced value
 //! changes nothing. Values never enter the database, an event or a log.
 
+use kh_core::broker::Destination;
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, KeyId, PersonId};
 use kh_core::model::{ExposureTier, KeyKind};
 use kh_core::text::{AiText, TextField};
+use kh_store::WriteTx;
 use kh_store::rows::{self, NewKey};
 use sqlx::Row;
 use sqlx::sqlite::SqliteConnection;
 use zeroize::Zeroizing;
 
-use crate::approve::{ProofId, check_proof};
+use crate::approve::{
+    ProofId, add_destination, check_destination, check_proof, destination_fields,
+};
 use crate::error::LendError;
-use crate::{Backend, Lender, event, ulid};
+use crate::{Backend, Lender, event, find_key, ulid};
 
 /// The step-up action that replaces a key's value.
 pub const REPLACE_ACTION: &str = "key.replace_value";
+
+/// The step-up action that sets where a key may be sent.
+pub const DESTINATION_ACTION: &str = "key.destination";
 
 /// A key a person adds from the Keys screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,8 +38,11 @@ pub struct AddKey {
     pub folder: Option<FolderId>,
     /// Its kind.
     pub kind: KeyKind,
-    /// Its tier. Only Exposed can be added until brokering and issuers exist.
+    /// Its tier. A Brokered key needs a destination. An Exposed one is kept in the vault but no
+    /// agent can use it. Minted keys need issuers, which do not exist yet.
     pub tier: ExposureTier,
+    /// Where it may be sent, for a brokered key.
+    pub destination: Option<Destination>,
     /// Whether it gives admin access.
     pub admin: bool,
     /// What it can do, in the person's words.
@@ -128,11 +138,15 @@ impl<B: Backend> Lender<B> {
                 "the description is over 1000 characters",
             ));
         }
-        if k.tier != ExposureTier::Exposed {
-            return Err(LendError::BadInput(
-                "only Exposed keys can be added for now; Brokered and Minted need brokering and issuers",
-            ));
+        if k.tier == ExposureTier::Minted {
+            return Err(LendError::BadInput("a Minted key needs an issuer"));
         }
+        check_destination(
+            &self.config().own_hosts,
+            k.kind,
+            k.tier,
+            k.destination.as_ref(),
+        )?;
         check_value(k.kind, &value)?;
         let now = self.now();
         let mut tx = self.store().begin_write().await?;
@@ -182,6 +196,9 @@ impl<B: Backend> Lender<B> {
                 ),
         )
         .await?;
+        if let Some(d) = &k.destination {
+            add_destination(&mut tx, id, d, by, None, now).await?;
+        }
         // The row is only committed once the vault holds the value; dropping `tx` rolls it back.
         let written = self.backend().write_value(id, value.as_str()).await;
         drop(value);
@@ -254,6 +271,74 @@ impl<B: Backend> Lender<B> {
         drop(value);
         written.map_err(LendError::Vault)?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// The fields a passkey signs to set where `key` may be sent, built from the records on
+    /// `conn`.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::NotFound`]; [`LendError::Destination`] if the key cannot be sent that way.
+    pub async fn destination_fields(
+        &self,
+        conn: &mut SqliteConnection,
+        key: KeyId,
+        to: &Destination,
+    ) -> Result<Vec<(&'static str, String)>, LendError> {
+        let k = find_key(conn, &key.to_string())
+            .await?
+            .ok_or(LendError::NotFound)?;
+        check_destination(
+            &self.config().own_hosts,
+            k.facts.kind,
+            ExposureTier::Brokered,
+            Some(to),
+        )?;
+        let was = rows::current_destination(conn, key).await?;
+        let mut out = vec![
+            ("key", key.to_string()),
+            ("key_name", k.name),
+            ("tier", k.facts.tier.as_str().to_owned()),
+            (
+                "was",
+                was.map_or_else(|| "none".to_owned(), |d| crate::hex(&d.sha256)),
+            ),
+        ];
+        out.extend(destination_fields(to)?);
+        Ok(out)
+    }
+
+    /// Sets where `key` may be sent, inside the step-up's finish transaction. An Exposed key
+    /// becomes Brokered. Loans already out keep the version they were approved for.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::TermsChanged`] unless `proof` is a stored step-up by `by` whose terms are the
+    /// fields rebuilt now; and as [`Lender::destination_fields`].
+    pub async fn set_destination_in(
+        &self,
+        tx: &mut WriteTx,
+        key: KeyId,
+        by: PersonId,
+        to: &Destination,
+        proof: &ProofId,
+    ) -> Result<(), LendError> {
+        let fields = self.destination_fields(tx.conn(), key, to).await?;
+        check_proof(
+            tx.conn(),
+            proof,
+            DESTINATION_ACTION,
+            &key.to_string(),
+            by,
+            &fields,
+        )
+        .await?;
+        sqlx::query("UPDATE keys SET tier = 'brokered' WHERE id = ? AND tier <> 'brokered'")
+            .bind(key.to_string())
+            .execute(tx.conn())
+            .await?;
+        add_destination(tx, key, to, by, Some(proof), self.now()).await?;
         Ok(())
     }
 }

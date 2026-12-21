@@ -4,14 +4,16 @@
 
 mod common;
 
+use kh_core::broker::{Access, Action, Attach, Denied, Destination, Host, PathPattern, Rule};
 use kh_core::ceiling::{Ceiling, Refusal, Scope};
+use kh_core::desk::{Finish, Grant, Outcome};
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, UseId};
 use kh_core::model::{ExposureTier, KeyKind, LoanEnd, LoanState, RequestState, Terms};
 use kh_lend::{
-    ApprovalInput, Backend, Clock, Config, Expose, FailureKind, Halt, KeyRequest, LendError,
-    Lender, MintTerms, Minted, NewKeyInput, NewKeyRequest, ReadInput, Revocation, ValueSource,
-    VaultFailure, VaultState,
+    ApprovalInput, Backend, BrokerAsk, Clock, Config, FailureKind, Halt, KeyRequest, LendError,
+    Lender, MintTerms, Minted, NewKeyInput, NewKeyRequest, Revocation, ValueSource, VaultFailure,
+    VaultState,
 };
 use kh_store::Store;
 use kh_store::rows::{self, NewKey};
@@ -49,27 +51,37 @@ struct Fake {
     state: Arc<AtomicU8>, // 0 ready, 1 sealed, 2 unreachable
     fail_mint: Arc<AtomicBool>,
     mismatch: Arc<AtomicBool>,
-    fail_read: Arc<AtomicBool>,
     fail_revoke: Arc<AtomicBool>,
     fail_write: Arc<AtomicBool>,
     next: Arc<AtomicU32>,
-}
-
-struct Secret(String);
-impl Expose for Secret {
-    fn expose(&self) -> &str {
-        &self.0
-    }
 }
 
 fn down(what: &str) -> VaultFailure {
     VaultFailure::new(FailureKind::Unreachable, what)
 }
 
+impl Fake {
+    /// What the broker does with a grant: one read with the loan's token.
+    fn broker_read(&self, token: &str, key: KeyId) -> String {
+        let mut s = self.s.lock().unwrap();
+        s.reads += 1;
+        let accessor = token.strip_prefix("tok-").unwrap().to_owned();
+        let entry = s.tokens.get_mut(&accessor).expect("known token");
+        // Every request spends a use, whatever the answer.
+        assert!(!entry.2, "read with a revoked token");
+        assert!(entry.1 > 0, "read with a spent token");
+        entry.1 -= 1;
+        if entry.1 == 0 {
+            entry.2 = true;
+        }
+        assert_eq!(entry.0, key.to_string());
+        s.values.get(&key.to_string()).cloned().unwrap_or_default()
+    }
+}
+
 impl Backend for Fake {
     type Wrapped = String;
     type Token = String;
-    type Value = Secret;
 
     fn state(&self) -> VaultState {
         match self.state.load(Ordering::SeqCst) {
@@ -123,26 +135,6 @@ impl Backend for Fake {
             ));
         }
         Ok(format!("tok-{accessor}"))
-    }
-
-    async fn read(&self, token: &String, key: KeyId, _u: UseId) -> Result<Secret, VaultFailure> {
-        let mut s = self.s.lock().unwrap();
-        s.reads += 1;
-        let accessor = token.strip_prefix("tok-").unwrap().to_owned();
-        let entry = s.tokens.get_mut(&accessor).expect("known token");
-        // Every request spends a use, whatever the answer.
-        assert!(!entry.2, "read with a revoked token");
-        assert!(entry.1 > 0, "read with a spent token");
-        entry.1 -= 1;
-        if entry.1 == 0 {
-            entry.2 = true;
-        }
-        if self.fail_read.load(Ordering::SeqCst) {
-            return Err(down("read lost"));
-        }
-        assert_eq!(entry.0, key.to_string());
-        let v = s.values.get(&key.to_string()).cloned().unwrap_or_default();
-        Ok(Secret(v))
     }
 
     async fn revoke(&self, accessor: &str) -> Result<(), VaultFailure> {
@@ -235,6 +227,8 @@ fn ceiling(folder: FolderId) -> Ceiling {
         allow_ssh: false,
         allow_admin: false,
         hours: None,
+        max_requests_per_hour: None,
+        max_refusals_per_hour: None,
     }
 }
 
@@ -250,6 +244,7 @@ async fn world_with(config: Config) -> World {
     let login = KeyId::from_parts(1, rnd()).unwrap();
     let outside = KeyId::from_parts(1, rnd()).unwrap();
     let canary = KeyId::from_parts(1, rnd()).unwrap();
+    let person = PersonId::from_parts(1, rnd()).unwrap();
     let mut tx = store.begin_write().await.unwrap();
     rows::insert_folder(tx.conn(), folder, "ci", T0)
         .await
@@ -276,7 +271,7 @@ async fn world_with(config: Config) -> World {
                 name,
                 folder: Some(f),
                 kind,
-                tier: ExposureTier::Exposed,
+                tier: ExposureTier::Brokered,
                 description: "",
                 admin: false,
                 canary: canary_flag,
@@ -285,6 +280,10 @@ async fn world_with(config: Config) -> World {
         )
         .await
         .unwrap();
+        let d = destination(kind);
+        rows::insert_destination(tx.conn(), id, &d, person, T0)
+            .await
+            .unwrap();
     }
     tx.commit().await.unwrap();
     {
@@ -310,7 +309,7 @@ async fn world_with(config: Config) -> World {
         other,
         key,
         outside,
-        person: PersonId::from_parts(1, rnd()).unwrap(),
+        person,
     }
 }
 
@@ -328,14 +327,59 @@ fn ask(key: &str, secs: u32, uses: u32) -> KeyRequest {
     }
 }
 
-fn read_input(key: &str) -> ReadInput {
-    ReadInput {
-        key: key.into(),
-        loan: None,
-        reason: "push the release tag to the forge".into(),
-        argv: None,
-        client_sha256: None,
+/// The forge, for reading everything but `/admin`, and pushing to one repository.
+fn destination(kind: KeyKind) -> Destination {
+    let rule = |actions: &[Action], path: &str| Rule {
+        actions: actions.iter().copied().collect(),
+        path: PathPattern::parse(path).unwrap(),
+    };
+    let attach = if kind == KeyKind::Login {
+        Attach::Basic { username: None }
+    } else {
+        Attach::Bearer
+    };
+    Destination::new(
+        vec![Host::parse("forge.example").unwrap()],
+        attach,
+        Access {
+            allow: vec![
+                rule(&[Action::Get, Action::Head], "/**"),
+                rule(&[Action::GitPush], "/me/app"),
+            ],
+            deny: vec![rule(&[Action::Get], "/admin/**")],
+        },
+        None,
+    )
+    .unwrap()
+}
+
+async fn begin(w: &World, who: IdentityId, loan: &str, path: &str) -> Result<Grant, LendError> {
+    let ask = BrokerAsk {
+        loan,
+        host: "forge.example",
+        method: "GET",
+        path,
+        query: Some("q=in-the-query"),
+    };
+    w.lender.broker_begin(who, ask).await
+}
+
+fn answered(use_id: UseId) -> Finish {
+    Finish {
+        use_id,
+        outcome: Outcome::Answered,
+        status: Some(200),
+        sent: 0,
+        received: 12,
     }
+}
+
+/// One whole request, as the broker carries it.
+async fn use_loan(w: &World, loan: LoanId) -> Result<Grant, LendError> {
+    let g = begin(w, w.bot, &loan.to_string(), "/user").await?;
+    w.fake.broker_read(g.loan_token.expose(), g.key);
+    w.lender.broker_finish(answered(g.use_id)).await.unwrap();
+    Ok(g)
 }
 
 async fn approve(w: &World, req: kh_core::id::RequestId, terms: Terms) -> LoanId {
@@ -461,7 +505,7 @@ async fn canary_takes_everything_back() {
     assert!(w.fake.s.lock().unwrap().files.is_empty());
     // Every later call is refused as paused.
     assert!(matches!(
-        w.lender.read(w.bot, read_input("forge-token")).await,
+        begin(&w, w.bot, &loan.to_string(), "/user").await,
         Err(LendError::IdentityPaused { .. })
     ));
     // The other identity is untouched.
@@ -711,7 +755,14 @@ async fn approval_fields_come_from_the_records() {
             "max_duration_secs",
             "max_uses",
             "max_open_loans",
-            "open_loans"
+            "open_loans",
+            "sent_to",
+            "sent_as",
+            "may",
+            "may_not",
+            "certificates",
+            "one_use",
+            "destination_sha256",
         ]
     );
     let get = |k: &str| a.iter().find(|(n, _)| *n == k).unwrap().1.clone();
@@ -753,9 +804,10 @@ async fn new_key_is_saved_and_lent_in_one_step() {
         new_key: Some(NewKeyInput {
             name: "grafana-reader".into(),
             folder: None,
-            tier: ExposureTier::Exposed,
+            tier: ExposureTier::Brokered,
             admin: false,
             value_source: ValueSource::Entered,
+            destination: Some(destination(KeyKind::ApiKey)),
         }),
     };
     let mut conn = w.store.pool().acquire().await.unwrap();
@@ -781,12 +833,17 @@ async fn new_key_is_saved_and_lent_in_one_step() {
         .issue(a.loan, Some(Zeroizing::new("new-value-123456".into())))
         .await
         .unwrap();
-    let out = w
-        .lender
-        .read(w.bot, read_input("grafana-reader"))
+    assert!(f.contains(&("sent_to", "forge.example".to_owned())));
+    assert!(f.contains(&("may", "GET HEAD /**; git-push /me/app".to_owned())));
+    assert!(f.contains(&("may_not", "GET /admin/**".to_owned())));
+    let g = begin(&w, w.bot, &a.loan.to_string(), "/user")
         .await
         .unwrap();
-    assert_eq!(out.fields[0].1.as_str(), "new-value-123456");
+    assert_eq!(g.destination, destination(KeyKind::ApiKey));
+    assert_eq!(
+        w.fake.broker_read(g.loan_token.expose(), g.key),
+        "new-value-123456"
+    );
     assert!(!all_text(&w.store).await.contains("new-value-123456"));
 }
 
@@ -902,139 +959,289 @@ async fn loans_left_issuing_are_lost_at_start() {
 // ---- using ----
 
 #[tokio::test]
-async fn read_records_then_reads_and_redacts() {
+async fn a_request_is_recorded_before_the_token_is_handed_over() {
     let w = world().await;
     let loan = lend(&w, "forge-token", 2).await;
-    let mut input = read_input("forge-token");
-    input.argv = Some(vec![
-        "curl".into(),
-        "-H".into(),
-        format!("X-Token-Thing: {SECRET}"),
-        format!("https://forge.example/api?q={SECRET}"),
-    ]);
-    input.client_sha256 = Some("ab".repeat(32));
-    let out = w.lender.read(w.bot, input).await.unwrap();
+    let g = begin(&w, w.bot, &loan.to_string(), "/me/app")
+        .await
+        .unwrap();
+    assert_eq!((g.key, g.kind), (w.key, KeyKind::ApiKey));
+    assert_eq!(g.destination, destination(KeyKind::ApiKey));
+    let row: (String, String, String, String, bool, i64) = sqlx::query_as(
+        "SELECT b.action, b.method, b.host, b.path, b.has_query, u.n
+         FROM broker_requests b JOIN uses u ON u.id = b.use_id WHERE b.use_id = ?",
+    )
+    .bind(g.use_id.to_string())
+    .fetch_one(w.store.pool())
+    .await
+    .unwrap();
     assert_eq!(
-        out.fields,
-        vec![("value", Zeroizing::new(SECRET.to_owned()))]
+        row,
+        (
+            "GET".into(),
+            "GET".into(),
+            "forge.example".into(),
+            "/me/app".into(),
+            true,
+            1
+        )
     );
-    assert_eq!(out.n, 1);
-    assert_eq!(out.loan.uses_left(), 1);
-    let line: (String, String) = sqlx::query_as("SELECT command_line, redaction FROM use_commands")
-        .fetch_one(w.store.pool())
-        .await
-        .unwrap();
-    assert_eq!(line.1, "full");
-    assert!(!line.0.contains(SECRET), "{}", line.0);
-    assert!(line.0.starts_with("curl -H"), "{}", line.0);
-    // The value appears nowhere Keyholder writes.
-    assert!(!all_text(&w.store).await.contains(SECRET));
-    // An exposed key that was used is flagged for rotation.
-    let used: bool = sqlx::query_scalar("SELECT used_since_rotation FROM keys WHERE id = ?")
-        .bind(w.key.to_string())
-        .fetch_one(w.store.pool())
-        .await
-        .unwrap();
-    assert!(used);
+    let ev = &events(&w.store, "broker.request").await[0];
+    assert_eq!(ev["path"], "/me/app");
+    assert_eq!(ev["loan"], loan.to_string());
+    assert!(w.lender.broker_alive(g.use_id).await.unwrap());
 
-    // The last use ends the loan as spent and queues its revocation.
-    w.lender
-        .read(w.bot, read_input("forge-token"))
-        .await
-        .unwrap();
-    let l = w.lender.status(w.bot).await.unwrap();
-    let l = l.loans.iter().find(|x| x.id == loan).unwrap();
-    assert_eq!(l.end_reason, Some(LoanEnd::Spent));
-    assert_eq!(w.fake.s.lock().unwrap().reads, 2);
+    // The token works for one read of this key.
+    assert_eq!(w.fake.broker_read(g.loan_token.expose(), g.key), SECRET);
+    w.lender.broker_finish(answered(g.use_id)).await.unwrap();
+    // A second report, as after a lost answer, changes nothing.
+    let mut again = answered(g.use_id);
+    again.status = Some(500);
+    w.lender.broker_finish(again).await.unwrap();
+    let results = events(&w.store, "broker.result").await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        (&results[0]["status"], &results[0]["received"]),
+        (&200.into(), &12.into())
+    );
+    assert!(!w.lender.broker_alive(g.use_id).await.unwrap());
+
+    // Nothing Keyholder writes holds the value, a token or a query.
+    let text = all_text(&w.store).await;
+    for secret in [SECRET, g.loan_token.expose(), "in-the-query"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test]
+async fn the_last_use_ends_the_loan_only_once_its_read_is_over() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 1).await;
+    let g = begin(&w, w.bot, &loan.to_string(), "/user").await.unwrap();
+    let state = async || {
+        let r: (String, Option<String>) =
+            sqlx::query_as("SELECT state, end_reason FROM loans WHERE id = ?")
+                .bind(loan.to_string())
+                .fetch_one(w.store.pool())
+                .await
+                .unwrap();
+        r
+    };
+    // Ending it now would revoke the token the broker is about to use.
+    w.lender.sweep().await.unwrap();
+    assert_eq!(state().await, ("active".into(), None));
     assert!(matches!(
-        w.lender.read(w.bot, read_input("forge-token")).await,
-        Err(LendError::NoUsableLoan)
+        begin(&w, w.bot, &loan.to_string(), "/user").await,
+        Err(LendError::LoanNotUsable)
     ));
-    assert_eq!(w.fake.s.lock().unwrap().reads, 2);
+    // The read is over but the answer is still running: the loan ends, the request goes on.
+    w.advance(61);
+    w.lender.sweep().await.unwrap();
+    assert_eq!(state().await, ("ended".into(), Some("spent".into())));
+    assert_eq!(w.fake.s.lock().unwrap().revoked.len(), 1);
+    assert!(w.lender.broker_alive(g.use_id).await.unwrap());
+    w.lender.broker_finish(answered(g.use_id)).await.unwrap();
+
+    // With the result in, it ends at the next sweep.
+    let loan = lend(&w, "forge-token", 1).await;
+    use_loan(&w, loan).await.unwrap();
+    w.lender.sweep().await.unwrap();
+    let l = w.lender.status(w.bot).await.unwrap().loans;
+    let l = l.iter().find(|x| x.id == loan).unwrap();
+    assert_eq!(l.end_reason, Some(LoanEnd::Spent));
 }
 
 #[tokio::test]
-async fn login_comes_back_as_two_fields() {
+async fn a_request_nobody_reports_on_is_marked_unknown() {
     let w = world().await;
-    lend(&w, "db-login", 1).await;
-    let out = w.lender.read(w.bot, read_input("db-login")).await.unwrap();
-    let names: Vec<&str> = out.fields.iter().map(|(k, _)| *k).collect();
-    assert_eq!(names, ["username", "password"]);
-    assert_eq!(out.fields[1].1.as_str(), SECRET);
+    let loan = lend(&w, "forge-token", 5).await;
+    begin(&w, w.bot, &loan.to_string(), "/user").await.unwrap();
+    w.advance(3000);
+    w.lender.sweep().await.unwrap();
+    assert!(events(&w.store, "broker.result").await.is_empty());
+    w.advance(1000);
+    w.lender.sweep().await.unwrap();
+    w.lender.sweep().await.unwrap();
+    let r = events(&w.store, "broker.result").await;
+    assert_eq!((r.len(), &r[0]["outcome"]), (1, &"unknown".into()));
 }
 
 #[tokio::test]
-async fn a_failed_read_still_counts() {
+async fn only_your_own_loan() {
     let w = world().await;
-    lend(&w, "forge-token", 3).await;
-    w.fake.fail_read.store(true, Ordering::SeqCst);
-    let e = w
-        .lender
-        .read(w.bot, read_input("forge-token"))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), "vault_failed");
+    let loan = lend(&w, "forge-token", 3).await.to_string();
+    let missing = LoanId::from_parts(1, rnd()).unwrap().to_string();
+    for (who, l) in [
+        (w.other, &loan),
+        (w.bot, &missing),
+        (w.bot, &"l_".to_owned()),
+    ] {
+        assert!(matches!(
+            begin(&w, who, l, "/user").await,
+            Err(LendError::NoUsableLoan)
+        ));
+    }
+    assert!(events(&w.store, "broker.request").await.is_empty());
+    let unknown = answered(UseId::from_parts(1, rnd()).unwrap());
+    assert!(matches!(
+        w.lender.broker_finish(unknown).await,
+        Err(LendError::NotFound)
+    ));
+    assert!(!w.lender.broker_alive(unknown.use_id).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_loan_without_a_destination_is_never_carried() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    // As lent before destinations existed. Nothing in the code can make such a loan now.
+    for sql in [
+        "DROP TRIGGER loans_destination_fixed",
+        "UPDATE loans SET destination_id = NULL",
+    ] {
+        sqlx::query(sql).execute(w.store.pool()).await.unwrap();
+    }
+    assert!(matches!(
+        begin(&w, w.bot, &loan.to_string(), "/user").await,
+        Err(LendError::NoDestination)
+    ));
+}
+
+#[tokio::test]
+async fn refused_requests_are_recorded_spend_nothing_and_pause_the_loan() {
+    let w = world_with(Config {
+        broker_refusals_per_hour: 4,
+        ..Config::default()
+    })
+    .await;
+    let loan = lend(&w, "forge-token", 10).await;
+    let id = loan.to_string();
+    let go = |host: &'static str, method: &'static str, path: &'static str| {
+        let ask = BrokerAsk {
+            loan: &id,
+            host,
+            method,
+            path,
+            query: None,
+        };
+        w.lender.broker_begin(w.bot, ask)
+    };
+    for (host, method, path, rule) in [
+        ("evil.example", "GET", "/user", "host_not_allowed"),
+        ("forge.example", "GET", "/admin/users", "denied_by_rule"),
+        ("forge.example", "POST", "/user/repos", "not_allowed"),
+        (
+            "forge.example",
+            "GET",
+            "/a/../admin/users",
+            "ambiguous_path",
+        ),
+    ] {
+        let e = go(host, method, path).await.unwrap_err();
+        assert_eq!((e.code(), e.status()), (rule, 403));
+    }
+    let seen = events(&w.store, "broker.refused").await;
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0]["host"], "evil.example");
+    // A path that cannot be read one way is not repeated in the record.
+    assert!(seen[3].get("path").is_none());
     let made: i64 = sqlx::query_scalar("SELECT uses_made FROM loans")
         .fetch_one(w.store.pool())
         .await
         .unwrap();
-    assert_eq!(made, 1);
-    assert_eq!(events(&w.store, "use.failed").await.len(), 1);
+    assert_eq!(made, 0);
+    // The fourth paused it; even an allowed request waits for a person now.
+    assert!(matches!(
+        go("forge.example", "GET", "/user").await,
+        Err(LendError::LoanPaused { .. })
+    ));
+    w.lender.resume_loan(loan, w.person).await.unwrap();
+    go("evil.example", "GET", "/user").await.unwrap_err();
+    go("forge.example", "GET", "/user").await.unwrap();
 }
 
 #[tokio::test]
-async fn reads_without_a_loan_and_canary_reads() {
-    let w = world().await;
-    lend(&w, "forge-token", 3).await;
-    for key in ["db-login", "no-such-key", "prod-token"] {
-        assert!(matches!(
-            w.lender.read(w.bot, read_input(key)).await,
-            Err(LendError::NoUsableLoan)
-        ));
-    }
-    // Another identity cannot use this identity's loan.
-    assert!(matches!(
-        w.lender.read(w.other, read_input("forge-token")).await,
-        Err(LendError::NoUsableLoan)
-    ));
-    // Naming a canary in a read gets the same answer, and trips.
-    assert!(matches!(
-        w.lender.read(w.bot, read_input("backup-root")).await,
-        Err(LendError::NoUsableLoan)
-    ));
-    assert!(w.lender.whoami(w.bot).await.unwrap().paused.is_some());
-    assert_eq!(w.fake.s.lock().unwrap().reads, 0);
-}
-
-#[tokio::test]
-async fn read_limit_pauses_until_a_person_lets_it_go_on() {
+async fn the_request_limit_pauses_until_a_person_lets_it_go_on() {
     let w = world_with(Config {
-        read_limit_per_hour: 3,
+        broker_requests_per_hour: 3,
         ..Config::default()
     })
     .await;
     let loan = lend(&w, "forge-token", 10).await;
     for _ in 0..3 {
-        w.lender
-            .read(w.bot, read_input("forge-token"))
-            .await
-            .unwrap();
+        use_loan(&w, loan).await.unwrap();
     }
-    assert!(matches!(
-        w.lender.read(w.bot, read_input("forge-token")).await,
-        Err(LendError::LoanPaused { .. })
-    ));
-    assert!(matches!(
-        w.lender.read(w.bot, read_input("forge-token")).await,
-        Err(LendError::LoanPaused { .. })
-    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            use_loan(&w, loan).await,
+            Err(LendError::LoanPaused { .. })
+        ));
+    }
     assert_eq!(w.fake.s.lock().unwrap().reads, 3);
     let l = w.lender.resume_loan(loan, w.person).await.unwrap();
     assert_eq!(l.state, LoanState::Active);
-    w.lender
-        .read(w.bot, read_input("forge-token"))
+    use_loan(&w, loan).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_ceiling_lowers_the_limits_and_never_raises_them() {
+    let w = world_with(Config {
+        broker_requests_per_hour: 3,
+        ..Config::default()
+    })
+    .await;
+    for (own, allowed) in [(1, 1), (9, 3)] {
+        sqlx::query("UPDATE identities SET ceiling = json_set(ceiling, '$.max_requests_per_hour', ?) WHERE id = ?")
+            .bind(own)
+            .bind(w.bot.to_string())
+            .execute(w.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            w.lender.whoami(w.bot).await.unwrap().requests_per_hour,
+            allowed
+        );
+        let loan = lend(&w, "forge-token", 10).await;
+        for _ in 0..allowed {
+            use_loan(&w, loan).await.unwrap();
+        }
+        assert!(use_loan(&w, loan).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_take_back_or_a_pause_stops_a_running_request() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 5).await;
+    let id = loan.to_string();
+    let g = begin(&w, w.bot, &id, "/user").await.unwrap();
+    w.lender.take_back(loan, w.person).await.unwrap();
+    assert!(!w.lender.broker_alive(g.use_id).await.unwrap());
+
+    let loan = lend(&w, "forge-token", 5).await;
+    let g = begin(&w, w.bot, &loan.to_string(), "/user").await.unwrap();
+    w.advance(3600);
+    assert!(!w.lender.broker_alive(g.use_id).await.unwrap());
+
+    let loan = lend(&w, "forge-token", 5).await;
+    let g = begin(&w, w.bot, &loan.to_string(), "/user").await.unwrap();
+    sqlx::query("UPDATE identities SET paused_at = 1, paused_reason = 'x' WHERE id = ?")
+        .bind(w.bot.to_string())
+        .execute(w.store.pool())
         .await
         .unwrap();
+    assert!(!w.lender.broker_alive(g.use_id).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_missing_token_file_is_a_recorded_failure() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    w.fake.s.lock().unwrap().files.clear();
+    let e = use_loan(&w, loan).await.unwrap_err();
+    assert_eq!(e.code(), "vault_failed");
+    let r = events(&w.store, "broker.result").await;
+    assert_eq!(r[0]["outcome"], "vault_failed");
 }
 
 #[tokio::test]
@@ -1048,8 +1255,8 @@ async fn expiry_ends_loans_and_requests() {
         .unwrap();
     w.advance(3600);
     assert!(matches!(
-        w.lender.read(w.bot, read_input("forge-token")).await,
-        Err(LendError::NoUsableLoan)
+        begin(&w, w.bot, &loan.to_string(), "/user").await,
+        Err(LendError::LoanNotUsable)
     ));
     w.advance(86_400);
     w.lender.sweep().await.unwrap();
@@ -1094,7 +1301,7 @@ async fn take_back_queues_when_the_vault_is_away_and_halts_lending() {
     );
     // Nothing is lent or read while anything is queued.
     assert!(matches!(
-        w.lender.read(w.bot, read_input("db-login")).await,
+        begin(&w, w.bot, &other.to_string(), "/user").await,
         Err(LendError::Halted(Halt::RevocationsPending))
     ));
     assert!(matches!(
@@ -1133,10 +1340,10 @@ async fn return_is_only_for_your_own_loan() {
 #[tokio::test]
 async fn sealed_vault_halts_lending() {
     let w = world().await;
-    lend(&w, "forge-token", 3).await;
+    let loan = lend(&w, "forge-token", 3).await;
     w.fake.state.store(1, Ordering::SeqCst);
     assert!(matches!(
-        w.lender.read(w.bot, read_input("forge-token")).await,
+        use_loan(&w, loan).await,
         Err(LendError::Halted(Halt::Sealed))
     ));
     assert_eq!(
@@ -1144,10 +1351,7 @@ async fn sealed_vault_halts_lending() {
         Some(Halt::Sealed)
     );
     w.fake.state.store(0, Ordering::SeqCst);
-    w.lender
-        .read(w.bot, read_input("forge-token"))
-        .await
-        .unwrap();
+    use_loan(&w, loan).await.unwrap();
 }
 
 #[tokio::test]
@@ -1334,9 +1538,10 @@ async fn a_new_key_whose_value_is_not_written_is_removed() {
         new_key: Some(NewKeyInput {
             name: "grafana-reader".into(),
             folder: None,
-            tier: ExposureTier::Exposed,
+            tier: ExposureTier::Brokered,
             admin: false,
             value_source: ValueSource::Entered,
+            destination: Some(destination(KeyKind::ApiKey)),
         }),
     };
     let p = common::proof(&w.lender, r.id, w.person, &input).await;
@@ -1361,8 +1566,8 @@ async fn a_new_key_whose_value_is_not_written_is_removed() {
             .unwrap();
     assert!(deleted.is_some());
     assert!(matches!(
-        w.lender.read(w.bot, read_input("grafana-reader")).await,
-        Err(LendError::NoUsableLoan)
+        begin(&w, w.bot, &a.loan.to_string(), "/user").await,
+        Err(LendError::LoanNotUsable)
     ));
 }
 
@@ -1450,23 +1655,17 @@ async fn request_of(w: &World, loan: LoanId) -> kh_core::id::RequestId {
 /// A loan that was read once, reported as not working, and invited to retry.
 async fn failed_and_invited(w: &World) -> (LoanId, kh_core::id::RequestId) {
     let loan = lend(w, "forge-token", 3).await;
-    w.lender
-        .read(w.bot, read_input("forge-token"))
-        .await
-        .unwrap();
+    use_loan(w, loan).await.unwrap();
     w.lender.report_failure(w.bot, loan, NOTE).await.unwrap();
     w.lender.invite_retry(loan, w.person).await.unwrap();
     (loan, request_of(w, loan).await)
 }
 
 #[tokio::test]
-async fn a_report_takes_the_loan_back_and_keeps_the_key_marked_used() {
+async fn a_report_takes_the_loan_back() {
     let w = world().await;
     let loan = lend(&w, "forge-token", 3).await;
-    w.lender
-        .read(w.bot, read_input("forge-token"))
-        .await
-        .unwrap();
+    use_loan(&w, loan).await.unwrap();
     // Only the loan's own identity may report it, with a note that follows the reason rules.
     assert!(matches!(
         w.lender.report_failure(w.other, loan, NOTE).await,
@@ -1514,13 +1713,13 @@ async fn a_report_takes_the_loan_back_and_keeps_the_key_marked_used() {
     assert_eq!(ev[0]["outcome"], "failed");
     assert_eq!(ev[0]["ended_loan"], true);
     assert!(!all_text(&w.store).await.contains("401"));
-    // A failed use may still have shown the value.
+    // The value went to the service only, so nothing says to rotate the key.
     let used: i64 = sqlx::query_scalar("SELECT used_since_rotation FROM keys WHERE id = ?")
         .bind(w.key.to_string())
         .fetch_one(w.store.pool())
         .await
         .unwrap();
-    assert_eq!(used, 1);
+    assert_eq!(used, 0);
     w.store.verify(&[]).await.unwrap();
 }
 
@@ -1528,10 +1727,8 @@ async fn a_report_takes_the_loan_back_and_keeps_the_key_marked_used() {
 async fn a_spent_loan_can_be_reported_for_an_hour() {
     let w = world().await;
     let loan = lend(&w, "forge-token", 1).await;
-    w.lender
-        .read(w.bot, read_input("forge-token"))
-        .await
-        .unwrap();
+    use_loan(&w, loan).await.unwrap();
+    w.lender.sweep().await.unwrap();
     let late = lend(&w, "db-login", 1).await;
     w.lender.return_loan(w.bot, late).await.unwrap();
     w.advance(1800);
@@ -1866,7 +2063,8 @@ fn add(name: &str, kind: KeyKind) -> kh_lend::AddKey {
         name: name.into(),
         folder: None,
         kind,
-        tier: ExposureTier::Exposed,
+        tier: ExposureTier::Brokered,
+        destination: Some(destination(kind)),
         admin: false,
         description: String::new(),
         generated: false,
@@ -1905,6 +2103,27 @@ async fn an_added_key_is_kept_only_once_the_vault_has_its_value() {
                 ..add("minted", KeyKind::ApiKey)
             },
             "minted",
+        ),
+        (
+            kh_lend::AddKey {
+                destination: None,
+                ..add("nowhere", KeyKind::ApiKey)
+            },
+            "brokered with no destination",
+        ),
+        (
+            kh_lend::AddKey {
+                tier: ExposureTier::Exposed,
+                ..add("kept", KeyKind::ApiKey)
+            },
+            "a destination on a key that is not brokered",
+        ),
+        (
+            kh_lend::AddKey {
+                destination: Some(destination(KeyKind::ApiKey)),
+                ..add("login", KeyKind::Login)
+            },
+            "a login sent as a bearer token",
         ),
     ] {
         assert!(w.lender.add_key(w.person, k, v()).await.is_err(), "{why}");
@@ -1945,6 +2164,11 @@ async fn an_added_key_is_kept_only_once_the_vault_has_its_value() {
         events(&w.store, "key.created").await[0]["value_source"],
         "entered"
     );
+    let set = &events(&w.store, "key.destination_set").await[0];
+    assert_eq!(
+        (&set["version"], &set["sent_to"]),
+        (&1.into(), &"forge.example".into())
+    );
     assert!(!all_text(&w.store).await.contains("added-value"));
     w.store.verify(&[]).await.unwrap();
 }
@@ -1961,10 +2185,7 @@ async fn a_replaced_value_needs_a_proof_of_the_key_as_it_is() {
         Err(LendError::BadInput(_))
     ));
     drop(conn);
-    w.lender
-        .read(w.bot, read_input("forge-token"))
-        .await
-        .unwrap();
+    use_loan(&w, loan).await.unwrap();
     w.lender.return_loan(w.bot, loan).await.unwrap();
 
     let p = replace_proof(&w, w.key).await;
@@ -2024,4 +2245,167 @@ async fn a_replaced_value_needs_a_proof_of_the_key_as_it_is() {
     ));
     assert!(!all_text(&w.store).await.contains("replaced-value"));
     w.store.verify(&[]).await.unwrap();
+}
+
+// ---- destinations ----
+
+async fn destination_proof(w: &World, key: KeyId, to: &Destination) -> kh_lend::ProofId {
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    let fields = w
+        .lender
+        .destination_fields(&mut conn, key, to)
+        .await
+        .unwrap();
+    drop(conn);
+    let action = kh_lend::DESTINATION_ACTION;
+    common::store_proof_as(&w.store, action, &key.to_string(), w.person, &fields, None).await
+}
+
+async fn set_destination(
+    w: &World,
+    key: KeyId,
+    to: &Destination,
+    proof: &kh_lend::ProofId,
+) -> Result<(), LendError> {
+    let mut tx = w.store.begin_write().await.unwrap();
+    w.lender
+        .set_destination_in(&mut tx, key, w.person, to, proof)
+        .await?;
+    tx.commit().await.unwrap();
+    Ok(())
+}
+
+fn elsewhere() -> Destination {
+    Destination::new(
+        vec![Host::parse("other.example").unwrap()],
+        Attach::Bearer,
+        Access::read_only(),
+        None,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_new_destination_needs_its_own_proof_and_leaves_loans_as_approved() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 5).await;
+    let to = elsewhere();
+    let proof = destination_proof(&w, w.key, &to).await;
+    // A proof of one destination does not set another.
+    assert!(matches!(
+        set_destination(&w, w.key, &destination(KeyKind::ApiKey), &proof).await,
+        Err(LendError::TermsChanged)
+    ));
+    set_destination(&w, w.key, &to, &proof).await.unwrap();
+    // Nor does it work twice: what the key had before has changed.
+    assert!(matches!(
+        set_destination(&w, w.key, &to, &proof).await,
+        Err(LendError::TermsChanged)
+    ));
+    let ev = &events(&w.store, "key.destination_set").await[0];
+    assert_eq!(
+        (&ev["version"], &ev["step_up"]),
+        (&2.into(), &proof.as_str().into())
+    );
+
+    // The loan already out goes only where it was approved for.
+    let g = use_loan(&w, loan).await.unwrap();
+    assert_eq!(g.destination, destination(KeyKind::ApiKey));
+    // The next one goes to the new place, and not the old.
+    let next = lend(&w, "forge-token", 5).await;
+    assert_eq!(
+        use_loan(&w, next).await.unwrap_err().code(),
+        "host_not_allowed"
+    );
+}
+
+#[tokio::test]
+async fn an_approval_is_void_if_the_destination_changes_after_the_tap() {
+    let w = world().await;
+    let r = w
+        .lender
+        .request_key(w.bot, ask("forge-token", 600, 1))
+        .await
+        .unwrap();
+    let input = ApprovalInput {
+        terms: Terms::new(600, 1).unwrap(),
+        new_key: None,
+    };
+    let approval = common::proof(&w.lender, r.id, w.person, &input).await;
+    let to = elsewhere();
+    let p = destination_proof(&w, w.key, &to).await;
+    set_destination(&w, w.key, &to, &p).await.unwrap();
+    let mut tx = w.store.begin_write().await.unwrap();
+    assert!(matches!(
+        w.lender
+            .approve_in(&mut tx, r.id, w.person, &input, &approval)
+            .await,
+        Err(LendError::TermsChanged)
+    ));
+}
+
+#[tokio::test]
+async fn a_key_is_never_sent_to_keyholder_itself() {
+    let own = |hosts: &[&str]| Config {
+        own_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+        ..Config::default()
+    };
+    let w = world_with(own(&["Forge.example"])).await;
+    let value = Zeroizing::new("value-of-the-new-key".to_owned());
+    let refused = w
+        .lender
+        .add_key(w.person, add("own", KeyKind::ApiKey), value)
+        .await;
+    assert!(matches!(refused, Err(LendError::BadInput(_))));
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    let to = destination(KeyKind::ApiKey);
+    let refused = w.lender.destination_fields(&mut conn, w.key, &to).await;
+    assert!(matches!(refused, Err(LendError::BadInput(_))));
+    drop(conn);
+    // A destination from before the settings changed is refused when it is used.
+    let loan = lend(&w, "forge-token", 3).await;
+    assert!(matches!(
+        begin(&w, w.bot, &loan.to_string(), "/user").await,
+        Err(LendError::RequestNotAllowed(Denied::Host))
+    ));
+}
+
+#[tokio::test]
+async fn an_exposed_key_becomes_brokered_when_it_gets_a_destination() {
+    let w = world().await;
+    let mut kept = add("old-token", KeyKind::ApiKey);
+    kept.tier = ExposureTier::Exposed;
+    kept.destination = None;
+    let value = Zeroizing::new("value-from-before".to_owned());
+    let key = w.lender.add_key(w.person, kept, value).await.unwrap();
+    let to = destination(KeyKind::ApiKey);
+    // Until then it cannot be lent: an agent could do nothing with it.
+    sqlx::query(
+        "UPDATE keys SET folder_id = (SELECT folder_id FROM keys WHERE id = ?) WHERE id = ?",
+    )
+    .bind(w.key.to_string())
+    .bind(key.to_string())
+    .execute(w.store.pool())
+    .await
+    .unwrap();
+    let r = w.lender.request_key(w.bot, ask("old-token", 600, 1)).await;
+    let input = ApprovalInput {
+        terms: Terms::new(600, 1).unwrap(),
+        new_key: None,
+    };
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    let refused = w
+        .lender
+        .approval_fields(&mut conn, r.unwrap().id, &input)
+        .await;
+    assert!(matches!(refused, Err(LendError::NoDestination)));
+    drop(conn);
+    let p = destination_proof(&w, key, &to).await;
+    set_destination(&w, key, &to, &p).await.unwrap();
+    let tier: String = sqlx::query_scalar("SELECT tier FROM keys WHERE id = ?")
+        .bind(key.to_string())
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(tier, "brokered");
 }

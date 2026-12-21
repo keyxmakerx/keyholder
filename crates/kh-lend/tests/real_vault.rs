@@ -9,23 +9,26 @@
 
 mod common;
 
+use kh_core::broker::{Access, Attach, Destination, Host};
 use kh_core::ceiling::{Ceiling, Scope};
-use kh_core::id::{FolderId, IdentityId, KeyId, PersonId};
+use kh_core::desk::{Finish, Outcome};
+use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId};
 use kh_core::model::{ExposureTier, KeyKind, LoanEnd, Terms};
 use kh_lend::{
-    ApprovalInput, Backend, Config, KeyRequest, LendError, Lender, ReadInput, Revocation,
+    ApprovalInput, Backend, BrokerAsk, Config, KeyRequest, LendError, Lender, Revocation,
     SystemClock, VaultBackend,
 };
 use kh_store::Store;
 use kh_store::rows::{self, NewKey};
 use kh_vault::health::SealState;
 use kh_vault::tokenfile::TokenFiles;
-use kh_vault::{Accessor, VaultClient, VaultConfig};
+use kh_vault::{Accessor, LoanReader, LoanToken, VaultClient, VaultConfig};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 struct Env {
+    reader: LoanReader,
     lender: Lender<VaultBackend>,
     client: Arc<VaultClient>,
     store: Store,
@@ -76,7 +79,6 @@ async fn env() -> Option<Env> {
     let mut ceiling = Ceiling::closed();
     ceiling.max_terms = Terms::new(3600, 10).unwrap();
     ceiling.max_open_loans = 5;
-    ceiling.max_tier = ExposureTier::Exposed;
     ceiling.scope = Scope {
         folders: [folder].into(),
         keys: Default::default(),
@@ -95,8 +97,15 @@ async fn env() -> Option<Env> {
         SystemClock::default(),
         Config::default(),
     );
+    let reader = LoanReader::new(
+        &config.addr,
+        config.ca_file.as_deref(),
+        Duration::from_secs(10),
+    )
+    .unwrap();
     Some(Env {
         lender,
+        reader,
         client,
         store,
         bot,
@@ -117,7 +126,7 @@ async fn add_key(e: &Env, name: &str, value: &str) -> KeyId {
             name,
             folder: Some(e.folder),
             kind: KeyKind::ApiKey,
-            tier: ExposureTier::Exposed,
+            tier: ExposureTier::Brokered,
             description: "",
             admin: false,
             canary: false,
@@ -126,6 +135,9 @@ async fn add_key(e: &Env, name: &str, value: &str) -> KeyId {
     )
     .await
     .unwrap();
+    rows::insert_destination(tx.conn(), key, &forge(), e.person, 0)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     e.lender.backend().write_value(key, value).await.unwrap();
     key
@@ -167,14 +179,38 @@ async fn lend(e: &Env, name: &str, uses: u32) -> (kh_core::id::LoanId, Accessor)
     (a.loan, Accessor::parse(&acc).unwrap())
 }
 
-fn read(name: &str) -> ReadInput {
-    ReadInput {
-        key: name.into(),
-        loan: None,
-        reason: "real vault test of the lending core".into(),
-        argv: Some(vec!["deploy".into(), "--to".into(), "staging".into()]),
-        client_sha256: None,
-    }
+fn forge() -> Destination {
+    Destination::new(
+        vec![Host::parse("forge.example").unwrap()],
+        Attach::Bearer,
+        Access::read_only(),
+        None,
+    )
+    .unwrap()
+}
+
+/// One request as the broker makes it: the server records it and hands over the loan's token, the
+/// broker's own reader reads the key once with that, and the broker reports back.
+async fn use_loan(e: &Env, loan: LoanId) -> Result<String, LendError> {
+    let ask = BrokerAsk {
+        loan: &loan.to_string(),
+        host: "forge.example",
+        method: "GET",
+        path: "/user",
+        query: None,
+    };
+    let g = e.lender.broker_begin(e.bot, ask).await?;
+    let token = LoanToken::from_zeroizing(g.loan_token.into_inner());
+    let value = e.reader.read(&token, &g.key, g.use_id).await.unwrap();
+    let done = Finish {
+        use_id: g.use_id,
+        outcome: Outcome::Answered,
+        status: Some(200),
+        sent: 0,
+        received: 0,
+    };
+    e.lender.broker_finish(done).await.unwrap();
+    Ok(value.expose().to_owned())
 }
 
 #[tokio::test]
@@ -187,19 +223,18 @@ async fn a_spent_loan_is_gone_at_the_vault() {
     let info = e.client.lookup_accessor(&accessor).await.unwrap().unwrap();
     assert_eq!(info.num_uses, 2);
     assert_eq!(info.kind, "service");
-    for n in 1..=2 {
-        let out = e.lender.read(e.bot, read(&name)).await.unwrap();
-        assert_eq!(out.fields[0].1.as_str(), "rv-value-spent-0001");
-        assert_eq!(out.n, n);
+    for _ in 1..=2 {
+        assert_eq!(use_loan(&e, loan).await.unwrap(), "rv-value-spent-0001");
     }
+    e.lender.sweep().await.unwrap();
     let status = e.lender.status(e.bot).await.unwrap();
     let l = status.loans.iter().find(|l| l.id == loan).unwrap();
     assert_eq!(l.end_reason, Some(LoanEnd::Spent));
     // The vault no longer knows the token, so it cannot be used again by anyone.
     assert!(e.client.lookup_accessor(&accessor).await.unwrap().is_none());
     assert!(matches!(
-        e.lender.read(e.bot, read(&name)).await,
-        Err(LendError::NoUsableLoan)
+        use_loan(&e, loan).await,
+        Err(LendError::LoanNotUsable)
     ));
 }
 
@@ -209,7 +244,7 @@ async fn a_taken_back_loan_is_revoked_at_the_vault() {
     let name = format!("rv-back-{}", now());
     add_key(&e, &name, "rv-value-back-0002").await;
     let (loan, accessor) = lend(&e, &name, 5).await;
-    e.lender.read(e.bot, read(&name)).await.unwrap();
+    use_loan(&e, loan).await.unwrap();
     assert!(e.client.lookup_accessor(&accessor).await.unwrap().is_some());
     let (_, rev) = e.lender.take_back(loan, e.person).await.unwrap();
     assert_eq!(rev, Revocation::Revoked);
@@ -232,7 +267,7 @@ async fn a_loan_reads_only_its_own_key() {
         .load_token(loan, accessor.as_str())
         .unwrap();
     let use_id = kh_core::id::UseId::from_parts(now(), rnd()).unwrap();
-    let refused = e.lender.backend().read(&token, key_b, use_id).await;
+    let refused = e.reader.read(&token, &key_b, use_id).await;
     assert!(refused.is_err());
     e.lender.return_loan(e.bot, loan).await.unwrap();
 }

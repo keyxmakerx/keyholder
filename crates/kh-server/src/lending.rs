@@ -8,12 +8,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use kh_core::broker::Destination;
+use kh_core::desk::{Finish, Grant};
 use kh_core::event::Actor;
-use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId};
+use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId, UseId};
 use kh_lend::{
-    AddKey, ApprovalInput, Approved, Backend, DrainReport, Halt, KeyRequest, LendError, Lender,
-    LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation, ShutdownReport,
-    Status, WhoAmI,
+    AddKey, ApprovalInput, Approved, Backend, BrokerAsk, DrainReport, Halt, KeyRequest, LendError,
+    Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
+    ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use sqlx::SqliteConnection;
@@ -109,6 +111,30 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
         proof: &'a ProofId,
         value: Zeroizing<String>,
     ) -> R<'a, ()>;
+    /// The fields a passkey signs to set where a key may be sent.
+    fn destination_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+        to: &'a Destination,
+    ) -> R<'a, Vec<(&'static str, String)>>;
+    /// Sets where a key may be sent, inside the step-up's finish transaction.
+    fn set_destination_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        key: KeyId,
+        by: PersonId,
+        to: &'a Destination,
+        proof: &'a ProofId,
+    ) -> R<'a, ()>;
+    /// A person lets a paused loan go on.
+    fn resume_loan_in<'a>(&'a self, tx: &'a mut WriteTx, loan: LoanId, by: PersonId) -> R<'a, ()>;
+    /// Checks and records a request for the broker, and hands over what it needs.
+    fn broker_begin<'a>(&'a self, identity: IdentityId, ask: BrokerAsk<'a>) -> R<'a, Grant>;
+    /// Records how a brokered request ended.
+    fn broker_finish(&self, f: Finish) -> R<'_, ()>;
+    /// Whether a running brokered request may go on.
+    fn broker_alive(&self, use_id: UseId) -> R<'_, bool>;
     /// Expiry and the revocation queue.
     fn sweep(&self) -> R<'_, DrainReport>;
     /// Ends loans left issuing by a crash. Run once at start.
@@ -222,6 +248,36 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     ) -> R<'a, ()> {
         Box::pin(Lender::replace_value(self, key, by, proof, value))
     }
+    fn destination_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+        to: &'a Destination,
+    ) -> R<'a, Vec<(&'static str, String)>> {
+        Box::pin(Lender::destination_fields(self, conn, key, to))
+    }
+    fn set_destination_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        key: KeyId,
+        by: PersonId,
+        to: &'a Destination,
+        proof: &'a ProofId,
+    ) -> R<'a, ()> {
+        Box::pin(Lender::set_destination_in(self, tx, key, by, to, proof))
+    }
+    fn resume_loan_in<'a>(&'a self, tx: &'a mut WriteTx, loan: LoanId, by: PersonId) -> R<'a, ()> {
+        Box::pin(Lender::resume_loan_in(self, tx, loan, by))
+    }
+    fn broker_begin<'a>(&'a self, identity: IdentityId, ask: BrokerAsk<'a>) -> R<'a, Grant> {
+        Box::pin(Lender::broker_begin(self, identity, ask))
+    }
+    fn broker_finish(&self, f: Finish) -> R<'_, ()> {
+        Box::pin(Lender::broker_finish(self, f))
+    }
+    fn broker_alive(&self, use_id: UseId) -> R<'_, bool> {
+        Box::pin(Lender::broker_alive(self, use_id))
+    }
     fn sweep(&self) -> R<'_, DrainReport> {
         Box::pin(Lender::sweep(self))
     }
@@ -303,7 +359,10 @@ pub fn build(cfg: &crate::config::Config, store: &Store) -> anyhow::Result<Optio
         kh_lend::SystemClock {
             utc_offset_minutes: cfg.utc_offset_minutes,
         },
-        kh_lend::Config::default(),
+        kh_lend::Config {
+            own_hosts: cfg.own_hosts().into_iter().map(|(_, h)| h).collect(),
+            ..kh_lend::Config::default()
+        },
     );
     Ok(Some(Built {
         lending: Arc::new(lender),

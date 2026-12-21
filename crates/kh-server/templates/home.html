@@ -67,6 +67,9 @@
           </div>
           <div class="kh-keytag__foot">
             <span class="kh-uses">{{ o.uses }}</span>
+            {% if o.resume %}
+            <button class="kh-btn kh-btn--small loan-resume" type="button" data-loan="{{ o.id }}">Let it go on<span class="kh-visually-hidden"> with {{ o.key }} for {{ o.who }}</span></button>
+            {% endif %}
             <form method="post" action="/loans/{{ o.id }}/take-back">
               <input type="hidden" name="_csrf" value="{{ c.csrf }}">
               <button class="kh-btn kh-btn--small" type="submit">Take back<span class="kh-visually-hidden"> {{ o.key }} from {{ o.who }}</span></button>
@@ -75,6 +78,10 @@
         </li>
         {% endfor %}
       </ul>
+      <section class="kh-panel" id="resume-terms" aria-labelledby="resume-signs-h" hidden>
+        <h2 id="resume-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+        <dl class="kh-facts kh-small" id="resume-terms-list"></dl>
+      </section>
     </section>
     {% endif %}
 
@@ -83,13 +90,13 @@
       <h2 id="back-h" class="kh-eyebrow">Came back in the last day</h2>
       <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="back-h">
         <table class="kh-table">
-          <thead><tr><th scope="col">Key</th><th scope="col">Who</th><th scope="col">Reads</th><th scope="col">Ended</th><th scope="col"><span class="kh-visually-hidden">Action</span></th></tr></thead>
+          <thead><tr><th scope="col">Key</th><th scope="col">Who</th><th scope="col">Uses</th><th scope="col">Ended</th><th scope="col"><span class="kh-visually-hidden">Action</span></th></tr></thead>
           <tbody>
             {% for b in back %}
             <tr{% if b.needs %} class="kh-needs"{% endif %}>
               <th scope="row"><span class="kh-keyname"><code>{{ b.key }}</code><span>{{ b.tier.word }} · {{ b.note }}</span></span></th>
               <td>{{ b.who }}</td>
-              <td class="kh-num">{{ b.reads }}</td>
+              <td class="kh-num">{{ b.uses }}</td>
               <td class="kh-date">{{ b.ended }}{% if let Some(r) = b.report %}<span class="kh-keyname"><span><span class="kh-claim__label">It says it didn't work:</span> “{{ r }}”</span></span>{% endif %}</td>
               <td>
                 {% if b.rotate %}
@@ -117,7 +124,7 @@
       <h2 id="feed-h" class="kh-eyebrow">What the AIs touched</h2>
     </div>
     {% if feed.is_empty() %}
-    <p class="kh-muted kh-small">Nothing read yet.</p>
+    <p class="kh-muted kh-small">Nothing used yet.</p>
     {% else %}
     <ol class="kh-feed">
       {% for f in feed %}

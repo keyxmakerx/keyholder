@@ -48,7 +48,7 @@ fn ceiling_line(c: &Ceiling) -> String {
     format!(
         "{}, {} a loan · {} open · up to {}",
         fmt::duration(i64::from(c.max_terms.duration_secs)),
-        fmt::reads(i64::from(c.max_terms.uses)),
+        fmt::uses(i64::from(c.max_terms.uses)),
         c.max_open_loans,
         Tier::from(c.max_tier).word
     )
@@ -123,6 +123,11 @@ struct ShowPage {
     dur_value: i64,
     dur_hours: bool,
     uses: u32,
+    /// The hourly limits: this identity's, empty when it has none, and the server's own.
+    rate: String,
+    rate_all: u32,
+    refused: String,
+    refused_all: u32,
     any_time: bool,
     from: String,
     to: String,
@@ -198,7 +203,7 @@ pub async fn show(
                 }
                 ExposureTier::Minted => "A short-lived key made for one loan and destroyed after.",
                 ExposureTier::Exposed => {
-                    "A static value the agent sees. Rotate it after every use."
+                    "A key with nowhere it may be sent. No agent can use one, whatever you choose here."
                 }
             },
             checked: *t == c.max_tier,
@@ -210,6 +215,8 @@ pub async fn show(
         Some(h) if h.start != h.end => (false, fmt::hhmm(h.start), fmt::hhmm(h.end)),
         _ => (true, "08:00".into(), "23:00".into()),
     };
+    let all = kh_lend::Config::default();
+    let limit = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
     page(&ShowPage {
         c: chrome(&app, row.name.clone(), "identity", &s).await?,
         id: row.id.clone(),
@@ -222,6 +229,10 @@ pub async fn show(
         },
         dur_hours,
         uses: c.max_terms.uses,
+        rate: limit(c.max_requests_per_hour),
+        rate_all: all.broker_requests_per_hour,
+        refused: limit(c.max_refusals_per_hour),
+        refused_all: all.broker_refusals_per_hour,
         any_time,
         from,
         to,
