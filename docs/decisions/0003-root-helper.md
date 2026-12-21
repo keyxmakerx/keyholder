@@ -99,7 +99,8 @@ keys are trusted, not approvers'.
 `adm` and `systemd-journal` don't amount to root, but their members read the system journal. That is why no command
 output may ever reach it (see "Running it").
 
-It can't see every route to root, such as a polkit rule or a setuid program. The setup page says so.
+It can't see every route to root, such as a polkit rule or a setuid program. The setup page says so, and
+`kh-hostd doctor` lists them for the owner.
 
 ## The policy
 
@@ -115,10 +116,10 @@ the others. It reads the section only after the signature and hash check out, an
 highest it has seen. Keyholder checks the same policy before a card exists. The helper checks it again.
 
 **Widening waits for the console.** The helper compares a new section with the one in force. Removing a task, an
-identity, an account or a permission, turning output off, shortening a timeout and adding an alarm entry all take
-effect at once. Anything else is widening, including any other change to a task. It waits until the owner runs
-`sudo kh-hostd policy accept` on that machine, which prints the difference. The first policy waits too. The first
-version has no setting to turn this off.
+identity, an account or a permission, shortening a timeout and adding an alarm entry all take effect at once. Anything
+else is widening, including any other change to a task. It waits until the owner runs `sudo kh-hostd policy accept` on
+that machine, which prints the difference. The first policy waits too. The first version has no setting to turn this
+off.
 
 This replaces the separate `identity.root_ceiling` and `never_list.change` step-ups in the plan. One document gives
 one diff to read and one thing for the helper to verify.
@@ -136,8 +137,7 @@ reported.
   "program": "/usr/bin/systemctl",
   "args": ["restart", "{unit}"],
   "inputs": { "unit": { "type": "choice", "values": ["nginx.service", "site.service"] } },
-  "timeout_secs": 60,
-  "output": "none"
+  "timeout_secs": 60
 }
 ```
 
@@ -222,7 +222,7 @@ The helper, not Keyholder, writes a **run document**. It is JSON with a fixed fi
 - the program's name as asked for, resolved path and SHA-256, and its interpreter's if it is a script;
 - every argument, the working directory and the environment;
 - the name, size and SHA-256 of every input file;
-- the timeout, and whether output is returned.
+- the timeout.
 
 Keyholder stores it unchanged and shows it on the card. The passkey signs `SHA-256(domain, terms hash, nonce)` as it
 does today. The terms of `root.approve` hold the action, the owner's person id and the run document, and nothing the
@@ -277,10 +277,29 @@ in the root process, and the agent's socket, gets a fuzz target.
 
 One root command runs at a time per machine.
 
-**Output.** The agent gets the exit code only. A task can set `"output": "return"`, which returns up to 64 KiB; the
-editor warns that output can hold secrets. One-off commands never return output. The full output, up to 10 MiB, goes
-to a file on the machine that only root can read, kept for 90 days. None of it goes to the helper's own standard
-output or the system journal.
+**Output.** The agent gets the exit code only, for tasks and one-off commands alike. Harmless-looking commands such as
+`systemctl show` can print other services' secrets, and no list of such commands can be complete. The first version
+has no setting to return output. The full output, up to 10 MiB, goes to a file on the machine that only root can read,
+kept for 90 days. None of it goes to the helper's own standard output or the system journal.
+
+## When something can't be reached
+
+`kh sudo` never hangs without a word. It waits at most 5 seconds to reach the helper, and the helper at most 5 seconds
+to reach Keyholder. `kh sudo` then says which one failed and exits with a code of its own, so an agent can tell it from
+the command's exit code, a refusal and a decline. While it waits for a person it says "waiting for approval".
+
+## Commands for the owner
+
+These run at the machine's console, as root:
+
+| Command | Does |
+| --- | --- |
+| `kh-hostd enrol`, `account add` | set the machine up |
+| `kh-hostd policy show`, `accept`, `drop` | see, widen or remove what is allowed. `accept` is one command that shows the difference and asks for `yes` |
+| `kh-hostd trust accept` | accept a new passkey |
+| `kh-hostd doctor` | repeat the account checks, and list setuid programs and polkit rules for the owner to look at |
+
+A recovery page covers lost passkeys, a policy that Keyholder withholds, and a Keyholder that is gone.
 
 ## Keyholder's side
 
@@ -299,7 +318,8 @@ Root requests get their own tables, since `requests` and `loans` need a key.
   "Shut it all down" also end its waiting root requests.
 - Events hold hashes and names, not file contents. Contents stay with the request, and no agent route returns them.
 - A run that started and never reported shows as "result unknown", with an alert.
-- The no-leak suite drives `kh sudo` and the host API with marker values, including one in a root command's output.
+- The no-leak suite drives `kh sudo` and the host API with marker values, including one in a root command's
+  output, which must never come back.
 
 ## What this doesn't stop
 
@@ -353,6 +373,6 @@ Each step is its own pull request, with its part of the threat model:
 3. `kh-hostd`, its network half and `kh sudo`, with the fuzz targets and tests that try each bypass above. Program
    checks are tested on a current Ubuntu and on Alpine.
 4. The screens: machines, policy editor, approval card with its hostile-input tests.
-5. Packaging: static binaries, systemd units, install page.
+5. Packaging: static binaries, systemd units, install and recovery pages.
 
 Nothing is usable before step 4, so no half-built version can grant root.
