@@ -53,6 +53,10 @@ crate.
   screen and loans of them approved, every operation in the contract is called, before and after the loans end,
   with good and bad bodies and a wrong token. No answer may hold a marker, the vault may not be read for an agent,
   and an operation in the contract with no call here fails the test.
+- Covered: `kh-broker` (`tests/broker.rs`): the real broker and the real server on their socket, with a service that
+  sends the credential back in headers and bodies, raw, encoded and split across chunks. No answer to the agent, log
+  line, row or file may hold a marker, on success, on a refusal by a rule, when the vault or the service fails, after
+  a take-back, and for stored values with a line break, quotes or characters that are not ASCII.
 - Covered: `kh-cli` (`tests/kh_cli.rs`): `kh` holds no value, only its own token, which its errors and the `Debug`
   output of its client do not show.
 - Covered: `kh-server` alert channels (`tests/server.rs`): webhook and ntfy URLs are sealed in `/data`, and never

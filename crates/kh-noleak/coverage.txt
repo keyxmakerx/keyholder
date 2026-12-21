@@ -10,3 +10,4 @@ kh-vault: tests/vault.rs
 kh-server: tests/server.rs
 kh-testkit: none test-only helpers used as a dev-dependency; never built into a shipped binary
 kh-cli: tests/kh_cli.rs
+kh-broker: tests/broker.rs
