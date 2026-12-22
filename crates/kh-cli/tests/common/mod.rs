@@ -8,12 +8,9 @@ pub use mock::*;
 
 use std::process::{Command, Output};
 
-/// The behaviour most tests want: enforcement on, with this build published.
+/// The behaviour most tests want.
 pub fn behaviour() -> Behaviour {
-    Behaviour {
-        published: vec![own_hash()],
-        ..Behaviour::default()
-    }
+    Behaviour::default()
 }
 
 /// Runs the kh binary against a mock.
@@ -35,12 +32,4 @@ impl KhExt for Mock {
             .output()
             .unwrap()
     }
-}
-
-pub fn own_hash() -> String {
-    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| {
-        kh_cli::selfhash::file_sha256(std::path::Path::new(env!("CARGO_BIN_EXE_kh"))).unwrap()
-    })
-    .clone()
 }

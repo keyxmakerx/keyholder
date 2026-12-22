@@ -1,35 +1,43 @@
 # Keyholder
 
-Keyholder lets a person lend AI agents specific credentials for a set time and a set number of uses, take them
-back at any moment, and see every use and the reason given for it. The secrets live in
-[OpenBao](https://openbao.org). Keyholder is the approval desk in front of it: a web app for the person, and an
-API and CLI for the agents.
+Keyholder lets a person lend AI agents access to specific credentials for a set time, take it back at any moment,
+and see everything done with it. The secrets live in [OpenBao](https://openbao.org). Keyholder is the approval
+desk in front of it: a web app for the person, and an API and CLI for the agents.
 
-**Status: early development.** Nothing here is ready to hold real credentials yet.
+**Keyholder never hands a stored secret to an agent.** An agent gets use of a service through Keyholder, a
+short-lived credential made for one loan, or one approved action carried out for it. No route returns a value,
+and a test over every route in the agent API proves it on every build.
+
+**Status: early development.** Since 0.2.0 no loan hands out a value. The broker that lets an agent use a loan,
+and the root helper that runs approved tasks as root, are being built. Until they ship, an approved loan can be
+asked for and taken back, but not used. **Every key lent with 0.1.0-beta.1 or 0.1.0-beta.2 reached the agent's
+machine: rotate it.**
 
 ## How it works
 
 1. An agent asks for a key with `kh request`, stating how long, how many uses and why.
 2. Keyholder checks the request against the agent's ceiling. A request above it never reaches a person.
 3. A person approves on their phone or desktop with a passkey, and may shorten the terms.
-4. OpenBao issues a token that can read exactly that one key, for exactly that time and number of reads.
-5. Taking a loan back revokes the token at the vault at once.
+4. OpenBao issues a token that can read exactly that one key, for exactly that time and number of reads. The agent
+   never holds it.
+5. The agent uses the loan through Keyholder, which adds the credential itself and records every request.
+6. Taking a loan back revokes the token at the vault at once.
 
 ## Honest limits
 
-Keyholder guards against an AI agent that is confused, careless or hijacked. It does not make every kind of
-credential safe to lend. Read these before you use it.
+Keyholder guards against an AI agent that is confused, careless or hijacked. It does not make lent access
+harmless. Read these before you use it.
 
-- **A static key that has been used is known to the agent's host.** A command that has a key can do anything
-  with it, including print it or send it elsewhere. Output masking catches the careless case only. Revoking stops
-  future reads, not past knowledge. Treat every use of a static key as a reason to rotate it.
-- **Short-lived credentials are safer.** Where a service supports it, Keyholder should mint a credential for one
-  loan and destroy it when the loan ends, so a leak dies with the loan.
+- **Lent access is still access.** An agent with a loan on a forge can delete a repository while the loan lasts.
+  Lend narrow credentials, keep loans short, and limit what each key may be used for.
+- **A service can reveal its own secrets.** Keyholder does not hand out values, but an app or a command the agent
+  controls may print what it holds.
 - **The person approving is the real control.** The reason an agent gives is the agent's claim. Keyholder shows
   what it knows for certain first, and the agent's words last.
 - **Keyholder can lend everything it is set up to lend.** If the Keyholder server itself is compromised, every key
   it can lend is at risk. Give it its own OpenBao instance.
-- **Root on the Keyholder or vault host bypasses everything.** Never run agents on those machines.
+- **Root on the Keyholder or vault host bypasses everything.** Never run agents on those machines, and run each
+  agent under its own account with no sudo rights.
 - **It must never face the public internet.** Run it on a private network or a mesh such as NetBird, Tailscale or
   WireGuard.
 

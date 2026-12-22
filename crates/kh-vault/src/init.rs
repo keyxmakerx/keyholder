@@ -203,12 +203,26 @@ impl RootClient {
             )
             .await?;
         }
-        self.write(
-            Method::POST,
-            &format!("{KV_MOUNT}/config"),
-            json!({ "max_versions": KV_MAX_VERSIONS }),
-        )
-        .await?;
+        // A new KV v2 mount upgrades itself for a moment after it is enabled, and refuses writes
+        // until it is done.
+        let config = format!("{KV_MOUNT}/config");
+        let mut tries = 0;
+        loop {
+            match self
+                .write(
+                    Method::POST,
+                    &config,
+                    json!({ "max_versions": KV_MAX_VERSIONS }),
+                )
+                .await
+            {
+                Err(e) if tries < 30 && is_upgrading(&e) => {
+                    tries += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+                done => break done?,
+            }
+        }
         let layout = Layout {
             token_auth_accessor: self.0.token_auth_accessor().await?,
             audit_devices: Layout::default_audit_devices(),
@@ -396,9 +410,29 @@ impl RootClient {
     }
 }
 
+/// The answer a KV v2 mount gives while it is still upgrading itself after being enabled.
+fn is_upgrading(e: &VaultError) -> bool {
+    matches!(e, VaultError::Status { status: 400, errors, .. }
+        if errors.iter().any(|m| m.contains("Upgrading from non-versioned to versioned")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrading_mount_is_waited_for() {
+        let status = |status, m: &str| VaultError::Status {
+            path: "kv/config".into(),
+            status,
+            errors: vec![m.into()],
+        };
+        let upgrading = "Upgrading from non-versioned to versioned data. This backend will be \
+                         unavailable for a brief period and will resume service shortly.";
+        assert!(is_upgrading(&status(400, upgrading)));
+        assert!(!is_upgrading(&status(403, upgrading)));
+        assert!(!is_upgrading(&status(400, "permission denied")));
+    }
 
     #[test]
     fn share_choices() {
