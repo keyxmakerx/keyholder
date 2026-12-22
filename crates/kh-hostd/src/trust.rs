@@ -185,6 +185,22 @@ impl Trust {
         &self.keys
     }
 
+    /// What the owner should do when no trusted passkey is left, for instance because Keyholder removed them all.
+    /// Nothing can be approved for this machine then.
+    #[must_use]
+    pub fn no_key_left(&self) -> Option<&'static str> {
+        match (self.keys.as_slice(), self.pending_keys.as_slice()) {
+            ([_, ..], _) => None,
+            ([], [_, ..]) => Some(
+                "No trusted passkey is left, so nothing can run. One waits for you: kh-hostd trust accept",
+            ),
+            ([], []) => Some(
+                "No trusted passkey is left, so nothing can run. If you didn't remove them yourself, look into \
+                 Keyholder first. To trust one again, add this machine again: kh-hostd enrol",
+            ),
+        }
+    }
+
     /// Checks a signature over `terms` by a trusted passkey, with its PIN or fingerprint. Returns who signed.
     fn signer(
         &self,

@@ -7,7 +7,9 @@ on:
     paths:
       - ".github/workflows/release*.yml"
       - "deploy/Dockerfile"
+      - "deploy/kh-hostd/**"
       - "scripts/release/**"
+      - "scripts/test-install.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -35,16 +37,20 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools shellcheck
       - run: rustup target add x86_64-unknown-linux-musl
-      - run: shellcheck scripts/release/*.sh
+      - run: shellcheck scripts/release/*.sh scripts/test-install.sh deploy/kh-hostd/install.sh
       - run: scripts/release/package.sh x86_64-unknown-linux-musl out/x86_64
       - name: Same sources, same archive
         run: |
-          first="$(sha256sum < out/x86_64/kh-*.tar.gz)"
+          first="$(cat out/x86_64/kh-*.tar.gz | sha256sum)"
           scripts/release/package.sh x86_64-unknown-linux-musl out/again > /dev/null
-          second="$(sha256sum < out/again/kh-*.tar.gz)"
+          second="$(cat out/again/kh-*.tar.gz | sha256sum)"
           [ "$first" = "$second" ] || { echo "::error::two packagings of one commit differ"; exit 1; }
           rm -r out/again
       - run: scripts/release/assemble.sh out assets
+      - name: The root helper installs, updates and goes away again on a machine with systemd
+        run: |
+          mkdir helper && tar -xzf assets/kh-hostd-*-x86_64-unknown-linux-musl.tar.gz -C helper --strip-components=1
+          sudo scripts/test-install.sh helper
       - name: Image context and build (not pushed)
         run: |
           mkdir -p image/linux/amd64 image/linux/arm64

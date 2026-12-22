@@ -3,9 +3,10 @@
 #
 #   scripts/release/package.sh <rust-target-triple> <out-dir>
 #
-# Builds `kh` for every target, and `keyholder` (the server) and `keyholder-broker` for the Linux musl targets, then writes into
-# <out-dir>:
+# Builds `kh` for every target, and `keyholder` (the server), `keyholder-broker` and the root helper (`kh-hostd`,
+# `kh-hostd-net`) for the Linux musl targets, then writes into <out-dir>:
 #   kh-<version>-<target>.tar.gz   (.zip on Windows): the kh binary, LICENSE and a short README
+#   kh-hostd-<version>-<target>.tar.gz           Linux only: the root helper, its service and its installer
 #   binaries.tsv                   one line per built binary: <name> <target> <sha256 of the raw binary>
 #   keyholder, keyholder-broker    the server and the broker, Linux only (they go into the image, not into an archive)
 #
@@ -31,7 +32,7 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=/src --remap-path-pref
 case "$target" in *windows-msvc) RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static" ;; esac
 
 packages=(-p kh-cli)
-if $linux_musl; then packages+=(-p kh-server -p kh-broker); fi
+if $linux_musl; then packages+=(-p kh-server -p kh-broker -p kh-hostd -p kh-hostd-net); fi
 cargo build --release --locked --target "$target" "${packages[@]}"
 
 bin_dir="target/$target/release"
@@ -39,8 +40,8 @@ mkdir -p "$out"
 
 if $linux_musl; then
   # A musl build that quietly linked glibc dynamically would not run in the distroless image.
-  for b in kh keyholder keyholder-broker; do
-    if ! file "$bin_dir/$b" | grep -Eq 'statically linked|static-pie linked'; then
+  for b in kh keyholder keyholder-broker kh-hostd kh-hostd-net; do
+    if ! grep -Eq 'statically linked|static-pie linked' <<< "$(file "$bin_dir/$b")"; then
       echo "error: $bin_dir/$b is not statically linked" >&2
       file "$bin_dir/$b" >&2
       exit 1
@@ -69,6 +70,10 @@ TXT
 # macOS ships bsdtar, which has no --sort; its runners also have GNU tar as gtar.
 tar_bin=tar
 if command -v gtar >/dev/null; then tar_bin=gtar; fi
+pack() {
+  "$tar_bin" --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w --mtime="@$epoch" \
+    -C "$stage" -cf - "$1" | gzip -n -9 > "$out/$1.tar.gz"
+}
 case "$target" in
   *windows*)
     # Windows runners have no zip(1), but they have Python. Its zipfile writes entries in the order given, with
@@ -96,10 +101,21 @@ with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             z.writestr(info, src.read(), compresslevel=9)
 PY
     ;;
-  *)
-    "$tar_bin" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" -C "$stage" -cf - "$name" \
-      | gzip -n -9 > "$out/$name.tar.gz"
-    ;;
+  *) pack "$name" ;;
 esac
+
+if $linux_musl; then
+  name="kh-hostd-$version-$target"
+  mkdir "$stage/$name"
+  cp "$bin_dir/kh-hostd" "$bin_dir/kh-hostd-net" LICENSE "$stage/$name/"
+  cp deploy/kh-hostd/install.sh deploy/kh-hostd/kh-hostd.service "$stage/$name/"
+  cat > "$stage/$name/README.txt" <<TXT
+The Keyholder root helper $version for $target
+
+Verify this download before you run it: https://github.com/keyxmakerx/keyholder/blob/main/docs/verify-release.md
+Then follow https://github.com/keyxmakerx/keyholder/blob/main/docs/root-helper.md
+TXT
+  pack "$name"
+fi
 rm -rf "$stage"
 ls -l "$out"

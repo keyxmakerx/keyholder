@@ -42,6 +42,9 @@ release page.
 | macOS, Intel | `kh-${VERSION}-x86_64-apple-darwin.tar.gz` |
 | Windows | `kh-${VERSION}-x86_64-pc-windows-msvc.zip` |
 
+The root helper for Linux machines is `kh-hostd-${VERSION}-x86_64-unknown-linux-musl.tar.gz`, or `-aarch64-`. Check
+it the same way, then follow [root-helper.md](root-helper.md).
+
 ```sh
 # 1. The list of hashes is signed by the release workflow.
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \

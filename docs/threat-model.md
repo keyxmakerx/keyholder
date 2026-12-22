@@ -111,7 +111,6 @@ There is no Exposed tier for agents. How the broker works, and what it does not 
 
 ## Open items
 
-- The root helper's packages, with their install and recovery pages. Until then it has to be built and set up by hand.
 - SSH certificates, with the server lockdown they need to be recorded, after the root helper.
 - The audit match and the comparison with the outside copy run inside Keyholder, so whoever controls that process controls both. Shipping the vault's
   stdout audit copy to another host keeps a trail that neither can change.

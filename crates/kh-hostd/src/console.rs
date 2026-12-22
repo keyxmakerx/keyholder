@@ -302,6 +302,9 @@ impl Console<'_> {
         if !t.pending_keys().is_empty() {
             self.say("A new passkey waits for you: kh-hostd trust accept")?;
         }
+        if let Some(l) = t.no_key_left() {
+            self.say(l)?;
+        }
         Ok(())
     }
 
@@ -364,11 +367,10 @@ impl Console<'_> {
     pub fn trust_accept(&mut self, place: &Place) -> Done {
         added(place)?;
         self.fetch(place)?;
-        let ids: Vec<String> = place
-            .trust()
-            .with(|t| t.pending_keys().iter().map(|k| k.id.clone()).collect())?;
+        let t = place.trust().with(|t| t.clone())?;
+        let ids: Vec<String> = t.pending_keys().iter().map(|k| k.id.clone()).collect();
         if ids.is_empty() {
-            self.say("Nothing waits.")?;
+            self.say(t.no_key_left().unwrap_or("Nothing waits."))?;
         }
         for id in ids {
             let (mark, key) = place.trust().with(|t| {
@@ -419,6 +421,10 @@ impl Console<'_> {
             )?,
         }
         let t = place.trust().with(|t| t.clone())?;
+        match t.no_key_left() {
+            None => self.say(format!("ok       {} trusted passkeys", t.keys().len()))?,
+            Some(l) => bad(self, l.to_owned())?,
+        }
         for (a, uid) in t.accounts() {
             match account::check(a, &t.root_groups) {
                 Ok(w) if w.uid == *uid => self.say(format!("ok       account {}", shown(a)))?,

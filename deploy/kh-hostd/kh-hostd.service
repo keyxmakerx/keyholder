@@ -1,0 +1,19 @@
+[Unit]
+Description=Keyholder root helper: runs what the owner approved
+Documentation=https://github.com/keyxmakerx/keyholder/blob/main/docs/root-helper.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/kh-hostd serve
+Restart=always
+RestartSec=5
+# Each run gets a cgroup of its own under this service's, and is ended with it.
+Delegate=yes
+# A run that uses too much memory is ended alone, and not the service with it.
+OOMPolicy=continue
+# There are no ProtectSystem= and such here on purpose. Approved commands run under this service and would inherit
+# them, so a command that you approved would fail in ways that nobody expects.
+
+[Install]
+WantedBy=multi-user.target

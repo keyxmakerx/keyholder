@@ -249,4 +249,8 @@ fn a_new_passkey_needs_a_trusted_one_and_the_console() {
     // It all survives being written down.
     let kept: Trust = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
     kept.check_run(&d, &a).unwrap();
+    // The owner hears it when Keyholder takes the last one away, and what to do about it.
+    assert_eq!(t.no_key_left(), None);
+    t.keep_passkeys(&[]);
+    assert!(t.no_key_left().unwrap().contains("kh-hostd enrol"));
 }

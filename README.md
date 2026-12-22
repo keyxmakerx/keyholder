@@ -9,9 +9,9 @@ short-lived credential made for one loan, or one approved action carried out for
 and a test over every route in the agent API proves it on every build.
 
 **Status: early development.** Since 0.2.0 no loan hands out a value: agents use web APIs and git over HTTPS
-[through a broker](docs/broker.md) that adds the key. The root helper that runs approved tasks as root is being
-built. **Every key lent with 0.1.0-beta.1 or 0.1.0-beta.2 reached the agent's
-machine: rotate it.**
+[through a broker](docs/broker.md) that adds the key. [A root helper](docs/root-helper.md) runs tasks as root once
+a person has approved them. **Every key lent with 0.1.0-beta.1 or 0.1.0-beta.2 reached the agent's machine: rotate
+it.**
 
 ## How it works
 
