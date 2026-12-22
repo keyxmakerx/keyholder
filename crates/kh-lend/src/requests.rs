@@ -603,6 +603,7 @@ impl<B: Backend> Lender<B> {
             }
         }
         let halted = halted_in(&mut conn, self.backend().state(), self.now()).await?;
+        let token = crate::tokens::current_token(&mut conn, identity).await?;
         Ok(WhoAmI {
             identity: Named {
                 id: identity,
@@ -616,6 +617,7 @@ impl<B: Backend> Lender<B> {
             paused: who.paused,
             halted,
             read_limit_per_hour: self.config().read_limit_per_hour,
+            token,
         })
     }
 

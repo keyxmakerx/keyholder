@@ -104,9 +104,13 @@ async fn lifecycle_on_disk_leaves_no_marker_in_data_or_events() {
 
     // Only the hash of the bearer token is stored (spec: "hashed at rest").
     let hash = Sha256::digest(agent_token.value().as_bytes()).to_vec();
-    sqlx::query("UPDATE identities SET token_hash = ? WHERE id = ?")
-        .bind(hash)
+    sqlx::query(
+        "INSERT INTO identity_tokens
+           (id, identity_id, token_hash, issued_at, issued_by, expires_at, bound_to, bound_at)
+         VALUES ('t_01jfz8x4tq0000000000000000', ?, ?, 0, 'p_01jfz8x4tq0000000000000000', 1, '10.0.0.5', 0)",
+    )
         .bind(identity.to_string())
+        .bind(hash)
         .execute(store.pool())
         .await
         .unwrap();

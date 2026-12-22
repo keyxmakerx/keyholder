@@ -127,6 +127,10 @@ pub fn whoami(w: &WhoAmI) -> Value {
         "paused": paused(w.paused.as_ref()),
         "lending": lending(w.halted),
         "read_limit_per_hour": w.read_limit_per_hour,
+        "token": w.token.as_ref().map_or(Value::Null, |t| json!({
+            "expires_at": time(t.expires_ms),
+            "bound_to": t.bound_to,
+        })),
     })
 }
 
