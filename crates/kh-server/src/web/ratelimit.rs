@@ -140,6 +140,48 @@ impl RateLimiter {
     }
 }
 
+/// Tokens that worked lately, each with the address it came from, so that a flood of refused ones from that address
+/// doesn't hold them up. Being here only lets a token be looked up. It proves nothing.
+#[derive(Debug, Default)]
+pub struct Known {
+    seen: Mutex<HashMap<Who, Instant>>,
+}
+
+/// How long a token is remembered after it last worked. A day, so an AI that is idle overnight keeps its place.
+const REMEMBER: Duration = Duration::from_secs(24 * 60 * 60);
+
+impl Known {
+    /// Whether `who` worked lately.
+    pub fn contains(&self, who: Who) -> bool {
+        self.contains_at(Instant::now(), who)
+    }
+
+    fn contains_at(&self, now: Instant, who: Who) -> bool {
+        self.seen.lock().is_ok_and(|seen| {
+            seen.get(&who)
+                .is_some_and(|t| now.duration_since(*t) < REMEMBER)
+        })
+    }
+
+    /// Remembers that `who` worked just now. When full, the one unused for longest makes room.
+    pub fn remember(&self, who: Who) {
+        self.remember_at(Instant::now(), who);
+    }
+
+    fn remember_at(&self, now: Instant, who: Who) {
+        let Ok(mut seen) = self.seen.lock() else {
+            return;
+        };
+        if seen.len() >= PRUNE_AT && !seen.contains_key(&who) {
+            let oldest = seen.iter().min_by_key(|(_, t)| **t).map(|(w, _)| *w);
+            if let Some(w) = oldest {
+                seen.remove(&w);
+            }
+        }
+        seen.insert(who, now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +202,26 @@ mod tests {
         assert!(r.allow("t", Who::token(ip, "a"), 1, MINUTE));
         assert!(!r.allow("t", Who::token(ip, "a"), 1, MINUTE));
         assert!(r.allow("t", Who::token(ip, "b"), 1, MINUTE));
+    }
+
+    #[test]
+    fn what_worked_is_remembered_for_a_day_and_never_without_bound() {
+        let k = Known::default();
+        let start = Instant::now();
+        let ip: IpAddr = [10, 0, 0, 1].into();
+        let who = |n: usize| Who::token(ip, &n.to_string());
+        k.remember_at(start, who(0));
+        assert!(k.contains_at(start, who(0)));
+        assert!(!k.contains_at(start, who(1)));
+        assert!(!k.contains_at(start, Who::token([10, 0, 0, 2].into(), "0")));
+        assert!(!k.contains_at(start + REMEMBER, who(0)));
+        for n in 1..=PRUNE_AT {
+            k.remember_at(start + MINUTE, who(n));
+        }
+        assert_eq!(k.seen.lock().unwrap().len(), PRUNE_AT);
+        // The oldest made room.
+        assert!(!k.contains_at(start + MINUTE, who(0)));
+        assert!(k.contains_at(start + MINUTE, who(PRUNE_AT)));
     }
 
     #[test]

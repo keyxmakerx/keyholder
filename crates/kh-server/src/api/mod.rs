@@ -36,9 +36,9 @@ pub const OPENAPI_JSON: &str = include_str!("../../../../docs/api/openapi.json")
 
 /// Calls one token may make in a minute, counted apart here and through the broker.
 pub(crate) const CALLS_PER_MINUTE: usize = 600;
-/// Calls with a missing or refused token one address may make in ten minutes before the next ones
-/// get a 429. A good token is let through all the same: programs on one machine, or behind one
-/// router, share an address.
+/// Tries a refused token gets in ten minutes, and different refused tokens an address gets, before
+/// the next ones get a 429 without a lookup. A token that worked lately is let through all the
+/// same: programs on one machine, or behind one router, share an address.
 pub(crate) const BAD_TOKENS: usize = 20;
 pub(crate) const BAD_TOKEN_WINDOW: Duration = Duration::from_secs(600);
 
@@ -251,10 +251,12 @@ impl FromRequestParts<AppState> for Agent {
     }
 }
 
-/// Refuses a call from a token that made too many, before anything is looked up. Only good tokens, and real ones used
-/// from the wrong machine, are ever counted, so made-up ones don't fill the limiter.
+/// Refuses a call before its token is looked up: from a token that made too many calls or was refused too often, or
+/// from an address that sent too many different refused tokens. A token that worked lately skips the last one, so a
+/// flood of made-up tokens is stopped here and doesn't hold up the good ones beside it.
 pub(crate) fn before_lookup(
     app: &AppState,
+    ip: IpAddr,
     who: Who,
     bucket: &'static str,
 ) -> Result<(), ApiError> {
@@ -262,14 +264,16 @@ pub(crate) fn before_lookup(
     if l.exhausted(bucket, who, CALLS_PER_MINUTE, Duration::from_secs(60)) {
         return Err(ApiError::rate_limited(60));
     }
-    if l.exhausted("api_bad_token", who, BAD_TOKENS, BAD_TOKEN_WINDOW) {
+    let bad = |w: Who| l.exhausted("api_bad_token", w, BAD_TOKENS, BAD_TOKEN_WINDOW);
+    if bad(who) || (!app.known_tokens.contains(who) && bad(ip.into())) {
         return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
     }
     Ok(())
 }
 
-/// Counts a call with a good token.
+/// Counts a call with a good token, and remembers the token.
 pub(crate) fn count_call(app: &AppState, who: Who, bucket: &'static str) -> Result<(), ApiError> {
+    app.known_tokens.remember(who);
     if app
         .limiter
         .allow(bucket, who, CALLS_PER_MINUTE, Duration::from_secs(60))
@@ -280,12 +284,16 @@ pub(crate) fn count_call(app: &AppState, who: Who, bucket: &'static str) -> Resu
     }
 }
 
-/// The answer to a missing or refused token, counted for the address that sent it.
-pub(crate) fn bad_token(app: &AppState, ip: IpAddr) -> ApiError {
-    if app
-        .limiter
-        .allow("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
-    {
+/// The answer to a missing or refused token. Each token is counted, and the address once for each different one: a
+/// program that keeps sending one bad token uses up its own tries, not those of its neighbours.
+pub(crate) fn bad_token(app: &AppState, ip: IpAddr, token: Option<&str>) -> ApiError {
+    let l = &app.limiter;
+    // A missing token counts as one token, the empty one.
+    let who = Who::token(ip, token.unwrap_or_default());
+    if !l.exhausted("api_bad_token", who, 1, BAD_TOKEN_WINDOW) {
+        l.allow("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW);
+    }
+    if l.allow("api_bad_token", who, BAD_TOKENS, BAD_TOKEN_WINDOW) {
         ApiError::unauthorized()
     } else {
         ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs())
@@ -301,9 +309,9 @@ pub(crate) async fn identify(
     bucket: &'static str,
 ) -> Result<IdentityId, ApiError> {
     let ip = caller.ip;
-    let token = token.ok_or_else(|| bad_token(app, ip))?;
+    let token = token.ok_or_else(|| bad_token(app, ip, None))?;
     let who = Who::token(ip, token);
-    before_lookup(app, who, bucket)?;
+    before_lookup(app, ip, who, bucket)?;
     // Without a vault nothing can be lent, so no token is worth checking.
     let Some(lending) = &app.lending else {
         return Err(ApiError::halted(Halt::VaultUnreachable));
@@ -330,15 +338,13 @@ pub(crate) async fn identify(
             first,
         } => {
             tracing::warn!(%identity, address = %ip, "a live agent token was used from another machine");
-            // Each of these writes a row, so one token can't keep doing it.
-            app.limiter
-                .allow("api_bad_token", who, BAD_TOKENS, BAD_TOKEN_WINDOW);
+            // Each of these writes a row, so it matters that `bad_token` stops one token that keeps doing it.
             if first {
                 alert_wrong_machine(app, &name, ip);
             }
         }
     }
-    Err(bad_token(app, ip))
+    Err(bad_token(app, ip, Some(token)))
 }
 
 /// Tells the owner, without holding up the answer.

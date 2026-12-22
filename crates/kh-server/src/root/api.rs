@@ -97,13 +97,13 @@ impl FromRequestParts<AppState> for Machine {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim)
-            .ok_or_else(|| bad_token(app, caller.ip))?;
+            .ok_or_else(|| bad_token(app, caller.ip, None))?;
         let who = Who::token(caller.ip, token);
-        before_lookup(app, who, "api")?;
+        before_lookup(app, caller.ip, who, "api")?;
         let host = host_for_token(&app.store, token)
             .await
             .map_err(internal)?
-            .ok_or_else(|| bad_token(app, caller.ip))?;
+            .ok_or_else(|| bad_token(app, caller.ip, Some(token)))?;
         count_call(app, who, "api")?;
         let lending = app
             .lending

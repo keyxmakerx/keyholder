@@ -252,6 +252,25 @@ async fn refused_tokens_do_not_hold_up_good_ones_from_the_same_address() {
 }
 
 #[tokio::test]
+async fn a_flood_of_made_up_tokens_is_stopped_before_the_lookup() {
+    let s = whole(&[]).await;
+    let (used, fresh) = (&s.tokens[0], &s.tokens[1]);
+    assert_eq!(s.main_api(used, &[]).await.0, 200);
+    for n in 0..20 {
+        let (status, _) = s.main_api(&format!("kh_made_up_{n}"), &[]).await;
+        assert_eq!(status, 401);
+    }
+    let limited = || (429, "rate_limited".to_owned());
+    assert_eq!(s.main_api("kh_made_up_20", &[]).await, limited());
+    assert_eq!(s.broker("kh_made_up_21", &[]).await, limited());
+    // The token that worked before still does.
+    assert_eq!(s.main_api(used, &[]).await.0, 200);
+    assert_eq!(s.broker(used, &[]).await.0, 409);
+    // A lookup would have let this one in, because it is good. So nothing is looked up any more.
+    assert_eq!(s.main_api(fresh, &[]).await, limited());
+}
+
+#[tokio::test]
 async fn each_token_has_its_own_limit() {
     let s = whole(&[]).await;
     let (busy, quiet) = (&s.tokens[0], &s.tokens[1]);
