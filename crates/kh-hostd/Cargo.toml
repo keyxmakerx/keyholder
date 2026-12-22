@@ -12,8 +12,8 @@ workspace = true
 
 [dependencies]
 base64 = "0.23.1"
-kh-core = { version = "0.2.0-beta.1", path = "../kh-core" }
-kh-proof = { version = "0.2.0-beta.1", path = "../kh-proof" }
+kh-core = { version = "0.2.0-beta.2", path = "../kh-core" }
+kh-proof = { version = "0.2.0-beta.2", path = "../kh-proof" }
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "process", "rand", "stdio", "time"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -22,5 +22,5 @@ thiserror = "2.0.21"
 url = "2.5.9"
 
 [dev-dependencies]
-kh-testkit = { version = "0.2.0-beta.1", path = "../kh-testkit" }
+kh-testkit = { version = "0.2.0-beta.2", path = "../kh-testkit" }
 tempfile = "3.27.0"

@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "kh-broker"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "kh-cli"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "kh-core"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "kh-hostd"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "base64 0.23.1",
  "kh-core",
@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "kh-hostd-net"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "kh-lend"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "kh-noleak"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1894,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "kh-proof"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "base64 0.23.1",
  "hmac",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "kh-server"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "kh-store"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "kh-core",
  "serde_json",
@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "kh-testkit"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "kh-vault"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.4",
