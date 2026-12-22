@@ -33,7 +33,7 @@ info:
 
     ## What the agent is told, and what it is not
 
-    A key the identity may not ask for, a key that does not exist and a canary are indistinguishable on the
+    A key the identity may not ask for, a key that does not exist and a decoy (canary) are indistinguishable on the
     wire. A request for any of them gets the same `403 refused` with the rule `key_not_allowed`, the same body
     shape (including the id of the refused request, which is stored in all three cases) and the same headers.
     A read naming any of them gets the same `409 no_usable_loan`. The answer never says whether a key exists.

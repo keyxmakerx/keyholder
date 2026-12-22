@@ -340,10 +340,24 @@ document.addEventListener("DOMContentLoaded", () => {
     // Show only the value fields that fit the kind and where the value comes from.
     const kind = $("k-kind");
     const web = () => ["password", "login", "api_key", "token"].includes(kind.value);
-    const lent = () => web() && document.querySelector('input[name="lend"]:checked').value === "broker";
+    const use = (v) => document.querySelector(`input[name="lend"][value="${v}"]`);
+    const lent = () => web() && use("broker").checked;
+    const decoy = () => use("decoy").checked;
+    // Whether "Only keep it" was chosen here, for a kind that cannot be sent.
+    let kept = false;
     const sync = () => {
-      $("k-lend").hidden = !web();
-      $("k-not-web").hidden = web();
+      $("k-broker").hidden = !web();
+      if (!web() && use("broker").checked) {
+        use("store").checked = true;
+        kept = true;
+      } else if (web() && kept) {
+        if (use("store").checked) use("broker").checked = true;
+        kept = false;
+      }
+      $("k-not-web").hidden = web() || decoy();
+      $("k-decoy").hidden = !decoy();
+      $("k-value-set").hidden = decoy();
+      $("k-admin").hidden = decoy();
       $("d-fields").hidden = !lent();
       destination.sync(kind.value);
       const login = kind.value === "login";

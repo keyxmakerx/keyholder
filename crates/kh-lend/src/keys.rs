@@ -45,6 +45,9 @@ pub struct AddKey {
     pub destination: Option<Destination>,
     /// Whether it gives admin access.
     pub admin: bool,
+    /// A decoy (canary): it is never lent, and an identity that asks for it is paused and loses
+    /// everything it has. Its value should be random, so nothing is lost if someone reads it.
+    pub decoy: bool,
     /// What it can do, in the person's words.
     pub description: String,
     /// `entered` or `generated`, for the event. The value itself is passed separately.
@@ -141,6 +144,9 @@ impl<B: Backend> Lender<B> {
         if k.tier == ExposureTier::Minted {
             return Err(LendError::BadInput("a Minted key needs an issuer"));
         }
+        if k.decoy && k.tier != ExposureTier::Exposed {
+            return Err(LendError::BadInput("a decoy key is never sent anywhere"));
+        }
         check_destination(
             &self.config().own_hosts,
             k.kind,
@@ -178,7 +184,7 @@ impl<B: Backend> Lender<B> {
                 tier: k.tier,
                 description: &k.description,
                 admin: k.admin,
-                canary: false,
+                canary: k.decoy,
             },
             now,
         )
@@ -190,6 +196,7 @@ impl<B: Backend> Lender<B> {
                 .with("kind", k.kind.as_str())
                 .with("tier", k.tier.as_str())
                 .with("admin", k.admin)
+                .with("decoy", k.decoy)
                 .with(
                     "value_source",
                     if k.generated { "generated" } else { "entered" },

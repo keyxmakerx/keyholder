@@ -72,7 +72,7 @@ approved command starts. The record is in `/var/lib/kh-hostd/activity/`, for roo
 at most. It holds arguments as they were typed, so a password in one is in the record too. `auditd` keeps a copy of its
 own in `/var/log/audit`. Keep that folder readable by root only.
 
-About once a minute the helper sends Keyholder a summary: the programs, their arguments up to 1,000 characters, and how
+About once a minute the helper sends Keyholder a summary, which you find under Identities, on the AI's page: the programs, their arguments up to 1,000 characters, and how
 often each ran. It first removes what looks like a password, a key or a token. **It can't recognise every secret**, so
 one of an unusual shape can end up in Keyholder's database and backups. Keyholder keeps summaries for 90 days, and
 their hashes for good.

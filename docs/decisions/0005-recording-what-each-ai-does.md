@@ -263,6 +263,7 @@ Each step is its own pull request, with its part of the threat model:
 1. `kh-hostd`: the audit socket, rules, parser with its fuzz target, probe, state, and the stop for root runs.
    Tested as root on Ubuntu and Alpine, as the helper's other tests are.
 2. The server's two calls, migrations, events and alerts, and the batches from the helper.
-3. Folder watching and copies, together with folder access.
-4. The timeline page, then "Show what changed", with hostile file names and arguments in its tests.
-5. The installer's check for `auditd`, and the documentation. `doctor` grows with each step.
+3. The timeline page, with hostile text in its tests.
+4. Folder watching and copies, together with folder access.
+5. "Show what changed", and the owner's passkey after lost records.
+6. The installer's check for `auditd`, and the documentation. `doctor` grows with each step.

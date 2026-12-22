@@ -2024,6 +2024,7 @@ fn add(name: &str, kind: KeyKind) -> kh_lend::AddKey {
         tier: ExposureTier::Brokered,
         destination: Some(destination(kind)),
         admin: false,
+        decoy: false,
         description: String::new(),
         generated: false,
     }
@@ -2075,6 +2076,13 @@ async fn an_added_key_is_kept_only_once_the_vault_has_its_value() {
                 ..add("kept", KeyKind::ApiKey)
             },
             "a destination on a key that is not brokered",
+        ),
+        (
+            kh_lend::AddKey {
+                decoy: true,
+                ..add("decoy", KeyKind::ApiKey)
+            },
+            "a decoy that could be sent somewhere",
         ),
         (
             kh_lend::AddKey {

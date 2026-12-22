@@ -16,6 +16,7 @@ pub mod events;
 pub mod home;
 pub mod lending;
 pub mod ops;
+pub mod pauses;
 pub mod recovery;
 pub mod reset;
 pub mod root;
@@ -168,6 +169,14 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     }
     anchoring.check().await?;
     anchor::start(anchoring);
+    pauses::start(
+        pauses::Pauses::new(
+            store.clone(),
+            cfg.alert_key()?.map(std::sync::Arc::new),
+            alerts::http_client()?,
+        )
+        .await?,
+    );
     start_ops(&cfg, &store, &built.seal, &built.lending)?;
     let app = web::App::with_vault(
         cfg,
