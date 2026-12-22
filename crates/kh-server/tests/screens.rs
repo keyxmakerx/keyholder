@@ -1060,6 +1060,21 @@ async fn a_vault_read_nobody_approved_halts_until_acknowledged_with_a_passkey() 
     let at_time = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap();
+    // Keyholder's first use of a quiet vault, moments later: nothing to match, but it shows that the log can be checked.
+    let sign = json!({
+        "time": at_time,
+        "type": "response",
+        "auth": { "accessor": "own" },
+        "request": { "id": "r0", "operation": "read", "path": "auth/token/lookup-self" },
+        "response": {},
+    });
+    std::fs::write(&path, format!("{sign}\n")).unwrap();
+    assert!(m.step().await.unwrap().is_some());
+    let running: Option<i64> = sqlx::query_scalar("SELECT running_since FROM audit_watch")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert!(running.is_some(), "the match doesn't know that it works");
     let line = json!({
         "time": at_time,
         "type": "response",

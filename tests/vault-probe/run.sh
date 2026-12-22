@@ -23,6 +23,13 @@ VAULT_1_21=hashicorp/vault:1.21@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec
 VAULT_2=hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
 
 cleanup() {
+  local failed=$?
+  # The vault's own words, without its audit log on stdout, are often the only hint when a check fails.
+  if [[ $failed != 0 && $target == compose ]]; then
+    docker compose -f "$repo/deploy/compose.yaml" logs --no-log-prefix openbao 2>&1 | grep -v '^{' | tail -40 >&2 || true
+  elif [[ $failed != 0 ]]; then
+    docker logs "$name" 2>&1 | grep -v '^{' | tail -40 >&2 || true
+  fi
   [[ -n "${mirror:-}" ]] && kill "$mirror" 2>/dev/null
   [[ "${KEEP:-}" == 1 ]] && return
   docker rm -f "$name" "$name-fresh" >/dev/null 2>&1 || true
