@@ -45,9 +45,10 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/root/requests/{id}", get(wait).delete(cancel))
         .route("/v1/root/requests/{id}/start", post(start))
         .route("/v1/root/requests/{id}/result", post(result))
+        .merge(super::folders::routes())
 }
 
-fn internal(e: AppError) -> ApiError {
+pub(super) fn internal(e: AppError) -> ApiError {
     tracing::error!(error = ?e, "a root helper's call failed");
     ApiError::new(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -56,11 +57,11 @@ fn internal(e: AppError) -> ApiError {
     )
 }
 
-fn db(e: sqlx::Error) -> ApiError {
+pub(super) fn db(e: sqlx::Error) -> ApiError {
     internal(e.into())
 }
 
-fn not_found() -> ApiError {
+pub(super) fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "not found")
 }
 
@@ -90,8 +91,8 @@ fn bad_token(app: &AppState, ip: std::net::IpAddr) -> ApiError {
 /// The calling machine, from its bearer token.
 #[derive(Debug)]
 pub struct Machine {
-    host: HostId,
-    lending: Arc<dyn Lending>,
+    pub(super) host: HostId,
+    pub(super) lending: Arc<dyn Lending>,
 }
 
 impl FromRequestParts<AppState> for Machine {
@@ -121,7 +122,7 @@ impl FromRequestParts<AppState> for Machine {
 
 /// A JSON body of at most [`ASK_LIMIT`], with no unknown fields.
 #[derive(Debug)]
-struct Body<T>(T);
+pub(super) struct Body<T>(pub(super) T);
 
 impl<T: DeserializeOwned> FromRequest<AppState> for Body<T> {
     type Rejection = ApiError;
@@ -168,7 +169,7 @@ async fn enrol_host(
 }
 
 /// A signed step-up, for the helper to check with the keys it trusts.
-async fn proof_json(conn: &mut SqliteConnection, id: &str) -> Result<Value, ApiError> {
+pub(super) async fn proof_json(conn: &mut SqliteConnection, id: &str) -> Result<Value, ApiError> {
     let r = sqlx::query(
         "SELECT passkey_id, terms_text, nonce, assertion_json FROM step_up_proofs WHERE id = ?",
     )

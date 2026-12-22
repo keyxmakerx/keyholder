@@ -1,0 +1,140 @@
+-- Folders lent to an AI on a machine (decision 0004): what was asked for, and what the machine did with it.
+
+CREATE TABLE folder_requests (
+    id              TEXT PRIMARY KEY NOT NULL CHECK (
+                        length(id) = 28 AND substr(id, 1, 2) = 'g_'
+                        AND substr(id, 3, 1) BETWEEN '0' AND '7'
+                        AND substr(id, 3) NOT GLOB '*[^0-9a-hjkmnp-tv-z]*'),
+    host_id         TEXT NOT NULL REFERENCES hosts (id),
+    identity_id     TEXT NOT NULL REFERENCES identities (id),
+    account         TEXT NOT NULL CHECK (length(account) BETWEEN 1 AND 32),
+    -- As the agent asked for it, with what can't be shown written out. The document holds the real path.
+    path            TEXT NOT NULL CHECK (length(path) BETWEEN 1 AND 1024),
+    may_write       INTEGER NOT NULL CHECK (may_write IN (0, 1)),
+    -- The folder document, exactly as the helper wrote it (kh-core::root::folder). A request refused before the
+    -- helper could write one has none.
+    folder_doc      TEXT CHECK (folder_doc IS NULL OR (json_valid(folder_doc) AND length(folder_doc) <= 65536)),
+    -- AI-written, checked by kh-core::text.
+    reason          TEXT NOT NULL CHECK (length(reason) BETWEEN 15 AND 500),
+    state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN (
+                        'pending', 'approved', 'declined', 'refused', 'cancelled', 'expired')),
+    created_at      INTEGER NOT NULL,
+    decided_at      INTEGER,
+    decided_by      TEXT CHECK (decided_by IS NULL OR (
+                        length(decided_by) = 28 AND substr(decided_by, 1, 2) = 'p_')),
+    -- The signed proof in step_up_proofs, for an approval, and the time the owner gave.
+    proof_id        TEXT UNIQUE,
+    minutes         INTEGER CHECK (minutes IS NULL OR minutes BETWEEN 1 AND 1440),
+    refusal_rule    TEXT CHECK (refusal_rule IS NULL OR length(refusal_rule) BETWEEN 1 AND 64),
+
+    CHECK (state = 'refused' OR folder_doc IS NOT NULL),
+    CHECK ((state = 'pending') = (decided_at IS NULL)),
+    CHECK ((state IN ('approved', 'declined')) = (decided_by IS NOT NULL)),
+    CHECK ((state = 'approved') = (proof_id IS NOT NULL)),
+    CHECK ((state = 'approved') = (minutes IS NOT NULL)),
+    CHECK ((state = 'refused') = (refusal_rule IS NOT NULL)),
+    CHECK (decided_at IS NULL OR decided_at >= created_at)
+) STRICT;
+
+CREATE INDEX folder_requests_by_identity ON folder_requests (identity_id, created_at);
+CREATE INDEX folder_requests_pending ON folder_requests (created_at) WHERE state = 'pending';
+
+CREATE TRIGGER folder_requests_insert_state BEFORE INSERT ON folder_requests
+WHEN NEW.state NOT IN ('pending', 'refused')
+BEGIN SELECT RAISE(ABORT, 'a folder request starts pending or refused'); END;
+
+-- The document must be about this very request, and a machine in use.
+CREATE TRIGGER folder_requests_document BEFORE INSERT ON folder_requests
+WHEN (NEW.folder_doc IS NOT NULL AND (
+        json_extract(NEW.folder_doc, '$.id') IS NOT NEW.id
+        OR json_extract(NEW.folder_doc, '$.host') IS NOT NEW.host_id
+        OR json_extract(NEW.folder_doc, '$.identity') IS NOT NEW.identity_id
+        OR json_extract(NEW.folder_doc, '$.account') IS NOT NEW.account
+        OR json_extract(NEW.folder_doc, '$.path') IS NOT NEW.path
+        OR json_extract(NEW.folder_doc, '$.write') IS NOT NEW.may_write))
+  OR NOT EXISTS (SELECT 1 FROM hosts h
+                 WHERE h.id = NEW.host_id AND h.enrolled_at IS NOT NULL AND h.removed_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'a folder request must match its document and an enrolled machine'); END;
+
+CREATE TRIGGER folder_requests_refused_at_insert BEFORE UPDATE OF state ON folder_requests
+WHEN NEW.state = 'refused'
+BEGIN SELECT RAISE(ABORT, 'a folder request can only be refused when it arrives'); END;
+
+CREATE TRIGGER folder_requests_final BEFORE UPDATE ON folder_requests
+WHEN OLD.state <> 'pending'
+BEGIN SELECT RAISE(ABORT, 'a decided folder request cannot change'); END;
+
+-- The owner may give less time than was asked for, never more.
+CREATE TRIGGER folder_requests_time BEFORE UPDATE ON folder_requests
+WHEN NEW.minutes > json_extract(NEW.folder_doc, '$.minutes')
+BEGIN SELECT RAISE(ABORT, 'a folder cannot be lent for longer than was asked'); END;
+
+CREATE TRIGGER folder_requests_asked_fixed BEFORE UPDATE ON folder_requests
+WHEN NEW.id IS NOT OLD.id
+  OR NEW.host_id IS NOT OLD.host_id
+  OR NEW.identity_id IS NOT OLD.identity_id
+  OR NEW.account IS NOT OLD.account
+  OR NEW.path IS NOT OLD.path
+  OR NEW.may_write IS NOT OLD.may_write
+  OR NEW.folder_doc IS NOT OLD.folder_doc
+  OR NEW.reason IS NOT OLD.reason
+  OR NEW.created_at IS NOT OLD.created_at
+BEGIN SELECT RAISE(ABORT, 'what a folder request asked for cannot change'); END;
+
+CREATE TRIGGER folder_requests_no_delete BEFORE DELETE ON folder_requests
+BEGIN SELECT RAISE(ABORT, 'folder requests are never deleted'); END;
+
+-- One loan at most for each request. The row is written before the machine opens anything.
+CREATE TABLE folder_loans (
+    request_id   TEXT PRIMARY KEY NOT NULL REFERENCES folder_requests (id),
+    started_at   INTEGER NOT NULL,
+    -- `opening`: the machine is about to. `closed`: shut for now, and it may open again. `ended`: taken back.
+    state        TEXT NOT NULL DEFAULT 'opening' CHECK (state IN ('opening', 'open', 'closed', 'ended')),
+    -- When the machine first opened it, and when its time is over by that.
+    opened_at    INTEGER,
+    ends_at      INTEGER,
+    -- Someone wants it back before that. The machine is told, and says when it is done.
+    recalled_at  INTEGER,
+    recalled_why TEXT CHECK (recalled_why IS NULL OR length(recalled_why) BETWEEN 1 AND 200),
+    -- The machine couldn't take all of it back, or didn't say that it did.
+    stuck_at     INTEGER,
+    ended_at     INTEGER,
+    ended_why    TEXT CHECK (ended_why IS NULL OR length(ended_why) BETWEEN 1 AND 200),
+    -- When the machine should have said that it is over. An hour is enough to open the largest folder.
+    due_at       INTEGER GENERATED ALWAYS AS (
+                     min(coalesce(ends_at, started_at + 3600000), coalesce(recalled_at, 9223372036854775807))) VIRTUAL,
+    CHECK ((opened_at IS NULL) = (ends_at IS NULL)),
+    CHECK (opened_at IS NULL OR (opened_at >= started_at AND ends_at > opened_at)),
+    CHECK ((recalled_at IS NULL) = (recalled_why IS NULL)),
+    CHECK ((state = 'ended') = (ended_at IS NOT NULL)),
+    CHECK ((ended_at IS NULL) = (ended_why IS NULL)),
+    CHECK (state NOT IN ('open', 'closed') OR opened_at IS NOT NULL)
+) STRICT;
+
+CREATE INDEX folder_loans_running ON folder_loans (state) WHERE state <> 'ended';
+
+-- Defence in depth: whatever the server decided, a loan starts only from an approved request that is at most 15
+-- minutes old, for an identity that isn't paused, on a machine still in use, while nothing is shut down.
+CREATE TRIGGER folder_loans_allowed BEFORE INSERT ON folder_loans
+WHEN NEW.state <> 'opening' OR NEW.opened_at IS NOT NULL OR NEW.recalled_at IS NOT NULL
+  OR NOT EXISTS (
+    SELECT 1 FROM folder_requests r
+      JOIN identities i ON i.id = r.identity_id
+      JOIN hosts h ON h.id = r.host_id
+    WHERE r.id = NEW.request_id AND r.state = 'approved'
+      AND NEW.started_at BETWEEN r.decided_at AND r.created_at + 900000
+      AND i.paused_at IS NULL AND h.removed_at IS NULL)
+  OR EXISTS (SELECT 1 FROM lending_state WHERE shut_down_at IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'a folder loan needs a fresh approval, and nothing paused or shut down'); END;
+
+CREATE TRIGGER folder_loans_one_way BEFORE UPDATE ON folder_loans
+WHEN OLD.state = 'ended'
+  OR NEW.request_id IS NOT OLD.request_id
+  OR NEW.started_at IS NOT OLD.started_at
+  OR NEW.state = 'opening' AND OLD.state <> 'opening'
+  OR OLD.opened_at IS NOT NULL AND (NEW.opened_at IS NOT OLD.opened_at OR NEW.ends_at IS NOT OLD.ends_at)
+  OR OLD.recalled_at IS NOT NULL AND (NEW.recalled_at IS NOT OLD.recalled_at OR NEW.recalled_why IS NOT OLD.recalled_why)
+BEGIN SELECT RAISE(ABORT, 'a folder loan only moves on'); END;
+
+CREATE TRIGGER folder_loans_no_delete BEFORE DELETE ON folder_loans
+BEGIN SELECT RAISE(ABORT, 'folder loans are never deleted'); END;

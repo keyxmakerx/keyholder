@@ -1,6 +1,14 @@
 {
   "components": {
     "parameters": {
+      "FolderLoanId": {
+        "in": "path",
+        "name": "id",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/FolderLoanId"
+        }
+      },
       "LoanId": {
         "in": "path",
         "name": "id",
@@ -380,9 +388,152 @@
         ],
         "type": "string"
       },
+      "FolderAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "maxLength": 65536,
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          }
+        },
+        "required": [
+          "folder",
+          "reason"
+        ],
+        "type": "object"
+      },
       "FolderId": {
         "pattern": "^f_[0-7][0-9a-hjkmnp-tv-z]{25}$",
         "type": "string"
+      },
+      "FolderLoan": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/FolderLoanId"
+          },
+          "minutes": {
+            "description": "How long the owner approved.",
+            "maximum": 1440,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "order": {
+            "description": "`lend`: open the folder, or keep it open. `close`: take the access away for now. `end`: take it away for\ngood.\n",
+            "enum": [
+              "wait",
+              "lend",
+              "close",
+              "end"
+            ],
+            "type": "string"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/SignedProof"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "refused",
+              "cancelled",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "order"
+        ],
+        "type": "object"
+      },
+      "FolderLoanId": {
+        "pattern": "^g_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "FolderRefused": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/FolderLoanId"
+          },
+          "path": {
+            "description": "What the agent typed. Cut at 1024 characters.",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "rule": {
+            "pattern": "^[a-z0-9_]{1,64}$",
+            "type": "string"
+          },
+          "write": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "account",
+          "path",
+          "write",
+          "reason",
+          "rule"
+        ],
+        "type": "object"
+      },
+      "FolderReport": {
+        "additionalProperties": false,
+        "properties": {
+          "handed_over": {
+            "description": "Only with `ended`. Files the agent made that went to the folder's owner.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "linked_outside": {
+            "description": "Only with `ended`. Files the agent made that have another name outside the folder.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "not_found": {
+            "description": "Only with `ended`. Files from the start that weren't in the folder any more.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "programs_ended": {
+            "description": "Only with `ended`. Programs that were ended because they held a file open.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "`stuck`: some of the access could not be taken back.",
+            "enum": [
+              "opened",
+              "closed",
+              "stuck",
+              "ended"
+            ],
+            "type": "string"
+          },
+          "why": {
+            "description": "Only with `closed` and `ended`.",
+            "pattern": "^[a-z0-9_]{1,64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
       },
       "Halted": {
         "properties": {
@@ -1939,6 +2090,339 @@
         },
         "security": [],
         "summary": "Enrol a machine with its one-time code",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/folders": {
+      "post": {
+        "description": "`folder` is the folder document, exactly as the helper wrote it. Keyholder checks it against the newest policy\nbefore a person sees it. A refusal is stored, and counts towards the same brakes as a key request.\n",
+        "operationId": "askFolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderLoan"
+                }
+              }
+            },
+            "description": "The request, now `pending`."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Pass on that an agent asks for a folder",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/folders/refusals": {
+      "post": {
+        "description": "The answer is always an error: `403 refused` once it is stored.\n",
+        "operationId": "refusedFolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderRefused"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderLoan"
+                }
+              }
+            },
+            "description": "Never sent."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Record a folder request the helper refused itself",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/folders/{id}": {
+      "delete": {
+        "description": "Works while the identity is paused.\n",
+        "operationId": "cancelFolder",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Recorded."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "The agent gave up waiting",
+        "tags": [
+          "root"
+        ]
+      },
+      "get": {
+        "description": "Once approved, the answer carries the owner's signature and the number of minutes it covers. The helper builds\nthe signed terms from its own folder document and never from this answer. A machine that gets no answer keeps\nits own time, and closes the folder when that is up.\n",
+        "operationId": "getFolder",
+        "parameters": [
+          {
+            "description": "Seconds to wait for another order than `known`. 0 answers at once.",
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 30,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The order the helper is following now.",
+            "in": "query",
+            "name": "known",
+            "required": false,
+            "schema": {
+              "default": "wait",
+              "enum": [
+                "wait",
+                "lend",
+                "close"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderLoan"
+                }
+              }
+            },
+            "description": "The request and the order to follow."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Wait for something to do about a folder",
+        "tags": [
+          "root"
+        ]
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/FolderLoanId"
+        }
+      ]
+    },
+    "/api/v1/root/folders/{id}/report": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/FolderLoanId"
+        }
+      ],
+      "post": {
+        "description": "Works while lending is halted, so that a folder can always be closed. The same report twice is recorded once.\n",
+        "operationId": "reportFolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Recorded."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Record what the machine did with a folder",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/folders/{id}/start": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/FolderLoanId"
+        }
+      ],
+      "post": {
+        "description": "The helper opens nothing unless this succeeds. A folder opens once, at most 15 minutes after it was asked for.\n",
+        "operationId": "startFolder",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Recorded."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Record that a folder is about to open",
         "tags": [
           "root"
         ]

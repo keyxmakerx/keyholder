@@ -320,7 +320,7 @@ pub fn plan_one_off(
     )
 }
 
-fn is_hex32(s: &str) -> bool {
+pub(super) fn is_hex32(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -500,6 +500,7 @@ pub(crate) mod tests {
                     identity: identity(1),
                     tasks: ["restart".into(), "install-conf".into(), "scale".into()].into(),
                     one_off: true,
+                    folders: BTreeMap::new(),
                 },
             ),
             (
@@ -508,6 +509,7 @@ pub(crate) mod tests {
                     identity: identity(2),
                     tasks: ["restart".into()].into(),
                     one_off: false,
+                    folders: BTreeMap::new(),
                 },
             ),
         ]);
