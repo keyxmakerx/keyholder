@@ -422,7 +422,7 @@ impl Console<'_> {
         }
         let t = place.trust().with(|t| t.clone())?;
         match t.no_key_left() {
-            None => self.say(format!("ok       {} trusted passkeys", t.keys().len()))?,
+            None => self.say(format!("ok       {} trusted passkey(s)", t.keys().len()))?,
             Some(l) => bad(self, l.to_owned())?,
         }
         for (a, uid) in t.accounts() {

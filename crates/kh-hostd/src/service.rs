@@ -33,6 +33,9 @@ use std::time::Duration;
 
 /// How long an approval may take, counted while the machine sleeps too.
 pub const RUN_TTL: Duration = Duration::from_secs(15 * 60);
+/// How much longer to wait for Keyholder to end a request in time by itself, so that its record says so. Nothing starts
+/// after [`RUN_TTL`], whatever it answers.
+const EXPIRY_GRACE: Duration = Duration::from_secs(30);
 /// How long an agent may take to send its request.
 const ASK_TIME: Duration = Duration::from_secs(5);
 /// How many requests one account may have under way.
@@ -148,7 +151,7 @@ fn keyholder_no(reply: &Reply) -> Stop {
     match code.as_str() {
         "refused" => refused("refused", "Keyholder refused this by the owner's rules"),
         "identity_paused" => refused("identity_paused", "the owner has paused this AI"),
-        "halted" => failed("keyholder", "Keyholder has stopped everything for now"),
+        "lending_halted" => failed("keyholder", "Keyholder has stopped everything for now"),
         "rate_limited" => failed("keyholder", "too many requests; try again later"),
         "unauthorized" => failed("keyholder", "Keyholder doesn't know this machine any more"),
         _ => failed("keyholder", "Keyholder didn't take the request"),
@@ -555,7 +558,8 @@ impl<N: Net> Service<N> {
     fn wait(&self, s: &UnixStream, w: &Written) -> Result<Approval, Stop> {
         let id = w.doc.id;
         loop {
-            if hung_up(s) || boot_secs().saturating_sub(w.asked_at) >= RUN_TTL.as_secs() {
+            let waited = boot_secs().saturating_sub(w.asked_at);
+            if hung_up(s) || waited >= (RUN_TTL + EXPIRY_GRACE).as_secs() {
                 self.net.call(Call::Cancel { id });
                 return Err(Stop(Say::Expired));
             }
