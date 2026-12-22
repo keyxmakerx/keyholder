@@ -292,7 +292,8 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     };
     let service = place.clone();
     std::thread::spawn(move || serve(&service, runner).unwrap());
-    while !place.socket.exists() {
+    // A program of the AI's from before the first look counts as not recorded, so the AI comes after it.
+    while !(place.socket.exists() && place.recording().boot.exists()) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
