@@ -1,0 +1,731 @@
+//! Lends folders as root on this machine, and tries the ways out that decision 0004 lists.
+//!
+//! These need root. Without it they do nothing, unless `KH_TEST_ROOT=1` says that they must run.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
+mod common;
+
+use common::{Cgroups, cgroup_mount, root, safe_dir};
+use kh_core::id::{FolderLoanId, HostId, IdentityId};
+use kh_core::root::Section;
+use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
+use kh_hostd::folders::acl::Rights;
+use kh_hostd::folders::holders::{Uids, only};
+use kh_hostd::folders::survey::{Found, Refusal, check_not_run, reachable, survey};
+use kh_hostd::folders::walk::{Names, Order, Seen, open_inside, open_real, walk};
+use kh_hostd::folders::{Folders, Loan, OpenError, Undo};
+use kh_hostd::paths::Who;
+use kh_hostd::records::Approval;
+use rustix::fs::{CWD, FileType, Mode};
+use std::collections::BTreeMap;
+use std::fs::{self, Permissions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+use tempfile::TempDir;
+
+const SAM: u32 = 54_000;
+const TEAM: u32 = 54_001;
+
+/// A folder of Sam's in a closed home, and an account for the AI that no other test uses.
+struct World {
+    dir: TempDir,
+    folder: PathBuf,
+    folders: Folders,
+    ai: u32,
+}
+
+fn write(p: &Path, text: &str, mode: u32) {
+    fs::write(p, text).unwrap();
+    fs::set_permissions(p, Permissions::from_mode(mode)).unwrap();
+    chown(p, Some(SAM), Some(TEAM)).unwrap();
+}
+
+fn mkdir(p: &Path, mode: u32) {
+    fs::create_dir(p).unwrap();
+    fs::set_permissions(p, Permissions::from_mode(mode)).unwrap();
+    chown(p, Some(SAM), Some(TEAM)).unwrap();
+}
+
+/// Everything about a folder that a loan could leave behind.
+type State = BTreeMap<PathBuf, (u32, u32, u32, Rights)>;
+
+fn state(folder: &Path) -> State {
+    let top = open_real(folder.to_str().unwrap()).unwrap();
+    let mut all = State::new();
+    walk::<kh_hostd::folders::Stuck>(&top, &Names::default(), Order::Before, None, &mut |e| {
+        if e.seen.kind() != FileType::Symlink {
+            let r = Rights::read(e.fd, e.seen.mode, e.seen.is_folder()).unwrap();
+            all.insert(e.path.to_owned(), (e.seen.mode, e.seen.uid, e.seen.gid, r));
+        }
+        Ok(())
+    })
+    .unwrap();
+    all
+}
+
+impl World {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(54_100);
+        let dir = safe_dir();
+        let home = dir.path().join("sam");
+        mkdir(&home, 0o750);
+        let folder = home.join("site");
+        mkdir(&folder, 0o755);
+        write(&folder.join("index.html"), "hello", 0o644);
+        write(&folder.join("private.txt"), "for sam", 0o600);
+        write(&folder.join("run.sh"), "#!/bin/sh\necho ran\n", 0o700);
+        write(&folder.join(".env"), "TOKEN=abc", 0o666);
+        write(
+            &folder.join("server.txt"),
+            "-----BEGIN PRIVATE KEY-----\nabc\n",
+            0o644,
+        );
+        mkdir(&folder.join("css"), 0o2770);
+        write(&folder.join("css/main.css"), "body {}", 0o640);
+        mkdir(&folder.join(".aws"), 0o777);
+        write(&folder.join(".aws/config"), "key", 0o666);
+        symlink("/etc/passwd", folder.join("link")).unwrap();
+        lchown(folder.join("link"), Some(SAM), Some(TEAM)).unwrap();
+        let folders = Folders {
+            records: dir.path().join("loans"),
+            places: dir.path().join("places"),
+            cgroups: cgroup_mount(),
+        };
+        Self {
+            dir,
+            folder,
+            folders,
+            ai: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    fn who(&self) -> Who {
+        Who {
+            uid: self.ai,
+            gids: vec![self.ai],
+        }
+    }
+
+    fn look(&self, write: bool, names: &Names) -> Result<Found, Refusal> {
+        let top = open_real(self.folder.to_str().unwrap()).unwrap();
+        survey(&top, &self.who(), write, names, false).map(|s| s.0)
+    }
+
+    fn rule(&self, write: bool) -> &'static str {
+        self.look(write, &Names::default()).unwrap_err().rule
+    }
+
+    fn loan(&self, write: bool, n: u64) -> Loan {
+        let seen = Seen::of(open_real(self.folder.to_str().unwrap()).unwrap()).unwrap();
+        let place = self
+            .folders
+            .place(self.ai, "agent", self.folder.to_str().unwrap())
+            .unwrap();
+        Loan {
+            doc: FolderDoc {
+                v: FOLDER_VERSION,
+                id: FolderLoanId::from_parts(n, [1; 10]).unwrap(),
+                host: HostId::from_parts(1, [1; 10]).unwrap(),
+                nonce: "0".repeat(64),
+                account: "agent".to_owned(),
+                uid: self.ai,
+                identity: IdentityId::from_parts(1, [1; 10]).unwrap(),
+                serial: 1,
+                path: self.folder.to_str().unwrap().to_owned(),
+                dev: seen.dev,
+                inode: seen.inode,
+                owner: "sam".to_owned(),
+                write,
+                minutes: 60,
+                files: 0,
+                folders: 0,
+                bytes: 0,
+                largest: vec![],
+                left_out: Listed::default(),
+                included: [].into(),
+                git: false,
+                starts_programs: Listed::default(),
+                already_open: false,
+            },
+            minutes: 60,
+            approval: Approval {
+                passkey: "p".to_owned(),
+                nonce: "00".to_owned(),
+                assertion: "{}".to_owned(),
+            },
+            place,
+            owner: seen.uid,
+            group: seen.gid,
+        }
+    }
+
+    fn try_open(&self, write: bool, names: &Names) -> Result<Undo, OpenError> {
+        let top = open_real(self.folder.to_str().unwrap()).unwrap();
+        let (_, before) = survey(&top, &self.who(), write, names, false)?;
+        self.folders.open(self.loan(write, 1), top, before, names)
+    }
+
+    fn open(&self, write: bool) -> Undo {
+        self.try_open(write, &Names::default()).unwrap()
+    }
+
+    fn command(&self, script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script])
+            .uid(self.ai)
+            .gid(self.ai)
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        c
+    }
+
+    /// Runs a shell script as the AI, with `$P` for the place where it finds the folder and `$F` for the real one.
+    fn ai(&self, script: &str) -> Option<String> {
+        let place = self.folders.places.join("agent/site");
+        let o = self
+            .command(script)
+            .env("P", place)
+            .env("F", &self.folder)
+            .env("OUT", self.dir.path().join("out"))
+            .output()
+            .unwrap();
+        o.status
+            .success()
+            .then(|| String::from_utf8(o.stdout).unwrap())
+    }
+
+    /// Runs a shell script as Sam in the folder.
+    fn sam(&self, script: &str) -> bool {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .uid(SAM)
+            .gid(TEAM)
+            .current_dir(&self.folder)
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    fn start(&self, script: &str) -> Child {
+        let place = self.folders.places.join("agent/site");
+        let c = self
+            .command(&format!("{script}; exec sleep 60"))
+            .env("P", place)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        c
+    }
+}
+
+fn end(u: &mut Undo) -> kh_hostd::folders::Ended {
+    u.end(&mut || Ok(())).unwrap()
+}
+
+#[test]
+fn a_loan_leaves_everything_as_it_was() {
+    if !root() {
+        return;
+    }
+    for write in [false, true] {
+        let w = World::new();
+        let before = state(&w.folder);
+        assert_eq!(w.ai("cat $F/index.html"), None, "the home is closed");
+        let mut u = w.open(write);
+        assert_eq!(w.ai("cat $P/index.html").unwrap(), "hello");
+        assert_eq!(w.ai("cat $P/private.txt").unwrap(), "for sam");
+        assert_eq!(w.ai("$P/run.sh").unwrap(), "ran\n");
+        assert_eq!(w.ai("cat $P/css/main.css").unwrap(), "body {}");
+        for closed in [".env", "server.txt", ".aws/config"] {
+            assert_eq!(w.ai(&format!("cat $P/{closed}")), None, "{closed}");
+        }
+        assert_eq!(w.ai("ls $P/.aws"), None);
+        assert_eq!(w.ai("cat $F/index.html"), None, "the home stays closed");
+        assert_eq!(w.ai("echo x >> $P/index.html").is_some(), write);
+        assert_eq!(w.ai("echo x > $P/new").is_some(), write);
+        // Nobody else got more than before.
+        let other = Command::new("cat")
+            .arg(w.folders.places.join("agent/site/index.html"))
+            .uid(w.ai + 1000)
+            .gid(w.ai + 1000)
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!other.success());
+
+        let done = end(&mut u);
+        assert_eq!((done.handed_over, done.gone), (u32::from(write), 0));
+        assert_eq!(w.ai("ls $P"), None);
+        let mut after = state(&w.folder);
+        if write {
+            let (mode, uid, gid, r) = after.remove(Path::new("new")).unwrap();
+            assert_eq!((mode & 0o7777, uid, gid), (0o644, SAM, TEAM));
+            assert_eq!((r.access, r.default), (None, None));
+        }
+        assert_eq!(after, before);
+        assert!(w.folders.all().unwrap().is_empty());
+        assert!(!w.folders.places.join("agent/site").exists());
+    }
+}
+
+#[test]
+fn what_is_named_in_the_request_is_lent_too() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let names = |p: &str| Names {
+        included: [p.to_owned()].into(),
+        ..Names::default()
+    };
+    let mut u = w.try_open(false, &names(".env")).unwrap();
+    assert_eq!(w.ai("cat $P/.env").unwrap(), "TOKEN=abc");
+    assert_eq!(w.ai("cat $P/server.txt"), None);
+    end(&mut u);
+    let mut u = w.try_open(false, &names("server.txt")).unwrap();
+    assert!(w.ai("cat $P/server.txt").is_some());
+    end(&mut u);
+    // Its folder is left out, or it isn't there.
+    for p in [".aws/config", "nothing", "../sam"] {
+        assert_eq!(w.look(false, &names(p)).unwrap_err().rule, "not_included");
+    }
+    // The owner's own names.
+    let more = Names {
+        more: ["*.css".to_owned()].into(),
+        ..Names::default()
+    };
+    let found = w.look(false, &more).unwrap();
+    assert_eq!(found.left_out.count, 4);
+    assert!(found.left_out.first.contains(&"css/main.css".to_owned()));
+}
+
+#[test]
+fn what_the_request_says_about_the_folder_is_true() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let f = w.look(true, &Names::default()).unwrap();
+    assert_eq!((f.files, f.folders), (8, 2));
+    assert_eq!(f.left_out.first, [".aws", ".env", "server.txt"]);
+    assert_eq!(f.starts_programs.first, ["run.sh"]);
+    assert!(!f.git && !f.already_open);
+    assert_eq!(f.largest[0].path, "server.txt");
+    mkdir(&w.folder.join("sub"), 0o755);
+    mkdir(&w.folder.join("sub/.git"), 0o755);
+    write(&w.folder.join("sub/a\u{202e}b"), "", 0o644);
+    write(&w.folder.join("sub/.env"), "", 0o644);
+    write(&w.folder.join("sub/Makefile"), "", 0o644);
+    let f = w.look(true, &Names::default()).unwrap();
+    assert!(f.git);
+    assert!(f.starts_programs.first.contains(&"sub/Makefile".to_owned()));
+    let top = open_real(w.folder.to_str().unwrap()).unwrap();
+    let s = survey(&top, &w.who(), true, &Names::default(), true).unwrap();
+    assert!(s.0.already_open, "everyone can read index.html");
+    assert!(!reachable(&w.who(), w.folder.to_str().unwrap()).unwrap());
+    fs::set_permissions(w.dir.path().join("sam"), Permissions::from_mode(0o751)).unwrap();
+    assert!(reachable(&w.who(), w.folder.to_str().unwrap()).unwrap());
+}
+
+#[test]
+fn folders_that_would_reach_further_are_refused() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let f = &w.folder;
+    // Root's files, and programs with someone else's rights: only for reading.
+    fs::write(f.join("roots"), "").unwrap();
+    assert_eq!(w.rule(true), "root_owned");
+    w.look(false, &Names::default()).unwrap();
+    fs::remove_file(f.join("roots")).unwrap();
+    write(&f.join("suid"), "", 0o4755);
+    fs::set_permissions(f.join("suid"), Permissions::from_mode(0o4755)).unwrap();
+    assert_eq!(w.rule(true), "setuid");
+    w.look(false, &Names::default()).unwrap();
+    fs::remove_file(f.join("suid")).unwrap();
+    // A second name outside, and then both inside.
+    fs::hard_link(f.join("index.html"), w.dir.path().join("sam/other")).unwrap();
+    assert_eq!(w.rule(false), "linked_outside");
+    fs::rename(w.dir.path().join("sam/other"), f.join("css/other")).unwrap();
+    w.look(true, &Names::default()).unwrap();
+    // One of the names is a secret's.
+    fs::hard_link(f.join("index.html"), f.join("id_rsa")).unwrap();
+    let mut u = w.open(true);
+    assert_eq!(w.ai("cat $P/index.html"), None);
+    end(&mut u);
+    // A home folder.
+    mkdir(&f.join(".config"), 0o755);
+    assert_eq!(w.rule(false), "home_folder");
+    fs::remove_dir(f.join(".config")).unwrap();
+    // A device, and another mount.
+    let dev = rustix::fs::makedev(1, 3);
+    rustix::fs::mknodat(
+        CWD,
+        f.join("css/null"),
+        FileType::CharacterDevice,
+        Mode::RUSR,
+        dev,
+    )
+    .unwrap();
+    assert_eq!(w.rule(false), "device");
+    fs::remove_file(f.join("css/null")).unwrap();
+    let mount = f.join("css");
+    rustix::mount::mount_bind(w.dir.path(), &mount).unwrap();
+    assert_eq!(w.rule(false), "mount_inside");
+    rustix::mount::unmount(&mount, rustix::mount::UnmountFlags::DETACH).unwrap();
+    // It is the AI's already.
+    chown(f, Some(w.ai), None).unwrap();
+    assert_eq!(w.rule(false), "own_folder");
+}
+
+#[test]
+fn links_and_dots_lead_nowhere() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let sam = w.dir.path().join("sam");
+    symlink(&sam, w.dir.path().join("door")).unwrap();
+    assert!(open_real(w.dir.path().join("door/site").to_str().unwrap()).is_err());
+    let top = open_real(sam.to_str().unwrap()).unwrap();
+    open_inside(&top, "site/css").unwrap();
+    symlink("site", sam.join("inner")).unwrap();
+    for p in ["../sam/site", "inner", "inner/css", "/etc", "site/../../x"] {
+        assert!(open_inside(&top, p).is_err(), "{p}");
+    }
+    // A link in the folder is left alone, and so is what it leads to.
+    let mut u = w.open(true);
+    assert_eq!(w.ai("echo x >> $P/link"), None);
+    end(&mut u);
+    let passwd = Seen::of(open_real("/etc").unwrap()).unwrap();
+    assert_eq!(passwd.uid, 0);
+}
+
+#[test]
+fn nothing_gets_out_through_the_mount() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let out = w.dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    chown(&out, Some(w.ai), None).unwrap();
+    let mut u = w.open(true);
+    assert_eq!(w.ai("ln $P/index.html $OUT/a"), None);
+    assert_eq!(w.ai("echo x > $P/own && ln $P/own $OUT/b"), None);
+    // What it makes runs as nobody but itself, also during the loan.
+    assert!(w.ai("cp /bin/sh $P/sh && chmod 6755 $P/sh").is_some());
+    end(&mut u);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    let m = fs::metadata(w.folder.join("sh")).unwrap();
+    assert_eq!((m.uid(), m.mode() & 0o7777), (SAM, 0o755));
+}
+
+#[test]
+fn both_can_work_in_the_folder() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let before = state(&w.folder);
+    let mut u = w.open(true);
+    w.ai("umask 077; mkdir $P/made && echo ai > $P/made/a && echo ai > $P/b")
+        .unwrap();
+    assert!(w.sam("cat made/a && echo sam >> made/a && echo sam > made/c && echo sam > d"));
+    assert_eq!(
+        w.ai("cat $P/made/a $P/made/c $P/d").unwrap(),
+        "ai\nsam\nsam\nsam\n"
+    );
+    // Sam changes some rights, removes a file, and puts another in its place.
+    assert!(
+        w.sam("chmod 600 index.html && chmod 750 css && rm private.txt && echo n > private.txt")
+    );
+    // The AI makes its files as closed or as open as it can.
+    w.ai("chmod 000 $P/b; chmod 777 $P/made; echo x > $P/e; chmod 666 $P/e")
+        .unwrap();
+    let done = end(&mut u);
+    assert_eq!(done.handed_over, 4);
+    assert_eq!(done.gone, 1);
+    let mut after = state(&w.folder);
+    let mode = |p: &str| {
+        let (mode, uid, _, r) = &after[Path::new(p)];
+        assert_eq!((uid, &r.access, &r.default), (&SAM, &None, &None), "{p}");
+        mode & 0o7777
+    };
+    assert_eq!(mode("index.html"), 0o600);
+    assert_eq!(mode("css") & 0o777, 0o750);
+    assert_eq!((mode("b"), mode("e"), mode("made")), (0o600, 0o644, 0o755));
+    for p in ["made/a", "made/c", "d", "private.txt"] {
+        assert_eq!(mode(p) & 0o002, 0, "{p}");
+    }
+    for p in ["b", "e", "d", "made", "made/a", "made/c"] {
+        after.remove(Path::new(p)).unwrap();
+    }
+    for p in ["index.html", "css", "private.txt"] {
+        assert!(after.remove(Path::new(p)).is_some());
+    }
+    assert!(after.iter().all(|(p, s)| before[p] == *s));
+}
+
+#[test]
+fn a_helper_that_died_can_be_followed_by_one_that_takes_it_back() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let before = state(&w.folder);
+    let u = w.open(true);
+    w.ai("echo x > $P/new").unwrap();
+    let id = u.loan.doc.id;
+    drop(u);
+    // Half of it was undone, and a line was cut off.
+    let half = open_real(w.folder.join("css").to_str().unwrap()).unwrap();
+    before[Path::new("css")].3.write(&half, true).unwrap();
+    let file = w.folders.records.join(format!("{id}.loan"));
+    let mut text = fs::read(&file).unwrap();
+    let whole = text.len();
+    text.extend(b"{\"path\":\"");
+    fs::write(&file, &text).unwrap();
+    assert_eq!(w.folders.all().unwrap(), [id]);
+    let mut u = w.folders.load(id).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().len(), whole as u64);
+    // Another folder in its place is not touched.
+    let aside = w.dir.path().join("sam/aside");
+    fs::rename(&w.folder, &aside).unwrap();
+    mkdir(&w.folder, 0o755);
+    assert_eq!(
+        w.folders.load(id).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    // The one that is open already goes with the folder.
+    let done = end(&mut u);
+    assert_eq!(done.handed_over, 1);
+    let mut after = state(&aside);
+    after.remove(Path::new("new")).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn closing_and_opening_again_forgets_nothing() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let before = state(&w.folder);
+    let mut u = w.open(true);
+    w.ai("echo x > $P/new; mkdir $P/dir").unwrap();
+    u.close().unwrap();
+    assert_eq!(w.ai("cat $P/index.html"), None);
+    // Closing twice is closing once.
+    u.close().unwrap();
+    write(&w.folder.join("sams"), "sam", 0o600);
+    u.reopen(&Names::default()).unwrap();
+    assert_eq!(w.ai("cat $P/new $P/sams").unwrap(), "x\nsam");
+    w.ai("echo y > $P/dir/more").unwrap();
+    let mut u = w.folders.load(u.loan.doc.id).unwrap();
+    let done = end(&mut u);
+    assert_eq!(done.handed_over, 3);
+    let mut after = state(&w.folder);
+    for p in ["new", "dir", "dir/more"] {
+        let (_, uid, _, r) = after.remove(Path::new(p)).unwrap();
+        assert_eq!((uid, r.access, r.default), (SAM, None, None), "{p}");
+    }
+    let (mode, _, _, r) = after.remove(Path::new("sams")).unwrap();
+    assert_eq!((mode & 0o7777, r.access), (0o600, None));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn programs_with_an_open_file_end_and_others_go_on() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let mut u = w.open(true);
+    let mut reads = w.start("exec 3< $P/index.html");
+    let mut writes = w.start("exec 3> $P/own; rm $P/own; exec 4>> $P/css/main.css");
+    let mut there = w.start("cd $P");
+    let mut else_where = w.start("true");
+    let done = end(&mut u);
+    assert_eq!(done.programs_ended, 2);
+    for c in [&mut reads, &mut writes] {
+        assert_eq!(c.wait().unwrap().signal(), Some(9));
+    }
+    for c in [&mut there, &mut else_where] {
+        assert!(c.try_wait().unwrap().is_none());
+        let stat = fs::read_to_string(format!("/proc/{}/status", c.id())).unwrap();
+        assert!(stat.contains("State:\tS"), "it goes on: {stat}");
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_very_deep_folder_of_the_ai_is_taken_back_too() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let mut u = w.open(true);
+    // Deeper than a path can be long, and than a process usually has handles.
+    w.ai("cd $P; i=0; while [ $i -lt 1500 ]; do mkdir dddddd && cd -P dddddd 2>/dev/null || exit 1; i=$((i+1)); done")
+        .unwrap();
+    let done = end(&mut u);
+    assert_eq!(done.handed_over, 1500);
+    Command::new("rm")
+        .arg("-rf")
+        .arg(&w.folder)
+        .status()
+        .unwrap();
+}
+
+#[test]
+fn a_failure_on_the_way_opens_nothing() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let before = state(&w.folder);
+    let top = open_real(w.folder.to_str().unwrap()).unwrap();
+    let names = Names::default();
+    let (_, list) = survey(&top, &w.who(), true, &names, false).unwrap();
+    // Something comes in after the survey that can't be lent.
+    fs::write(w.folder.join("roots"), "").unwrap();
+    let e = w
+        .folders
+        .open(w.loan(true, 1), top, list, &names)
+        .unwrap_err();
+    assert!(matches!(e, OpenError::Refused(r) if r.rule == "root_owned"));
+    fs::remove_file(w.folder.join("roots")).unwrap();
+    assert_eq!(state(&w.folder), before);
+    assert!(w.folders.all().unwrap().is_empty());
+}
+
+#[test]
+fn what_the_machine_runs_by_itself_is_not_lent_for_writing() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let units = w.dir.path().join("units");
+    fs::create_dir_all(units.join("x.service.d")).unwrap();
+    let folder = w.folder.to_str().unwrap();
+    let mut section = Section::empty(HostId::from_parts(1, [1; 10]).unwrap());
+    let places = [units.clone()];
+    let check = |s: &Section| check_not_run(folder, "agent", s, &places);
+    symlink(&w.folder, w.dir.path().join("www")).unwrap();
+    let www = w.dir.path().join("www");
+    let unit = units.join("x.service.d/a.conf");
+    for (text, named) in [
+        ("ExecStart=/usr/bin/true".to_owned(), false),
+        (format!("# ExecStart={folder}/run.sh"), false),
+        (format!("ExecStart=-{folder}/run.sh"), true),
+        (format!("WorkingDirectory={folder}"), true),
+        (
+            format!("ExecStart=/bin/sh -c 'cd {folder}&&./run.sh'"),
+            true,
+        ),
+        (format!("ExecStart={}/run.sh", www.display()), true),
+        (format!("ExecStart={folder}s/run.sh"), false),
+    ] {
+        fs::write(&unit, &text).unwrap();
+        assert_eq!(check(&section).is_err(), named, "{text}");
+    }
+    let task = serde_json::json!({
+        "title": "Build", "program": "/usr/bin/make", "args": ["-C", folder], "inputs": {}, "timeout_secs": 60,
+    });
+    section
+        .tasks
+        .insert("build".to_owned(), serde_json::from_value(task).unwrap());
+    let e = check(&section).unwrap_err();
+    assert_eq!(e.rule, "runs_by_itself");
+    assert!(e.message.contains("the task build"));
+}
+
+#[test]
+fn an_open_file_on_its_way_through_a_socket_counts() {
+    // Python is on every Ubuntu machine. Without it there is no short way to leave a file in a socket.
+    if !root() || Command::new("python3").arg("-V").output().is_err() {
+        return;
+    }
+    let w = World::new();
+    let mut u = w.open(true);
+    let program = "import os,socket,sys,time\n\
+                   a,b=socket.socketpair()\n\
+                   f=os.open(sys.argv[1],os.O_RDWR)\n\
+                   socket.send_fds(a,[b'x'],[f])\n\
+                   os.close(f)\n\
+                   time.sleep(60)\n";
+    fs::write(w.dir.path().join("send.py"), program).unwrap();
+    let file = w.folders.places.join("agent/site/index.html");
+    let mut c = Command::new("python3")
+        .args(["-I"])
+        .args([&w.dir.path().join("send.py"), &file])
+        .uid(w.ai)
+        .gid(w.ai)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(c.try_wait().unwrap().is_none());
+    assert_eq!(end(&mut u).programs_ended, 1);
+    assert_eq!(c.wait().unwrap().signal(), Some(9));
+}
+
+#[test]
+fn programs_are_frozen_while_it_looks_and_go_on_afterwards() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let group = Cgroups::new();
+    let mut u = w.open(true);
+    let held = w.start("exec 3< $P/index.html");
+    let free = w.start("true");
+    for c in [&held, &free] {
+        fs::write(group.0.join("cgroup.procs"), c.id().to_string()).unwrap();
+    }
+    assert_eq!(end(&mut u).programs_ended, 1);
+    let frozen = || {
+        fs::read_to_string(group.0.join("cgroup.events"))
+            .unwrap()
+            .contains("frozen 1")
+    };
+    assert!(!frozen());
+    let list = w.folders.freezer().list;
+    assert!(!list.exists());
+    // With someone else's program beside it, nothing is frozen, and the file is found all the same.
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    fs::write(group.0.join("cgroup.procs"), other.id().to_string()).unwrap();
+    let mut u = w.open(true);
+    let mut again = w.start("exec 3< $P/index.html");
+    fs::write(group.0.join("cgroup.procs"), again.id().to_string()).unwrap();
+    let uids = Uids::of("agent", w.ai).unwrap();
+    assert!(!only(&group.0, &uids));
+    assert_eq!(end(&mut u).programs_ended, 1);
+    again.wait().unwrap();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(only(&group.0, &uids));
+    // A helper that died in the middle.
+    fs::write(group.0.join("cgroup.freeze"), "1").unwrap();
+    while !frozen() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    fs::write(&list, group.0.to_str().unwrap()).unwrap();
+    w.folders.freezer().thaw().unwrap();
+    while frozen() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for mut c in [held, free] {
+        let _ = c.kill();
+        c.wait().unwrap();
+    }
+}

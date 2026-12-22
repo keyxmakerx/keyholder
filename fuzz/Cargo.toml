@@ -76,6 +76,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "access_list"
+path = "fuzz_targets/access_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audit_records"
 path = "fuzz_targets/audit_records.rs"
 test = false

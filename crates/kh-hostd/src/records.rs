@@ -154,7 +154,7 @@ pub(crate) fn open(path: &Path, flags: OFlags) -> io::Result<File> {
     Ok(f)
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
