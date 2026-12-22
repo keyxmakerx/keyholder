@@ -58,10 +58,8 @@ Each archive also has its own bundle, so `cosign verify-blob <archive> --bundle 
 without `SHA256SUMS`.
 
 `clients.json` holds the SHA-256 of each unpacked `kh` binary. The server image carries the same list and serves
-it at `GET /api/v1/client`. When the owner turns on enforcement, `kh` hashes itself at start and refuses to run
-`kh run` or `kh get` if its hash is not on the server's list. That catches a modified or corrupted binary. It
-does not stop an attacker who can already replace `kh` and bypass its check, which is why the signature check
-above matters more.
+it at `GET /api/v1/client`. Since 0.2.0 `kh` receives no value, so it no longer checks its
+own hash against the list; the signature check above is what tells you a binary is genuine.
 
 ## What this protects against, and what it does not
 

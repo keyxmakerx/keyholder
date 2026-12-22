@@ -329,14 +329,6 @@ async fn rotate_retry_reopen_and_resume() {
         .unwrap();
     let loan = a["loan"].as_str().unwrap().to_owned();
     let key = a["key"].as_str().unwrap().to_owned();
-    let read = agent
-        .post(
-            "/api/v1/read",
-            &json!({ "key": "grafana/api_key", "reason": REASON }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
 
     // While the key is out, its value can't be replaced: the step-up is refused at its start.
     let e = owner
@@ -364,8 +356,8 @@ async fn rotate_retry_reopen_and_resume() {
     let now = page(&mut owner, "/").await;
     at(&now, note);
     at(&now, &format!(r#"action="/loans/{loan}/retry""#));
-    at(&now, &format!(r#"href="/keys/{key}/replace""#));
-    at(&now, "used, consider rotating");
+    // The loan was never read, since no route hands out a value, so Now asks for no rotation.
+    assert!(!now.contains("used, consider rotating"));
 
     let r = owner
         .browser
@@ -401,10 +393,8 @@ async fn rotate_retry_reopen_and_resume() {
     at(&card, "You invited this retry.");
     assert!(at(&card, "This is its claim") < at(&card, note));
 
-    // Replace the value, from Now: a passkey signs the key's facts, the value comes only with
+    // Replace the value: a passkey signs the key's facts, the value comes only with
     // the finish, and the key no longer counts as seen.
-    let now = page(&mut owner, "/").await;
-    at(&now, &format!(r#"href="/keys/{key}/replace""#));
     let replace = page(&mut owner, &format!("/keys/{key}/replace")).await;
     at(&replace, "Replace with passkey");
     let (_, fin) = owner
@@ -647,7 +637,7 @@ async fn add_a_key_and_replace_its_value() {
     assert!(e.to_string().contains("out on a loan"), "{e}");
     assert_eq!(s.vault.value(&key).as_deref(), Some("forge-value-1-2f9c"));
 
-    // Taken back, replaced, and the next loan reads the new value.
+    // Taken back, replaced, and the next loan is of the new value.
     let r = owner
         .browser
         .post_form(&format!("/loans/{loan}/take-back"), &[])
@@ -686,16 +676,7 @@ async fn add_a_key_and_replace_its_value() {
         .unwrap();
     let rid = r.json().unwrap()["id"].as_str().unwrap().to_owned();
     owner.approve(&rid, 600, 1).await.unwrap();
-    let read = agent
-        .post(
-            "/api/v1/read",
-            &json!({ "key": "forge/deploy", "reason": REASON }),
-        )
-        .await
-        .unwrap()
-        .ok_json()
-        .unwrap();
-    assert_eq!(read["fields"]["value"], "forge-value-2-8d1e");
+    assert_eq!(s.vault.value(&key).as_deref(), Some("forge-value-2-8d1e"));
 
     // No value is in any event.
     let events: Vec<String> = sqlx::query_scalar("SELECT data FROM events")

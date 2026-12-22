@@ -152,27 +152,26 @@ async fn ask_approve_read_return() {
     assert_eq!(got["loan"]["state"], "active");
     assert_eq!(got["key"]["name"], "grafana-reader");
 
+    // The value is never handed to the agent: the old read route answers 410 and reads nothing.
     let read = agent
         .post(
             "/api/v1/read",
             &json!({
                 "key": "grafana-reader",
                 "reason": REASON,
-                "argv": ["curl", "-H", format!("Authorization: Bearer {VALUE}"), "https://grafana.lab/api"],
+                "argv": ["curl", "https://grafana.lab/api"],
             }),
         )
         .await
         .unwrap();
-    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert_eq!(read.status, StatusCode::GONE, "{}", read.body);
     assert_eq!(read.headers["cache-control"], "no-store");
-    let out = read.json().unwrap();
-    assert_eq!(out["fields"], json!({ "value": VALUE }));
-    assert_eq!(out["kind"], "api_key");
-    assert_eq!(out["use"]["n"], 1);
-    assert_eq!(out["loan"]["uses_left"], 1);
-    let loan = out["loan"]["id"].as_str().unwrap().to_owned();
+    assert!(!read.body.contains(VALUE));
+    assert_eq!(read.json().unwrap()["error"]["code"], "values_not_given");
+    assert_eq!(s.vault.reads(), 0);
+    let loan = got["loan"]["id"].as_str().unwrap().to_owned();
 
-    // Give it back: the token is revoked, and the key can't be read any more.
+    // Give it back: the token is revoked.
     let ret = agent
         .post(&format!("/api/v1/loans/{loan}/return"), &json!({}))
         .await
@@ -189,15 +188,6 @@ async fn ask_approve_read_return() {
     assert_eq!(again.status, StatusCode::CONFLICT);
     assert_eq!(again.json().unwrap()["error"]["code"], "loan_ended");
     assert_eq!(again.json().unwrap()["error"]["loan"]["id"], loan.as_str());
-    let r = agent
-        .post(
-            "/api/v1/read",
-            &json!({ "key": "grafana-reader", "reason": REASON }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.status, StatusCode::CONFLICT);
-    assert_eq!(r.json().unwrap()["error"]["code"], "no_usable_loan");
 
     // An existing key, once it is in scope, with lowered terms.
     owner
@@ -241,14 +231,6 @@ async fn ask_approve_read_return() {
     assert_eq!(field("identity_name").as_deref(), Some("CI bot"));
     assert_eq!(field("key_name").as_deref(), Some("grafana-reader"));
     assert_eq!(field("uses").as_deref(), Some("1"));
-    let r = agent
-        .post("/api/v1/read", &json!({ "key": key_id, "reason": REASON }))
-        .await
-        .unwrap()
-        .ok_json()
-        .unwrap();
-    assert_eq!(r["loan"]["state"], "ended");
-    assert_eq!(r["loan"]["end_reason"], "spent");
 
     // Cancelling a decided request changes nothing and says what it is.
     let c = agent

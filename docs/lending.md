@@ -24,6 +24,11 @@ the sweep every 5 seconds: expiry of loans and requests, and the revocation queu
 
 ## The agent API
 
+No answer on `/api/v1` ever holds a stored value. `POST /api/v1/read`, which returned one until 0.1.0-beta.2,
+answers `410 values_not_given` to every call and reads nothing; a loan will be used through the broker instead.
+`crates/kh-noleak/tests/agent_api.rs` calls every operation in the contract with marker values in the vault and
+fails if one appears in an answer.
+
 `/api/v1` takes an identity's `kh_` bearer token and nothing else: cookies are stripped before these routes,
 and bearer tokens before the UI. Bodies are JSON with no unknown fields, at most 16 KiB, read by the API itself
 so every failure keeps the contract's error shape. Every answer is `Cache-Control: no-store`.

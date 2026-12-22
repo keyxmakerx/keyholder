@@ -18,7 +18,7 @@ use std::time::Duration;
 use kh_server::config::Config;
 use kh_server::web::{App, router};
 use kh_testkit::{FakeVault, Owner, open_ceiling};
-use serde_json::{Value, json};
+use serde_json::Value;
 use url::Url;
 
 const WHY: &str = "Export the uptime dashboards for the backup";
@@ -42,17 +42,6 @@ async fn server() -> Server {
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     let mut cfg = Config::new(&origin, "127.0.0.1:0", data.clone()).unwrap();
-
-    // Publish this build's hash the way a release's clients.json does.
-    let clients = dir.path().join("clients.json");
-    let hash =
-        kh_cli::selfhash::file_sha256(std::path::Path::new(env!("CARGO_BIN_EXE_kh"))).unwrap();
-    std::fs::write(
-        &clients,
-        json!({"clients": [{"version": "0.0.0", "target": "test", "sha256": hash}]}).to_string(),
-    )
-    .unwrap();
-    cfg.clients_file = Some(clients);
 
     let store = kh_server::db::open(&cfg.database_path()).await.unwrap();
     let real_vault = match std::env::var("KH_TEST_VAULT_ADDR") {
@@ -220,76 +209,17 @@ async fn kh_against_the_real_server() {
         text(&o.stdout)
     );
 
-    // Use 1: kh run, by name. The child gets the whole value; the output is masked.
-    let o = kh(
-        &s,
-        &token,
-        &[
-            "run",
-            "grafana-reader",
-            "--why",
-            WHY,
-            "--",
-            "sh",
-            "-c",
-            r#"echo "v=$KH_SECRET n=${#KH_SECRET}""#,
-        ],
-    )
-    .await;
-    assert!(o.status.success(), "{}", text(&o.stderr));
-    let out = text(&o.stdout);
-    assert_eq!(out.trim(), format!("v=[masked by kh] n={}", VALUE.len()));
-    assert!(!text(&o.stderr).contains(VALUE));
-    assert!(
-        text(&o.stderr).contains("use 1 of loan"),
-        "{}",
-        text(&o.stderr)
-    );
-
-    // Use 2: kh get by id, to a new 0600 file.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("grafana.key");
-    let p = path.to_str().unwrap();
-    let o = kh(&s, &token, &["get", &key_id, "--why", WHY, "--to-file", p]).await;
-    assert!(o.status.success(), "{}", text(&o.stderr));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), VALUE);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+    // There is no way to use the loan from kh: no command receives a value.
+    for cmd in ["run", "get", "read", "show"] {
+        let o = kh(&s, &token, &[cmd, "grafana-reader", "--why", WHY]).await;
+        assert_eq!(o.status.code(), Some(2), "{cmd}");
+        assert!(!text(&o.stdout).contains(VALUE), "{cmd}");
+        assert!(!text(&o.stderr).contains(VALUE), "{cmd}");
     }
-    // The same path again is refused before a use is spent.
-    let o = kh(&s, &token, &["get", &key_id, "--why", WHY, "--to-file", p]).await;
-    assert_eq!(o.status.code(), Some(2));
-
-    // Use 3, then the loan is spent and the server refuses a fourth.
-    let o = kh(
-        &s,
-        &token,
-        &["run", "grafana-reader", "--why", WHY, "--", "true"],
-    )
-    .await;
-    assert!(o.status.success(), "{}", text(&o.stderr));
-    let o = kh(
-        &s,
-        &token,
-        &["run", "grafana-reader", "--why", WHY, "--", "true"],
-    )
-    .await;
-    assert_eq!(o.status.code(), Some(77), "{}", text(&o.stderr));
-    assert!(
-        text(&o.stderr).contains("no_usable_loan"),
-        "{}",
-        text(&o.stderr)
-    );
-
     let status = json_out(&kh(&s, &token, &["status", "--json"]).await);
+    assert!(!status.to_string().contains(VALUE), "{status}");
     let loan = &status["loans"][0];
-    assert_eq!(loan["state"], "ended", "{status}");
-    assert_eq!(loan["end_reason"], "spent", "{status}");
+    assert_eq!(loan["state"], "active", "{status}");
 
     // The existing key, now in scope: over the ceiling is refused with its rule.
     owner
@@ -314,7 +244,7 @@ async fn kh_against_the_real_server() {
     assert_eq!(o.status.code(), Some(77));
     assert!(text(&o.stderr).contains("too_long"), "{}", text(&o.stderr));
 
-    // The key did not work: report the spent loan, once.
+    // The key did not work: report the loan, once. That ends it.
     let spent = loan["id"].as_str().unwrap().to_owned();
     let note = format!("Grafana answered 401 to the dashboard export on {spent}");
     let note = note.as_str();
@@ -367,22 +297,6 @@ async fn kh_against_the_real_server() {
     assert_eq!(req["retry_of"], first_rid.as_str());
     let rid = req["id"].as_str().unwrap().to_owned();
     owner.approve(&rid, 300, 1).await.unwrap();
-    let o = kh(
-        &s,
-        &token,
-        &[
-            "run",
-            "grafana-reader",
-            "--why",
-            WHY,
-            "--",
-            "sh",
-            "-c",
-            r#"test -n "$KH_SECRET""#,
-        ],
-    )
-    .await;
-    assert!(o.status.success(), "{}", text(&o.stderr));
     // The invitation was used: a second retry is not invited.
     let o = kh(&s, &token, &retry).await;
     assert_eq!(o.status.code(), Some(77));
@@ -443,22 +357,6 @@ async fn kh_against_the_real_server() {
         back["revocation"].as_str().unwrap()
     };
     assert_eq!(back["revocation"], expected);
-    let o = kh(
-        &s,
-        &token,
-        &[
-            "run",
-            "grafana-reader",
-            "--loan",
-            &loan_id,
-            "--why",
-            WHY,
-            "--",
-            "true",
-        ],
-    )
-    .await;
-    assert_eq!(o.status.code(), Some(77), "{}", text(&o.stderr));
 
     // A token the server does not know.
     let o = kh(&s, "kh_not-a-real-token", &["status"]).await;

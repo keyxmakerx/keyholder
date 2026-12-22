@@ -12,8 +12,8 @@ use kh_core::event::Actor;
 use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId};
 use kh_lend::{
     AddKey, ApprovalInput, Approved, AuthOutcome, Backend, Caller, DrainReport, Halt, KeyRequest,
-    LendError, Lender, LoanView, NewKeyRequest, ProofId, ReadInput, ReadOutput, RequestView,
-    RetryInvitation, Revocation, ShutdownReport, Status, WhoAmI,
+    LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
+    ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use sqlx::SqliteConnection;
@@ -47,8 +47,6 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     ) -> R<'_, RequestView>;
     /// `DELETE /api/v1/requests/{id}`.
     fn cancel_request(&self, identity: IdentityId, id: RequestId) -> R<'_, RequestView>;
-    /// `POST /api/v1/read`.
-    fn read(&self, identity: IdentityId, input: ReadInput) -> R<'_, ReadOutput>;
     /// `POST /api/v1/loans/{id}/return`.
     fn return_loan(&self, identity: IdentityId, loan: LoanId) -> R<'_, (LoanView, Revocation)>;
     /// `POST /api/v1/loans/{id}/report`: the key did not work.
@@ -146,9 +144,6 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     }
     fn cancel_request(&self, identity: IdentityId, id: RequestId) -> R<'_, RequestView> {
         Box::pin(Lender::cancel_request(self, identity, id))
-    }
-    fn read(&self, identity: IdentityId, input: ReadInput) -> R<'_, ReadOutput> {
-        Box::pin(Lender::read(self, identity, input))
     }
     fn return_loan(&self, identity: IdentityId, loan: LoanId) -> R<'_, (LoanView, Revocation)> {
         Box::pin(Lender::return_loan(self, identity, loan))
