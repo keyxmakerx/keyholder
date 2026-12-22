@@ -136,6 +136,10 @@ sleep 6 # what the tests above did must be old by the time this one starts looki
 KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root KH_TEST_VAULT_TOKEN_FILE=$work/lending \
   KH_TEST_VAULT_AUDIT_FILE=$work/audit.log \
   cargo test --locked -p kh-server --test audit_match
+sleep 6
+KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_TOKEN_FILE=$work/lending \
+  KH_TEST_VAULT_AUDIT_FILE=$work/audit.log \
+  cargo test --locked -p kh-noleak --test broker_audit
 kill "$mirror" 2>/dev/null || true; mirror=
 
 echo "== no-leak scenario against $target, including the vault's audit log"
