@@ -178,6 +178,10 @@ const ALARM_PATHS: &[&str] = &[
     "/var/lib/kh-hostd",
     "/var/log/kh-hostd",
     "/run/kh-hostd",
+    "/usr/local/sbin/kh-hostd",
+    "/usr/local/sbin/kh-hostd-net",
+    "/etc/systemd/system/kh-hostd.service",
+    "/etc/systemd/system/kh-hostd.service.d",
 ];
 
 /// Why a command is refused before anyone sees it.
