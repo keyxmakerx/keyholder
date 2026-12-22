@@ -468,9 +468,11 @@ paths:
     post:
       tags: [root]
       operationId: hostReport
-      summary: What the machine accepted, and whether its disk is nearly full
+      summary: What the machine accepted, whether its disk is nearly full, and whether it records
       description: |
-        For the machine's page. It changes nothing about what may run.
+        The helper sends this at least once a minute, when recording stops or works again, and right before each run.
+        Nothing starts as root on a machine whose last word about its recording isn't `on` or is over 5 minutes old.
+        Nothing else in it changes what may run.
       security:
         - hostToken: []
       requestBody:
@@ -492,6 +494,43 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/activity:
+    post:
+      tags: [root]
+      operationId: hostActivity
+      summary: One summary of what the AIs' accounts did on the machine
+      description: |
+        Sent about once a minute while anything happens. The same batch may be sent again. A number that doesn't follow
+        the last one, or that belongs to another batch, is refused with `batch_out_of_order`, and the owner is alerted.
+        No route returns what is stored here.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivityBatch"
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/requests:
     post:
@@ -633,7 +672,8 @@ paths:
       operationId: startRoot
       summary: Record that a run is about to start
       description: |
-        The helper starts nothing unless this succeeds. A run starts once, at most 15 minutes after it was asked for.
+        The helper starts nothing unless this succeeds. A run starts once, at most 15 minutes after it was asked for,
+        and only while the machine says that it records. Otherwise the code is `recording_stopped`.
       security:
         - hostToken: []
       responses:
@@ -655,6 +695,210 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/folders:
+    post:
+      tags: [root]
+      operationId: askFolder
+      summary: Pass on that an agent asks for a folder
+      description: |
+        `folder` is the folder document, exactly as the helper wrote it. Keyholder checks it against the newest policy
+        before a person sees it. A refusal is stored, and counts towards the same brakes as a key request.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FolderAsk"
+      responses:
+        "200":
+          description: The request, now `pending`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FolderLoan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/InvalidText"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/folders/refusals:
+    post:
+      tags: [root]
+      operationId: refusedFolder
+      summary: Record a folder request the helper refused itself
+      description: |
+        The answer is always an error: `403 refused` once it is stored.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FolderRefused"
+      responses:
+        "200":
+          description: Never sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FolderLoan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/InvalidText"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/folders/{id}:
+    parameters:
+      - $ref: "#/components/parameters/FolderLoanId"
+    get:
+      tags: [root]
+      operationId: getFolder
+      summary: Wait for something to do about a folder
+      description: |
+        Once approved, the answer carries the owner's signature and the number of minutes it covers. The helper builds
+        the signed terms from its own folder document and never from this answer. A machine that gets no answer keeps
+        its own time, and closes the folder when that is up.
+      security:
+        - hostToken: []
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: Seconds to wait for another order than `known`. 0 answers at once.
+          schema: { type: integer, minimum: 0, maximum: 30, default: 0 }
+        - name: known
+          in: query
+          required: false
+          description: The order the helper is following now.
+          schema: { type: string, enum: [wait, lend, close], default: wait }
+      responses:
+        "200":
+          description: The request and the order to follow.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FolderLoan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      tags: [root]
+      operationId: cancelFolder
+      summary: The agent gave up waiting
+      description: |
+        Works while the identity is paused.
+      security:
+        - hostToken: []
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/folders/{id}/start:
+    parameters:
+      - $ref: "#/components/parameters/FolderLoanId"
+    post:
+      tags: [root]
+      operationId: startFolder
+      summary: Record that a folder is about to open
+      description: |
+        The helper opens nothing unless this succeeds. A folder opens once, at most 15 minutes after it was asked for.
+      security:
+        - hostToken: []
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/folders/{id}/report:
+    parameters:
+      - $ref: "#/components/parameters/FolderLoanId"
+    post:
+      tags: [root]
+      operationId: reportFolder
+      summary: Record what the machine did with a folder
+      description: |
+        Works while lending is halted, so that a folder can always be closed. The same report twice is recorded once.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FolderReport"
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/root/requests/{id}/result:
     parameters:
@@ -711,6 +955,12 @@ components:
         agent's `kh_` token gets a 401 on the root routes, and this one gets a 401 on every other route.
 
   parameters:
+    FolderLoanId:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/FolderLoanId"
     RootRunId:
       name: id
       in: path
@@ -787,6 +1037,8 @@ components:
         `already_reported` (a second report on the same loan; `loan` holds it),
         `retry_not_invited` (a `retry_of` with no open invitation for this identity),
         `no_usable_loan` (a read naming a key with no active loan with uses left),
+        `recording_stopped` (a start on a machine that isn't known to record),
+        `batch_out_of_order` (a summary whose number doesn't follow),
         `loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),
         `loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).
       content:
@@ -847,6 +1099,55 @@ components:
     RootRunId:
       type: string
       pattern: "^x_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    FolderLoanId:
+      type: string
+      pattern: "^g_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    FolderAsk:
+      type: object
+      additionalProperties: false
+      required: [folder, reason]
+      properties:
+        folder: { type: string, maxLength: 65536 }
+        reason: { $ref: "#/components/schemas/Reason" }
+    FolderRefused:
+      type: object
+      additionalProperties: false
+      required: [id, account, path, write, reason, rule]
+      properties:
+        id: { $ref: "#/components/schemas/FolderLoanId" }
+        account: { type: string, maxLength: 32 }
+        path: { type: string, description: What the agent typed. Cut at 1024 characters. }
+        write: { type: boolean }
+        reason: { $ref: "#/components/schemas/Reason" }
+        rule: { type: string, pattern: "^[a-z0-9_]{1,64}$" }
+    FolderLoan:
+      type: object
+      required: [id, state, order]
+      properties:
+        id: { $ref: "#/components/schemas/FolderLoanId" }
+        state: { type: string, enum: [pending, approved, declined, refused, cancelled, expired] }
+        order:
+          type: string
+          enum: [wait, lend, close, end]
+          description: |
+            `lend`: open the folder, or keep it open. `close`: take the access away for now. `end`: take it away for
+            good.
+        proof: { $ref: "#/components/schemas/SignedProof" }
+        minutes: { type: integer, minimum: 1, maximum: 1440, description: How long the owner approved. }
+    FolderReport:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [opened, closed, stuck, ended]
+          description: "`stuck`: some of the access could not be taken back."
+        why: { type: string, pattern: "^[a-z0-9_]{1,64}$", description: Only with `closed` and `ended`. }
+        handed_over: { type: integer, minimum: 0, description: Only with `ended`. Files the agent made that went to the folder's owner. }
+        programs_ended: { type: integer, minimum: 0, description: Only with `ended`. Programs that were ended because they held a file open. }
+        linked_outside: { type: integer, minimum: 0, description: Only with `ended`. Files the agent made that have another name outside the folder. }
+        not_found: { type: integer, minimum: 0, description: Only with `ended`. Files from the start that weren't in the folder any more. }
     Hex32:
       type: string
       description: 32 bytes in lower-case hex.
@@ -909,6 +1210,61 @@ components:
       properties:
         accepted_serial: { type: integer, minimum: 0 }
         low_disk: { type: boolean }
+        recording:
+          type: string
+          description: |
+            Whether what the AIs' accounts do there is recorded: `on`, or why not. Left out while the helper doesn't
+            know yet.
+          enum:
+            - "on"
+            - no_audit
+            - "off"
+            - no_daemon
+            - locked
+            - tasks_blind
+            - excluded
+            - rules
+            - ring
+            - ring_unknown
+            - x32
+            - old_process
+            - probe
+            - disk
+            - lost
+            - unsent
+            - unclear
+    ActivityBatch:
+      type: object
+      additionalProperties: false
+      required: [number, from, to, ran, more, record_sha256]
+      properties:
+        number: { type: integer, minimum: 1, description: Counted from 1 for each machine without gaps. }
+        from: { type: integer, minimum: 0, description: "The first thing's time, in Unix milliseconds." }
+        to: { type: integer, minimum: 0, description: "The last thing's time." }
+        ran:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, times, account, program, line, cut, root, ring]
+            properties:
+              at: { type: integer, minimum: 0 }
+              times: { type: integer, minimum: 1, description: How often the same thing happened in this batch. }
+              account: { type: string, minLength: 1, maxLength: 64 }
+              program: { type: string, maxLength: 300 }
+              line:
+                type: string
+                maxLength: 1000
+                description: The arguments. The helper has removed what looks like a secret.
+              cut: { type: boolean, description: Whether something was left off. }
+              root: { type: boolean, description: Whether it ran as root for the account. }
+              ring: { type: boolean, description: "Whether this is a use of io_uring, whose work isn't recorded." }
+        more: { type: integer, minimum: 0, description: How many starts are only in the machine's own record. }
+        record_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Over the machine's own record for this batch, which starts with a random number.
     RootAsk:
       type: object
       additionalProperties: false
@@ -1546,6 +1902,8 @@ components:
                 - rate_limited
                 - vault_failed
                 - lending_halted
+                - recording_stopped
+                - batch_out_of_order
                 - internal
             message:
               type: string

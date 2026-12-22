@@ -8,6 +8,7 @@
 //!
 //! Spec: sections 3, 4.3 and 6.2.
 
+pub mod activity;
 pub mod broker;
 pub mod ceiling;
 pub mod desk;
@@ -15,14 +16,16 @@ pub mod event;
 pub mod id;
 pub mod model;
 pub mod net;
+pub mod redact;
 pub mod root;
+pub mod secretlike;
 pub mod text;
 
 pub use ceiling::{Ask, Asked, Ceiling, Hours, KeyFacts, Refusal, Scope, Verdict};
 pub use event::{Actor, Anchor, ChainError, ChainRecord, EventHash, EventKind, Head, Verifier};
 pub use id::{
-    FolderId, HostId, IdError, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId, TokenId,
-    Ulid, UseId,
+    FolderId, FolderLoanId, HostId, IdError, IdentityId, KeyId, LoanId, PersonId, RequestId,
+    RootRunId, TokenId, Ulid, UseId,
 };
 pub use model::{ExposureTier, KeyKind, LoanEnd, LoanState, RequestState, Terms};
 pub use net::Net;

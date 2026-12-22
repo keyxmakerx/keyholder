@@ -100,6 +100,18 @@ fn mixed_run(s: &str, max: usize, ok: impl Fn(char) -> bool) -> bool {
     false
 }
 
+/// Whether a word is a known kind of token or looks like a generated key. `word` holds no `/`.
+#[must_use]
+pub fn is_token(word: &str) -> bool {
+    has_known_prefix(word) || (!is_keyholder_id(word) && mixed_run(word, MAX_PLAIN_RUN, token_char))
+}
+
+fn has_known_prefix(word: &str) -> bool {
+    PREFIXES
+        .iter()
+        .any(|p| word.starts_with(p) && word.len() > p.len() + 3)
+}
+
 /// Why the text looks like it holds a secret, or `None`.
 #[must_use]
 pub fn looks_secret(text: &str) -> Option<String> {
@@ -111,10 +123,7 @@ pub fn looks_secret(text: &str) -> Option<String> {
         let n = i + 1;
         let word =
             raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
-        if PREFIXES
-            .iter()
-            .any(|p| word.starts_with(p) && word.len() > p.len() + 3)
-        {
+        if has_known_prefix(word) {
             return Some(format!("word {n} starts like a known token"));
         }
         if let Some((name, value)) = word.split_once(['=', ':']) {

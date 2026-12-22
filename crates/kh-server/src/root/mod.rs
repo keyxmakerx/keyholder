@@ -4,9 +4,11 @@
 //! confirmed at the machine, never Keyholder's word alone.
 
 pub mod actions;
+mod activity;
 pub mod api;
+pub mod folders;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kh_core::id::{HostId, PersonId};
 use kh_core::root::policy::{Grant, Section, Task};
@@ -147,15 +149,20 @@ pub(crate) fn alert(app: &AppState, title: &'static str, message: &'static str) 
 /// How often [`watch`] looks.
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Ends enrolment codes that ran out, and alerts when a run started and never said how it ended.
+/// Ends enrolment codes that ran out, and alerts when a run started and never said how it ended or a
+/// folder didn't close.
 pub fn watch(app: AppState) {
     tokio::spawn(async move {
         let mut since = kh_store::now_ms();
+        let mut stuck_since = since;
         let mut tick = tokio::time::interval(WATCH_EVERY);
         loop {
             tick.tick().await;
             if let Err(e) = sweep_codes(&app.store).await {
                 tracing::warn!(error = ?e, "could not end old enrolment codes");
+            }
+            if let Err(e) = activity::prune(&app.store).await {
+                tracing::warn!(error = ?e, "could not remove old activity");
             }
             let silent: Result<Option<i64>, _> = sqlx::query_scalar(
                 "SELECT max(finished_at) FROM root_runs WHERE outcome = 'unknown' AND finished_at > ?",
@@ -175,6 +182,27 @@ pub fn watch(app: AppState) {
                 }
                 Ok(None) => {}
                 Err(e) => tracing::warn!(error = %e, "could not look for silent root runs"),
+            }
+            let stuck: Result<Option<i64>, _> = sqlx::query_scalar(
+                "SELECT max(stuck_at) FROM folder_loans WHERE state <> 'ended' AND stuck_at > ?",
+            )
+            .bind(stuck_since)
+            .fetch_one(app.store.pool())
+            .await;
+            match stuck {
+                Ok(Some(at)) => {
+                    stuck_since = at;
+                    alert(
+                        &app,
+                        "Keyholder: a folder may still be open to an AI",
+                        "A folder's time is up, or you took it back, and its machine has not said that it is closed. \
+                         Look at that machine.",
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not look for folders that didn't close")
+                }
             }
         }
     });
@@ -348,7 +376,10 @@ pub struct Rules {
     pub tasks: BTreeMap<String, Task>,
     /// Additions to the alarm list.
     #[serde(default)]
-    pub alarms: std::collections::BTreeSet<String>,
+    pub alarms: BTreeSet<String>,
+    /// Additions to the names that are left out of a lent folder.
+    #[serde(default)]
+    pub leave_out: BTreeSet<String>,
 }
 
 /// The newest policy's serial, 0 before the first.
@@ -396,6 +427,7 @@ pub(crate) async fn next_policy(
                     accounts: r.accounts.clone(),
                     tasks: r.tasks.clone(),
                     alarms: r.alarms.clone(),
+                    leave_out: r.leave_out.clone(),
                 }
             }
             None => kh_lend::root::newest_section(conn, host)

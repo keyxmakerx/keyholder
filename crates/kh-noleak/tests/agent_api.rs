@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use kh_core::activity::{Batch, Ran};
 use kh_noleak::{Harness, Shape};
 use kh_server::config::Config;
 use kh_server::web::{App, router};
@@ -411,6 +412,20 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     let run = doc.id.to_string();
     let ask = json!({ "run": doc.text(), "reason": REASON, "files": files });
     let one = format!("/api/v1/root/requests/{run}");
+    // As a careless agent would type it. The helper takes it out before anything leaves the machine.
+    let args = [
+        "mysql".to_owned(),
+        format!("-p{}", input.value()),
+        format!("--password={}", input.value()),
+    ];
+    let did = Batch {
+        number: 1,
+        from: 1,
+        to: 1,
+        ran: vec![Ran::new(1, "agent", "/usr/bin/mysql", &args, false, false)],
+        more: 0,
+        record_sha256: "0a".repeat(32),
+    };
     let sha = "ab".repeat(32);
     for (op, method, path, body) in [
         (
@@ -423,7 +438,13 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
             "POST /api/v1/root/report",
             Method::POST,
             "/api/v1/root/report".to_owned(),
-            Some(json!({ "accepted_serial": 1, "low_disk": true })),
+            Some(json!({ "accepted_serial": 1, "low_disk": true, "recording": "on" })),
+        ),
+        (
+            "POST /api/v1/root/activity",
+            Method::POST,
+            "/api/v1/root/activity".to_owned(),
+            Some(serde_json::to_value(&did).unwrap()),
         ),
         (
             "POST /api/v1/root/requests",
@@ -506,8 +527,88 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     ] {
         d.call(&m.api, op, method, &path, body.as_ref()).await;
     }
+    // A folder, from the request to the end.
+    let doc = m.folder(&section, "agent", "/srv/projects/site").unwrap();
+    let folder = doc.id.to_string();
+    let lent = format!("/api/v1/root/folders/{folder}");
+    for (op, path, body) in [
+        (
+            "POST /api/v1/root/folders",
+            "/api/v1/root/folders".to_owned(),
+            json!({ "folder": doc.text(), "reason": REASON }),
+        ),
+        (
+            "POST /api/v1/root/folders/refusals",
+            "/api/v1/root/folders/refusals".to_owned(),
+            json!({
+                "id": "g_01jfz3q8w2k7m4n6p8r0s2t4va", "account": "agent", "path": "/etc", "write": false,
+                "reason": REASON, "rule": "never_lent",
+            }),
+        ),
+    ] {
+        d.call(&m.api, op, Method::POST, &path, Some(&body)).await;
+    }
+    let (_, r) = owner
+        .step_up(
+            "grant.approve",
+            Some(&folder),
+            json!({ "minutes": 30 }),
+            None,
+        )
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    for (op, method, path, body) in [
+        (
+            "GET /api/v1/root/folders/{id}",
+            Method::GET,
+            lent.clone(),
+            None,
+        ),
+        (
+            "POST /api/v1/root/folders/{id}/start",
+            Method::POST,
+            format!("{lent}/start"),
+            Some(json!({})),
+        ),
+        (
+            "POST /api/v1/root/folders/{id}/report",
+            Method::POST,
+            format!("{lent}/report"),
+            // A helper that wrongly sent what a file says: refused, and not echoed.
+            Some(json!({ "state": "opened", "content": output.value() })),
+        ),
+        (
+            "POST /api/v1/root/folders/{id}/report",
+            Method::POST,
+            format!("{lent}/report"),
+            Some(json!({ "state": output.value() })),
+        ),
+        (
+            "POST /api/v1/root/folders/{id}/report",
+            Method::POST,
+            format!("{lent}/report"),
+            Some(json!({ "state": "opened" })),
+        ),
+        (
+            "DELETE /api/v1/root/folders/{id}",
+            Method::DELETE,
+            lent.clone(),
+            None,
+        ),
+        (
+            "POST /api/v1/root/folders/{id}/report",
+            Method::POST,
+            format!("{lent}/report"),
+            Some(
+                json!({ "state": "ended", "why": "time_up", "handed_over": 0, "programs_ended": 0, "linked_outside": 0, "not_found": 0 }),
+            ),
+        ),
+    ] {
+        d.call(&m.api, op, method, &path, body.as_ref()).await;
+    }
     // The agent, trying the machine's routes with its own token.
-    for path in ["/api/v1/root/policy", one.as_str()] {
+    for path in ["/api/v1/root/policy", one.as_str(), lent.as_str()] {
         let r = agent.call(Method::GET, path, None).await.unwrap();
         assert_eq!(r.status, reqwest::StatusCode::UNAUTHORIZED, "{}", r.body);
         d.see("a root route as an agent", &r);

@@ -25,7 +25,7 @@ pub mod duration;
 pub mod error;
 pub mod output;
 pub mod secret;
-pub mod secretlike;
+pub use kh_core::secretlike;
 pub mod sudo;
 pub mod transport;
 pub mod wait;
