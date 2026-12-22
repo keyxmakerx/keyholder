@@ -1234,12 +1234,15 @@ async fn every_new_passkey_sends_an_alert() {
     let reg = start_adding(&mut o.browser, &mut o.phone, "Tablet").await;
     let (_, fin) = finish_adding(&mut o.browser, &reg).await;
     assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
-    let sent = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        sent.contains("passkey added") && sent.contains("Tablet"),
-        "{sent}"
-    );
+    // The alert for the second passkey is sent in the background, so it can still arrive here first.
+    loop {
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(sent.contains("passkey added"), "{sent}");
+        if sent.contains("Tablet") {
+            break;
+        }
+    }
 }
