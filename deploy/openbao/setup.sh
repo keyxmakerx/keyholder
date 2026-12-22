@@ -43,8 +43,17 @@ if ! "$BAO" read sys/mounts/kv >/dev/null 2>&1; then
   "$BAO" secrets enable -path=kv -version=2 kv >/dev/null
 fi
 
-# One version per key, so no loan can read a value from before a rotation.
-"$BAO" write kv/config max_versions=1 >/dev/null
+# One version per key, so no loan can read a value from before a rotation. A new KV v2 mount upgrades
+# itself for a moment after it is enabled and refuses writes until then, so wait for it.
+tries=0
+until err=$("$BAO" write kv/config max_versions=1 2>&1 >/dev/null); do
+  tries=$((tries + 1))
+  case $err in
+    *"Upgrading from non-versioned to versioned"*) [ "$tries" -lt 30 ] && { sleep 1; continue; } ;;
+  esac
+  printf '%s\n' "$err" >&2
+  exit 1
+done
 
 accessor=$("$BAO" read -field=accessor sys/auth/token)
 case $accessor in *[!A-Za-z0-9_]*|'') echo "unexpected token auth accessor" >&2; exit 1 ;; esac
