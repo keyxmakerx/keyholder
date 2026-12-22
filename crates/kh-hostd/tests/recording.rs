@@ -129,6 +129,8 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     assert_eq!(r.state(), Err(Stop::Starting));
     assert!(last_found(&places).unwrap().is_some());
 
+    // Asked before it ever checked, as when a request comes right after the service's start.
+    assert_eq!(r.last(), Ok(()));
     r.ready("nobody").unwrap();
     assert_eq!(last_found(&places).unwrap(), None);
     assert!(matches!(r.ready("daemon"), Err(Stop::NoAccount(_))));

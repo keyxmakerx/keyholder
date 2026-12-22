@@ -139,7 +139,7 @@ pub trait Ready: std::fmt::Debug + Send + Sync {
     /// Why not. Then nothing may start for it.
     fn ready(&self, account: &str) -> Result<(), Stop>;
 
-    /// What the last check found. It costs nothing, and is no reason to let anything start.
+    /// What the last check found. It costs nothing once there was one, and is no reason to let anything start.
     ///
     /// # Errors
     ///
@@ -708,7 +708,11 @@ impl Ready for Recorder {
     }
 
     fn last(&self) -> Result<(), Stop> {
-        self.state()
+        match self.state() {
+            // The service has only just started. The answer is worth the wait for the first check.
+            Err(Stop::Starting) => self.look(None),
+            found => found,
+        }
     }
 }
 
