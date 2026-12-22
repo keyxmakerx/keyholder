@@ -8,14 +8,14 @@
 mod common;
 
 use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir};
-use kh_core::activity::{FileAction, Recording, Touched};
+use kh_core::activity::{self, FileAction, Recording, Touched};
 use kh_core::id::{FolderLoanId, IdentityId};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::folders::keeper::Watch;
 use kh_hostd::folders::walk::open_real;
 use kh_hostd::recording::files::Files;
 use kh_hostd::recording::kernel::{Control, Heard, Listener};
-use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, resume, x32};
+use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, x32};
 use kh_hostd::run::Runner;
 use kh_hostd::trust::{Trust, TrustFile};
 use kh_proof::enrol::Answer;
@@ -248,6 +248,20 @@ fn in_a_lent_folder(r: &Recorder, files: &Files, log: &Path) {
         );
     }
     assert_eq!(text(&change("gone")["was"]), "gone before\n");
+    let activity::Answer::Changes { files: told, more } = r.changes(doc.id).unwrap() else {
+        panic!("no changes");
+    };
+    let of = |p: &str| told.iter().find(|c| c.path == p).unwrap();
+    assert_eq!(more, 0);
+    assert_eq!(
+        of("edited").lines.as_deref(),
+        Some("@@ -1 +1,2 @@\n edited before\n+more\n")
+    );
+    assert_eq!(
+        (of("theirs").unexplained, of("edited").unexplained),
+        (true, false)
+    );
+    assert_eq!(of(".env").lines, None);
     let env = change(".env");
     assert_eq!(
         (&env["was"]["copy"], &env["now"]["copy"]),
@@ -526,12 +540,22 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     r.ready("nobody").unwrap();
 
     // After a loss it stays stopped until the owner has looked.
-    fs::write(places.log.join("lost.json"), "{}").unwrap();
+    fs::write(
+        places.log.join("lost.json"),
+        "{\"at\":5,\"how\":\"kernel\"}",
+    )
+    .unwrap();
+    let own = Permissions::from_mode(0o600);
+    fs::set_permissions(places.log.join("lost.json"), own).unwrap();
+    assert_eq!(r.lost().unwrap(), Some(5));
+    // What the owner saw was an earlier one.
+    assert!(!r.seen(4).unwrap());
     assert_eq!(r.ready("nobody"), Err(Stop::Lost));
     assert!(last_found(&places).unwrap().unwrap().contains("resume"));
     as_agent("/bin/echo while-it-waits");
     recorded(&places.log, "while-it-waits");
-    resume(&places).unwrap();
+    assert!(r.seen(5).unwrap());
+    assert_eq!(r.lost().unwrap(), None);
     r.ready("nobody").unwrap();
 
     // One that reads too slowly is told that records are gone, while the kernel's own count stays as it was.

@@ -3,14 +3,14 @@
 
 use crate::records::Report;
 use crate::trust::Signed;
-use kh_core::activity::{Batch, Recording};
+use kh_core::activity::{Answer, Batch, Recording};
 use kh_core::id::{FolderLoanId, RootRunId};
 use kh_proof::enrol::TrustedKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The most bytes in any message between the two processes.
-pub const MAX_NET_BYTES: usize = 1024 * 1024;
+pub const MAX_NET_BYTES: usize = 1024 * 1024 + 64 * 1024;
 
 /// Where Keyholder is, and how the network process proves itself there. The first message it gets. The token is
 /// never in a file that the network process can read.
@@ -55,6 +55,17 @@ pub enum Call {
         low_disk: bool,
         /// How recording stands, if the caller knows.
         recording: Option<Recording>,
+        /// When records were lost, if the owner hasn't looked since.
+        lost_at: Option<u64>,
+    },
+    /// Fetch what the owner signed for the recording here, waiting up to 25 seconds for something.
+    Orders,
+    /// Answer one of those.
+    Answered {
+        /// The order's id.
+        id: String,
+        /// The answer.
+        answer: Answer,
     },
     /// Pass on a summary of what was recorded.
     Activity {
@@ -192,6 +203,17 @@ pub struct Vouched {
     pub proof: Signed,
 }
 
+/// Something about the recording that the owner signed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Order {
+    /// Keyholder's id for it.
+    pub id: String,
+    /// What it is about, by the step-up's name.
+    pub action: String,
+    /// The signature.
+    pub proof: Signed,
+}
+
 /// The newest policy, as Keyholder has it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewPolicy {
@@ -238,6 +260,11 @@ pub enum Reply {
         minutes: Option<u32>,
         /// The owner's signature, once approved.
         proof: Option<Signed>,
+    },
+    /// What the owner signed for the recording.
+    Orders {
+        /// Oldest first.
+        orders: Vec<Order>,
     },
     /// The policy.
     Policy {

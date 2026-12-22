@@ -17,7 +17,7 @@ use crate::folders::walk::{Entry, Names, Order, WalkError, open_real, walk};
 use crate::folders::{private, raise_limit};
 use crate::program::hex;
 use crate::records;
-use kh_core::activity::FileAction;
+use kh_core::activity::{Answer, FileAction};
 use kh_core::id::FolderLoanId;
 use kh_core::root::folder::{FolderDoc, is_secret_name, is_secret_text};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags, openat2, statx};
@@ -1349,6 +1349,11 @@ impl Files {
 
     fn folder(&self, id: FolderLoanId) -> PathBuf {
         self.dir.join(id.to_string())
+    }
+
+    /// What changed in a lent folder, for Keyholder.
+    pub(super) fn changes(&self, id: FolderLoanId) -> io::Result<Answer> {
+        super::changes::answer(&self.folder(id))
     }
 
     /// Takes up a loan, with what is on the disk about it.

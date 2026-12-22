@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
 use super::activity::{self, Taken};
-use super::{enrol, host_for_token, owner_keys};
+use super::{enrol, host_for_token, looks, owner_keys};
 use crate::api::{
     ApiError, ApiResult, BAD_TOKEN_WINDOW, BAD_TOKENS, bad_token, before_lookup, count_call,
     lend_error, ok, read_json,
@@ -45,6 +45,8 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/root/policy", get(policy))
         .route("/v1/root/report", post(report))
         .route("/v1/root/activity", post(recorded))
+        .route("/v1/root/activity/orders", get(looks::orders))
+        .route("/v1/root/activity/orders/{id}", post(looks::answered))
         .route("/v1/root/requests", post(ask))
         .route("/v1/root/refusals", post(refused))
         .route("/v1/root/requests/{id}", get(wait).delete(cancel))
@@ -236,6 +238,8 @@ struct Report {
     low_disk: bool,
     /// Left out while the helper doesn't know yet.
     recording: Option<Recording>,
+    /// When records were lost, in Unix milliseconds, if the owner hasn't looked since.
+    lost_at: Option<u64>,
 }
 
 /// What the helper has accepted at its console, whether its disk is nearly full, and whether it records what the
@@ -273,7 +277,9 @@ async fn report(State(app): State<AppState>, m: Machine, Body(b): Body<Report>) 
     }
     let mut tell = false;
     if let Some(r) = b.recording {
-        tell = activity::note(&mut tx, m.host, r, kh_store::now_ms())
+        let lost_at = b.lost_at.map(i64::try_from).transpose();
+        let lost_at = lost_at.map_err(|_| ApiError::bad("lost_at is out of range"))?;
+        tell = activity::note(&mut tx, m.host, (r, lost_at), kh_store::now_ms())
             .await
             .map_err(internal)?;
     }

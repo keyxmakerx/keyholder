@@ -55,6 +55,8 @@ pub struct App {
     pub clients: Vec<crate::api::ClientBuild>,
     /// Set while the wizard initialises and lays out a new vault; the server restarts in place once it is done.
     pub vault_setup: Option<Arc<crate::setup::vault::VaultSetup>>,
+    /// What machines answered to the owner's signatures lately. It may hold what is in the owner's files.
+    pub answers: crate::root::looks::Answers,
 }
 
 pub type AppState = Arc<App>;
@@ -125,6 +127,7 @@ impl App {
             vault,
             clients,
             vault_setup: None,
+            answers: crate::root::looks::Answers::default(),
         })
     }
 }

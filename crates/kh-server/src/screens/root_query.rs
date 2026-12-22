@@ -184,6 +184,7 @@ pub struct MachineRow {
     /// How recording stood, since when, and when the machine said so.
     pub recording: Option<String>,
     pub recording_since: Option<i64>,
+    pub lost_at: Option<i64>,
     pub recording_said: Option<i64>,
     /// When its enrolment code runs out, while it waits for one.
     pub code_until: Option<i64>,
@@ -193,7 +194,7 @@ pub struct MachineRow {
 
 const MACHINE: &str =
     "SELECT h.id, h.name, h.created_at, h.enrolled_at, h.last_seen_at, h.accepted_serial, h.low_disk_at,
-            r.state AS recording, r.since AS recording_since, r.reported_at AS recording_said,
+            r.state AS recording, r.since AS recording_since, r.lost_at, r.reported_at AS recording_said,
             (SELECT c.expires_at FROM host_codes c WHERE c.host_id = h.id AND c.code IS NOT NULL) AS code_until,
             (SELECT max(s.serial) FROM root_policy_sections s WHERE s.host_id = h.id) AS serial
        FROM hosts h LEFT JOIN host_recording r ON r.host_id = h.id WHERE h.removed_at IS NULL";

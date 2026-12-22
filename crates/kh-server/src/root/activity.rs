@@ -32,7 +32,7 @@ const QUIET_MS: i64 = 15 * 60 * 1000;
 pub(super) async fn note(
     tx: &mut WriteTx,
     host: HostId,
-    state: Recording,
+    (state, lost_at): (Recording, Option<i64>),
     now: i64,
 ) -> AppResult<bool> {
     let id = host.to_string();
@@ -53,14 +53,17 @@ pub(super) async fn note(
     let stops = !on && was_on != Some(false);
     let tell = stops && last_alert.is_none_or(|a| now - a > QUIET_MS);
     sqlx::query(
-        "INSERT INTO host_recording (host_id, state, since, reported_at, stop_alerted_at) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (host_id) DO UPDATE SET state = ?2, since = ?3, reported_at = ?4, stop_alerted_at = ?5",
+        "INSERT INTO host_recording (host_id, state, since, reported_at, stop_alerted_at, lost_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (host_id) DO UPDATE
+            SET state = ?2, since = ?3, reported_at = ?4, stop_alerted_at = ?5, lost_at = ?6",
     )
     .bind(&id)
     .bind(state.as_str())
     .bind(since)
     .bind(now)
     .bind(if tell { Some(now) } else { last_alert })
+    .bind(lost_at)
     .execute(tx.conn())
     .await?;
     if !on && was != Some(state.as_str()) {

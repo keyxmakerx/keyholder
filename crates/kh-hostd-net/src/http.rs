@@ -4,7 +4,7 @@ use crate::ca;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kh_hostd::trust::Signed;
-use kh_hostd::wire::{Call, Connect, NewPolicy, Reply, Vouched};
+use kh_hostd::wire::{Call, Connect, NewPolicy, Order, Reply, Vouched};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::{redirect, retry};
 use serde::Deserialize;
@@ -21,6 +21,8 @@ use zeroize::Zeroizing;
 const MAX_ANSWER: u64 = 900 * 1024;
 /// How long Keyholder may take, but for a waiting call.
 const CALL_TIME: Duration = Duration::from_secs(5);
+/// How long it may take to send what changed in a folder.
+const ANSWER_TIME: Duration = Duration::from_secs(30);
 /// How long one waiting call lasts.
 const WAIT_SECS: u64 = 25;
 
@@ -52,6 +54,11 @@ struct Policy {
     policy: Option<NewPolicy>,
     passkeys: Vec<String>,
     trusts: Vec<Vouched>,
+}
+
+#[derive(Deserialize)]
+struct Orders {
+    orders: Vec<Order>,
 }
 
 #[derive(Deserialize)]
@@ -212,16 +219,35 @@ impl Keyholder {
                 accepted_serial,
                 low_disk,
                 recording,
+                lost_at,
             } => {
                 let mut body = json!({ "accepted_serial": accepted_serial, "low_disk": low_disk });
                 if let Some(r) = recording {
                     body["recording"] = json!(r);
+                }
+                if let Some(t) = lost_at {
+                    body["lost_at"] = json!(t);
                 }
                 answer(self.post("report", &body)).map(done)
             }
             Call::Activity { batch } => {
                 let body = serde_json::to_value(&batch).map_err(|_| Failed::Unreachable)?;
                 answer(self.post("activity", &body)).map(done)
+            }
+            Call::Orders => answer(
+                self.get(&format!("activity/orders?wait={WAIT_SECS}"))
+                    .timeout(Duration::from_secs(WAIT_SECS) + CALL_TIME),
+            )
+            .map(|o: Orders| Reply::Orders { orders: o.orders }),
+            Call::Answered { id, answer: a } => {
+                // It came from Keyholder, and becomes part of an address.
+                let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+                if id.len() > 64 || !id.bytes().all(plain) {
+                    return Err(Failed::Unreachable);
+                }
+                let body = serde_json::to_value(&a).map_err(|_| Failed::Unreachable)?;
+                let r = self.post(&format!("activity/orders/{id}"), &body);
+                answer(r.timeout(ANSWER_TIME)).map(done)
             }
             Call::Ask { run, reason, files } => {
                 let body = json!({ "run": run, "reason": reason, "files": files });

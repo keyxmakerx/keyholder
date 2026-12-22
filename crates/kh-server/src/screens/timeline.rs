@@ -438,7 +438,7 @@ async fn gaps(
         }
         let rows: Vec<(i64, i64, String, Option<String>)> = sqlx::query_as(
             "SELECT seq, at_ms, kind, json_extract(data, '$.why') FROM events
-              WHERE subject = ? AND kind IN ('activity.stopped', 'activity.resumed', 'activity.refused')
+              WHERE subject = ? AND kind IN ('activity.stopped', 'activity.resumed', 'activity.refused', 'activity.gap_seen')
                 AND at_ms BETWEEN ? AND ? ORDER BY at_ms DESC LIMIT ?",
         )
         .bind(host)
@@ -455,6 +455,7 @@ async fn gaps(
             link: Some(format!("/machines/{host}")),
             what: match kind.as_str() {
                 "activity.resumed" => "Recording works again".to_owned(),
+                "activity.gap_seen" => "You said that you have looked at the lost records".to_owned(),
                 "activity.refused" => {
                     "A summary from this machine didn't follow the last one, so something may be missing".to_owned()
                 }
