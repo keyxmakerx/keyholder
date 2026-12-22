@@ -74,6 +74,13 @@ pub trait StepUpAction: Send + Sync + 'static {
         proof_id: &'a str,
     ) -> BoxFut<'a, AppResult<serde_json::Value>>;
 
+    /// Whether a machine's root helper checks this signature itself (decision 0003). Such an action is for owners only,
+    /// always needs the passkey's PIN or fingerprint, even after `keyholder no-pin`, and leaves the person's name out
+    /// of the terms, since the helper builds the same terms and knows only the id.
+    fn for_root(&self) -> bool {
+        false
+    }
+
     /// Whether the finish must carry a secret value for [`StepUpAction::after_commit`]: a new key's
     /// value, which is never part of the stored input, the terms or any event. A finish with a
     /// value when none is wanted, or without one when it is, is refused before anything changes.
@@ -103,9 +110,16 @@ pub async fn build_terms(
     let me = super::people::get(&mut *conn, &ctx.person)
         .await?
         .ok_or(crate::web::error::AppError::NotFound)?;
-    let mut t = Terms::new(action.name())
-        .with("person", me.id.to_string())
-        .with("person_name", me.display_name);
+    let mut t = Terms::new(action.name()).with("person", me.id.to_string());
+    if action.for_root() {
+        if me.role != "owner" {
+            return Err(crate::web::error::AppError::forbidden(
+                "Only an owner can do this.",
+            ));
+        }
+    } else {
+        t = t.with("person_name", me.display_name);
+    }
     t.fields.extend(action.fields(conn, ctx).await?);
     Ok(t)
 }

@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 base64 = "0.23.1"
+hmac = "0.13.0"
+kh-core = { version = "0.2.0-beta.1", path = "../kh-core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -21,3 +23,4 @@ url = "2.5.9"
 # The core crate on purpose: webauthn-rs 0.5 pulls in OpenSSL, which deny.toml bans.
 # Pinned exactly because we reach into its ceremony state to bind step-up challenges.
 webauthn-rs-core = "=0.6.3"
+zeroize = "1.9.2"

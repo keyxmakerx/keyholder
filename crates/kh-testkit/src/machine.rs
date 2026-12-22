@@ -1,0 +1,224 @@
+//! A stand-in for `kh-hostd` on one machine: it enrols with a code and speaks the host API.
+
+use anyhow::{Context as _, bail};
+use kh_core::id::{IdentityId, RootRunId};
+use kh_core::root::policy::{ONE_OFF, Section};
+use kh_core::root::run::{FileFact, ProgramFact, RUN_VERSION, RunDoc, plan_one_off, plan_task};
+use kh_proof::enrol::{Answer, Code};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use url::Url;
+
+use super::{Agent, Resp, random, sha256};
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> anyhow::Result<Vec<u8>> {
+    if !s.is_ascii() || !s.len().is_multiple_of(2) {
+        bail!("not hex");
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| Ok(u8::from_str_radix(&s[i..i + 2], 16)?))
+        .collect()
+}
+
+/// An enrolled machine.
+#[derive(Debug)]
+pub struct Machine {
+    /// Calls the host API with the machine's token.
+    pub api: Agent,
+    /// What Keyholder told it.
+    pub answer: Answer,
+    /// Its token.
+    pub token: String,
+}
+
+impl Machine {
+    /// Sends the first message for `code` with a proof by `code`, and returns the raw answer.
+    ///
+    /// # Errors
+    ///
+    /// The request failed, or the code is not one.
+    pub async fn hello(base: &Url, code: &str) -> anyhow::Result<(Code, [u8; 32], Resp)> {
+        let code = Code::parse(code).context("not a code")?;
+        let r: [u8; 32] = random();
+        let body = json!({ "random": hex(&r), "proof": hex(&code.hello(&r)) });
+        let resp = Agent::new(base.clone(), "")?
+            .post("/api/v1/root/enrol", &body)
+            .await?;
+        Ok((code, r, resp))
+    }
+
+    /// Enrols with the one-time code an owner was shown.
+    ///
+    /// # Errors
+    ///
+    /// Keyholder refused, or its answer isn't proven by the code.
+    pub async fn enrol(base: &Url, code: &str) -> anyhow::Result<Self> {
+        let (code, r, resp) = Self::hello(base, code).await?;
+        let v = resp.ok_json()?;
+        let text = v["answer"].as_str().context("no answer")?;
+        let proof = unhex(v["proof"].as_str().context("no proof")?)?;
+        if !code.check_answer(&r, text, &proof) {
+            bail!("the answer is not proven by the code");
+        }
+        let answer: Answer = serde_json::from_str(text)?;
+        let server: [u8; 32] = unhex(&answer.server_random)?
+            .try_into()
+            .ok()
+            .context("bad random number")?;
+        let token = code.host_token(&r, &server).to_string();
+        Ok(Self {
+            api: Agent::new(base.clone(), &token)?,
+            answer,
+            token,
+        })
+    }
+
+    /// This machine's section of the newest policy, as Keyholder sends it.
+    ///
+    /// # Errors
+    ///
+    /// The call failed or there is no policy.
+    pub async fn section(&self) -> anyhow::Result<Section> {
+        let v = self.api.get("/api/v1/root/policy").await?.ok_json()?;
+        let text = v["policy"]["section"].as_str().context("no section")?;
+        Ok(Section::parse(text)?)
+    }
+
+    /// Writes the document for a task, or for a one-off command when `task` is `one-off` and `command` is given.
+    ///
+    /// # Errors
+    ///
+    /// The section refuses it.
+    pub fn document(
+        &self,
+        section: &Section,
+        account: &str,
+        task: &str,
+        command: &[&str],
+        inputs: &[(&str, &str)],
+        files: &BTreeMap<String, String>,
+    ) -> anyhow::Result<RunDoc> {
+        let id = RootRunId::from_parts(u64::try_from(kh_now())?, random()).context("no id")?;
+        let names: Vec<&str> = files.keys().map(String::as_str).collect();
+        let inputs: BTreeMap<String, String> = inputs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let plan = if task == ONE_OFF {
+            let (program, args) = command.split_first().context("no command")?;
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            plan_one_off(section, id, account, program, &args, &names)?
+        } else {
+            plan_task(section, id, account, task, &inputs, &names)?
+        };
+        Ok(RunDoc {
+            v: RUN_VERSION,
+            id,
+            host: self.answer.host,
+            nonce: hex(&random::<32>()),
+            account: account.to_owned(),
+            uid: 1001,
+            identity: plan.identity,
+            serial: section.serial,
+            task: task.to_owned(),
+            inputs,
+            program: ProgramFact {
+                asked: plan.program.clone(),
+                path: plan.program,
+                sha256: hex(&sha256(b"the program")),
+                interpreter: None,
+            },
+            args: plan.args,
+            dir: plan.dir,
+            env: plan.env,
+            files: files
+                .iter()
+                .map(|(k, v)| {
+                    let fact = FileFact {
+                        size: v.len() as u64,
+                        sha256: hex(&sha256(v.as_bytes())),
+                    };
+                    (k.clone(), fact)
+                })
+                .collect(),
+            timeout_secs: plan.timeout_secs,
+        })
+    }
+
+    /// Passes a request on to Keyholder.
+    ///
+    /// # Errors
+    ///
+    /// The request failed (any status is an answer).
+    pub async fn ask(
+        &self,
+        doc: &RunDoc,
+        reason: &str,
+        files: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Resp> {
+        let body = json!({ "run": doc.text(), "reason": reason, "files": files });
+        self.api.post("/api/v1/root/requests", &body).await
+    }
+
+    /// Reports a run that ended by itself with `code`.
+    ///
+    /// # Errors
+    ///
+    /// The request failed.
+    pub async fn exited(&self, id: &str, code: u8, output: &[u8]) -> anyhow::Result<Resp> {
+        let body = json!({
+            "outcome": "exited", "exit_code": code, "duration_ms": 12,
+            "output_bytes": output.len(), "output_sha256": hex(&sha256(output)),
+        });
+        self.api
+            .post(&format!("/api/v1/root/requests/{id}/result"), &body)
+            .await
+    }
+
+    /// Whether Keyholder still accepts this machine.
+    ///
+    /// # Errors
+    ///
+    /// The request failed.
+    pub async fn accepted(&self) -> anyhow::Result<bool> {
+        let r = self
+            .api
+            .call(Method::GET, "/api/v1/root/policy", None)
+            .await?;
+        Ok(r.status != StatusCode::UNAUTHORIZED)
+    }
+}
+
+fn kh_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// Rules for one machine as the owner sends them: `agent` may ask for the task `restart` and, if `one_off`, for
+/// one-off commands.
+#[must_use]
+pub fn rules(identity: IdentityId, one_off: bool) -> Value {
+    json!({
+        "accounts": { "agent": { "identity": identity.to_string(), "tasks": ["restart", "install-conf"], "one_off": one_off } },
+        "tasks": {
+            "restart": {
+                "title": "Restart a website", "program": "/usr/bin/systemctl", "args": ["restart", "{unit}"],
+                "inputs": { "unit": { "type": "choice", "values": ["nginx.service", "site.service"] } },
+                "timeout_secs": 60,
+            },
+            "install-conf": {
+                "title": "Install the app's settings", "program": "/usr/bin/install",
+                "args": ["-m", "644", "{conf}", "/etc/app/app.conf"],
+                "inputs": { "conf": { "type": "file" } }, "timeout_secs": 60,
+            },
+        },
+        "alarms": [],
+    })
+}

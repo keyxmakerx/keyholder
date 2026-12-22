@@ -3,6 +3,7 @@
 //! `kh-server` uses this to run a step-up and to verify stored ones. `kh-hostd` will use it to verify an approval
 //! for itself, so both must build terms and check signatures with the same code (decision 0003).
 
+pub mod enrol;
 pub mod passkey;
 pub mod terms;
 

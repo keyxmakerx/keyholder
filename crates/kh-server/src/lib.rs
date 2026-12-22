@@ -18,6 +18,7 @@ pub mod lending;
 pub mod ops;
 pub mod recovery;
 pub mod reset;
+pub mod root;
 pub mod screens;
 pub mod seal;
 pub mod sealed;
@@ -181,6 +182,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
             "KEYHOLDER_BROKER_ORIGIN is not set, so there is no broker and agents cannot use what they are lent"
         ),
     }
+    root::watch(app.clone());
     axum::serve(
         tokio::net::TcpListener::from_std(listener)?,
         web::router(app).into_make_service_with_connect_info::<SocketAddr>(),

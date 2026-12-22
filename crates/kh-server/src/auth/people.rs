@@ -35,6 +35,16 @@ pub async fn owner_exists<'e, E: SqliteExecutor<'e>>(db: E) -> sqlx::Result<bool
     .map(|n| n > 0)
 }
 
+/// Every owner still here.
+pub async fn owners<'e, E: SqliteExecutor<'e>>(db: E) -> sqlx::Result<Vec<PersonId>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM persons WHERE role = 'owner' AND removed_at IS NULL ORDER BY created_at",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(ids.iter().filter_map(|i| PersonId::parse(i).ok()).collect())
+}
+
 pub async fn by_handle<'e, E: SqliteExecutor<'e>>(
     db: E,
     handle: &[u8],

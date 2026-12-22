@@ -230,7 +230,7 @@ async fn step_up_start(
         .into_iter()
         .map(|k| k.cred)
         .collect();
-    let require_uv = settings::require_uv(app.store.pool()).await?;
+    let require_uv = action.for_root() || settings::require_uv(app.store.pool()).await?;
     let (options, state) = app.passkeys.start_bound(creds, require_uv, ch)?;
     let id = people::save_step_up(
         app.store.pool(),

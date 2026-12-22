@@ -3,7 +3,7 @@
 use crate::backend::VaultFailure;
 use kh_core::broker::{Denied, Invalid};
 use kh_core::ceiling::{ApprovalError, Refusal};
-use kh_core::id::RequestId;
+use kh_core::id::{RequestId, RootRunId};
 use kh_core::text::TextError;
 use kh_store::StoreError;
 
@@ -88,6 +88,16 @@ pub enum LendError {
         /// The stored request.
         request: RequestId,
     },
+    /// The root policy refused a run, here or at the machine.
+    #[error("{why}")]
+    RootRefused {
+        /// A stable name for the rule.
+        rule: String,
+        /// The rule in words.
+        why: String,
+        /// The stored request, if the machine may speak for that identity.
+        request: Option<RootRunId>,
+    },
     /// The identity is paused.
     #[error("this identity is paused; a person must resume it")]
     IdentityPaused {
@@ -164,7 +174,7 @@ impl LendError {
             Self::BadInput(_) | Self::Destination(_) | Self::Approval(_) | Self::TermsChanged => {
                 "bad_request"
             }
-            Self::Refused { .. } => "refused",
+            Self::Refused { .. } | Self::RootRefused { .. } => "refused",
             Self::IdentityPaused { .. } => "identity_paused",
             Self::NotFound => "not_found",
             Self::RequestDecided => "request_decided",
@@ -189,7 +199,10 @@ impl LendError {
             Self::BadInput(_) | Self::Destination(_) | Self::Approval(_) | Self::TermsChanged => {
                 400
             }
-            Self::Refused { .. } | Self::IdentityPaused { .. } | Self::RequestNotAllowed(_) => 403,
+            Self::Refused { .. }
+            | Self::RootRefused { .. }
+            | Self::IdentityPaused { .. }
+            | Self::RequestNotAllowed(_) => 403,
             Self::NotFound => 404,
             Self::RequestDecided
             | Self::LoanEnded

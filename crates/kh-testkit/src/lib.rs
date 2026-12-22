@@ -17,6 +17,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod fake;
+pub mod machine;
 
 use std::collections::BTreeMap;
 

@@ -33,11 +33,11 @@ use crate::web::{AppState, BODY_LIMIT};
 pub const OPENAPI_JSON: &str = include_str!("../../../../docs/api/openapi.json");
 
 /// Calls one address may make in a minute.
-const CALLS_PER_MINUTE: usize = 600;
+pub(crate) const CALLS_PER_MINUTE: usize = 600;
 /// Calls with a missing or unknown token one address may make in ten minutes before every call
 /// from it is refused for a while.
-const BAD_TOKENS: usize = 20;
-const BAD_TOKEN_WINDOW: Duration = Duration::from_secs(600);
+pub(crate) const BAD_TOKENS: usize = 20;
+pub(crate) const BAD_TOKEN_WINDOW: Duration = Duration::from_secs(600);
 
 /// The routes, to be nested at `/api`.
 pub fn routes() -> Router<AppState> {
@@ -52,6 +52,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/loans/{id}/report", post(report_loan))
         .route("/v1/client", get(client))
         .route("/v1/openapi.json", get(openapi))
+        .merge(crate::root::api::routes())
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route") })
 }
 
@@ -85,7 +86,7 @@ impl ApiError {
         self
     }
 
-    fn unauthorized() -> Self {
+    pub(crate) fn unauthorized() -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -93,7 +94,7 @@ impl ApiError {
         )
     }
 
-    fn rate_limited(secs: u64) -> Self {
+    pub(crate) fn rate_limited(secs: u64) -> Self {
         let mut e = Self::new(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
@@ -184,6 +185,14 @@ pub(crate) fn lend_error(e: LendError) -> ApiError {
                     json!({ "rule": refusal.rule(), "message": message }),
                 )
                 .with("request_id", json!(request.to_string()))
+        }
+        LendError::RootRefused { rule, why, request } => {
+            let e = ApiError::new(status, "refused", why.clone())
+                .with("refusal", json!({ "rule": rule, "message": why }));
+            match request {
+                Some(id) => e.with("request_id", json!(id.to_string())),
+                None => e,
+            }
         }
         LendError::IdentityPaused { at_ms, reason } => {
             let p = kh_lend::Paused { at_ms, reason };
@@ -323,28 +332,32 @@ impl<T: DeserializeOwned> axum::extract::FromRequest<AppState> for Body16<T> {
     type Rejection = ApiError;
 
     async fn from_request(req: axum::extract::Request, _: &AppState) -> Result<Self, ApiError> {
-        let ct = req
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        if !ct.starts_with("application/json") {
-            return Err(ApiError::bad("the body must be application/json"));
-        }
-        let bytes: Bytes = axum::body::to_bytes(req.into_body(), BODY_LIMIT)
+        read_json(req, BODY_LIMIT, "the body is over 16 KiB")
             .await
-            .map_err(|_| {
-                ApiError::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "body_too_large",
-                    "the body is over 16 KiB",
-                )
-            })?;
-        // serde's message names the field or position, never a value from the body.
-        serde_json::from_slice(&bytes)
             .map(Body16)
-            .map_err(|e| ApiError::bad(format!("the body is not valid: {}", body_problem(&e))))
     }
+}
+
+/// Reads a JSON body of at most `limit` bytes.
+pub(crate) async fn read_json<T: DeserializeOwned>(
+    req: axum::extract::Request,
+    limit: usize,
+    too_large: &'static str,
+) -> Result<T, ApiError> {
+    let ct = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if !ct.starts_with("application/json") {
+        return Err(ApiError::bad("the body must be application/json"));
+    }
+    let bytes: Bytes = axum::body::to_bytes(req.into_body(), limit)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large", too_large))?;
+    // serde's message names the field or position, never a value from the body.
+    serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::bad(format!("the body is not valid: {}", body_problem(&e))))
 }
 
 fn body_problem(e: &serde_json::Error) -> String {
@@ -376,7 +389,7 @@ fn body_problem(e: &serde_json::Error) -> String {
     }
 }
 
-fn ok(v: Value) -> Response {
+pub(crate) fn ok(v: Value) -> Response {
     (StatusCode::OK, axum::Json(v)).into_response()
 }
 
@@ -408,7 +421,7 @@ async fn request_json(a: &Agent, r: &kh_lend::RequestView) -> Value {
 
 // ---- handlers ----
 
-type ApiResult = Result<Response, ApiError>;
+pub(crate) type ApiResult = Result<Response, ApiError>;
 
 async fn whoami(State(app): State<AppState>, a: Agent) -> ApiResult {
     let w = a.lending.whoami(a.identity).await.map_err(lend_error)?;
