@@ -681,7 +681,124 @@ async fn summaries_are_taken_once_and_in_order() {
     }
 }
 
+#[tokio::test]
+async fn the_timeline_shows_what_the_ai_did_and_hides_nothing_in_its_text() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let line = format!("/identities/{}/timeline", w.bot);
+    let first = w.page(&line).await;
+    at(&first, "Nothing yet.");
+    w.sign_policy(&m, false).await;
+    at(&w.page(&line).await, "not known, never heard from");
+    m.report("on").await.unwrap().ok_json().unwrap();
+    let id = w.restart(&m).await;
+
+    let now = u64::try_from(kh_store::now_ms()).unwrap();
+    let day = 24 * 60 * 60 * 1000;
+    let did = |t: u64, args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        Ran::new(t, "agent", "/bin/x", &args, false, false)
+    };
+    let mut ran = vec![
+        did(now - 5, &["x", "<script>alert(1)</script>"]),
+        did(now - 4, &["x", "a\u{202e}b"]),
+        did(now - 3, &["mysql", "-phunter2"]),
+        did(now - 2 * day, &["long-ago"]),
+        // Another AI's account, or nobody's.
+        Ran::new(now, "someone", "/bin/x", &["not-mine".into()], false, false),
+    ];
+    ran[2].times = 7;
+    let mut b = batch(1, &ran);
+    (b.from, b.to) = (now - 2 * day, now);
+    let r = m
+        .api
+        .post("/api/v1/root/activity", &serde_json::to_value(&b).unwrap())
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    m.report("lost").await.unwrap().ok_json().unwrap();
+
+    let all = w.page(&line).await;
+    at(&all, "not recording, stopped just now");
+    at(&all, "Recording stopped. Records were lost there.");
+    at(&all, "3 more starts of programs than could be listed");
+    at(&all, &format!("/runs/{id}"));
+    at(&all, "Asked to run restart as root");
+    at(&all, "&#60;script&#62;alert(1)&#60;/script&#62;");
+    at(&all, "a\\u{202e}b");
+    at(&all, "7 times within a minute or so");
+    at(&all, "something that looked secret was removed");
+    assert!(
+        !all.contains("<script>alert") && !all.contains("hunter2") && !all.contains("not-mine")
+    );
+    assert!(at(&all, "Recording stopped.") < at(&all, "long-ago"));
+
+    let programs = w.page(&format!("{line}?kind=program")).await;
+    at(&programs, "long-ago");
+    assert!(!programs.contains("Asked to run"));
+    let then = kh_server::screens::fmt::date(i64::try_from(now - 2 * day).unwrap(), 0);
+    let old = w
+        .page(&format!("{line}?day={then}&machine={}", m.answer.host))
+        .await;
+    at(&old, "long-ago");
+    assert!(!old.contains("alert(1)"));
+    at(
+        &w.page(&format!("{line}?day=2001-01-01")).await,
+        "Nothing that fits.",
+    );
+    // What makes no sense narrows nothing.
+    at(
+        &w.page(&format!("{line}?kind=x&machine=x&day=x&before=x"))
+            .await,
+        "long-ago",
+    );
+
+    // Many at one moment, over several pages: each shows once.
+    let many: Vec<Ran> = (0..250)
+        .map(|i| did(now + 9, &[&format!("many{i:03}.")]))
+        .collect();
+    let mut b = batch(2, &many);
+    (b.from, b.to) = (now + 9, now + 9);
+    m.api
+        .post("/api/v1/root/activity", &serde_json::to_value(&b).unwrap())
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut next = Some(format!("{line}?kind=program"));
+    while let Some(p) = next {
+        let body = w.page(&p).await;
+        seen.extend(body.split("many").skip(1).map(|s| s[..3].to_owned()));
+        next = body.find("id=\"older\"").map(|end| {
+            let from = body[..end].rfind("href=\"").unwrap() + 6;
+            body[from..end]
+                .split('"')
+                .next()
+                .unwrap()
+                .replace("&#38;", "&")
+        });
+        assert!(seen.len() <= 250);
+    }
+    let count = seen.len();
+    seen.sort();
+    seen.dedup();
+    assert_eq!((count, seen.len()), (250, 250));
+}
+
 impl World {
+    /// Asks for the task `restart`, and returns the request's id.
+    async fn restart(&self, m: &Machine) -> String {
+        let section = m.section().await.unwrap();
+        let files = BTreeMap::new();
+        let unit = [("unit", "nginx.service")];
+        let doc = m
+            .document(&section, "agent", "restart", &[], &unit, &files)
+            .unwrap();
+        m.ask(&doc, WHY, &files).await.unwrap().ok_json().unwrap();
+        doc.id.to_string()
+    }
+
     async fn page(&mut self, path: &str) -> String {
         let r = self.owner.browser.get(path).await.unwrap();
         assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
