@@ -391,6 +391,32 @@ struct SettingsPage {
     name: String,
     passkeys: Vec<StoredPasskey>,
     require_uv: bool,
+    /// How the outside copy of the event log is doing, in a sentence.
+    outside: String,
+}
+
+/// How the outside copy of the event log is doing.
+async fn outside_copy(app: &AppState) -> AppResult<String> {
+    if app.cfg.anchor.is_none() {
+        return Ok("Not set up. Someone who can change Keyholder's database could cut off or rewrite its log unseen. deploy/README.md says how to keep a copy on another machine.".into());
+    }
+    let s = crate::anchor::state(&mut *app.store.pool().acquire().await?).await?;
+    let offset = app.cfg.utc_offset_minutes;
+    let when = |ms| {
+        format!(
+            "{} {}",
+            crate::screens::fmt::date(ms, offset),
+            crate::screens::fmt::clock(ms, offset)
+        )
+    };
+    let confirmed = match (s.confirmed_seq, s.confirmed_at) {
+        (Some(seq), Some(at)) => format!("It confirmed event {seq} on {}.", when(at)),
+        _ => "It has confirmed nothing yet.".into(),
+    };
+    Ok(match (s.problem, s.problem_since) {
+        (Some(p), Some(t)) => format!("Not answering since {}: {p}. {confirmed}", when(t)),
+        _ => confirmed,
+    })
 }
 
 async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Response> {
@@ -405,6 +431,7 @@ async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Res
         name: me.display_name,
         passkeys: people::passkeys_for(app.store.pool(), person).await?,
         require_uv: settings::require_uv(app.store.pool()).await?,
+        outside: outside_copy(&app).await?,
     })
 }
 

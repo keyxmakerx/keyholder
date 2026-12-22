@@ -3,6 +3,9 @@
 //! Spec: sections 4.1 and 6.2. Threat model: `docs/threat-model.md`.
 
 pub mod alerts;
+pub mod anchor;
+pub mod anchor_log;
+pub mod anchor_wire;
 pub mod api;
 pub mod audit;
 pub mod auth;
@@ -151,6 +154,20 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
              (and KEYHOLDER_VAULT_CA_FILE for https)"
         );
     };
+    // The log is checked before anything is lent.
+    let mut anchoring = anchor::Anchoring::new(
+        cfg.anchor.as_ref(),
+        store.clone(),
+        alerts::http_client()?,
+        cfg.alert_key()?.map(std::sync::Arc::new),
+    )?;
+    if cfg.anchor.is_none() {
+        tracing::warn!(
+            "KEYHOLDER_ANCHOR_URL is not set, so the event log has no copy outside this machine"
+        );
+    }
+    anchoring.check().await?;
+    anchor::start(anchoring);
     start_ops(&cfg, &store, &built.seal, &built.lending)?;
     let app = web::App::with_vault(
         cfg,

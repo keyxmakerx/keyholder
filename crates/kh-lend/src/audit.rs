@@ -106,6 +106,45 @@ pub(crate) async fn halted_by_finding(conn: &mut SqliteConnection) -> Result<boo
         .await
 }
 
+/// Parts of the vault's log that were missed and that no person has seen yet, oldest first. The number is the event's.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn unseen_gaps(conn: &mut SqliteConnection) -> Result<Vec<AuditFinding>, sqlx::Error> {
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT seq, at_ms, json_extract(data, '$.why') FROM events
+         WHERE kind = 'audit.gap'
+           AND seq > coalesce((SELECT max(seq) FROM events WHERE kind = 'audit.gap_seen'), 0)
+         ORDER BY seq",
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, at_ms, what)| AuditFinding { id, at_ms, what })
+        .collect())
+}
+
+/// A person has seen every gap there is. The server asks for a passkey first. Returns how many there were.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn gaps_seen_in(tx: &mut WriteTx, by: PersonId, proof: &str) -> Result<usize, LendError> {
+    let gaps = unseen_gaps(tx.conn()).await?;
+    if let Some(last) = gaps.last() {
+        tx.append_event(
+            event("audit.gap_seen", Actor::Person(by))
+                .with("gaps", gaps.len())
+                .with("last", last.id)
+                .with("proof", proof),
+        )
+        .await?;
+    }
+    Ok(gaps.len())
+}
+
 /// A person has looked at every open finding. The server asks for a passkey first. Returns how
 /// many there were.
 ///

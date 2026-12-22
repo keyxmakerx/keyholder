@@ -24,6 +24,8 @@ pub struct Config {
     /// The vault's audit file, from `KEYHOLDER_VAULT_AUDIT_FILE`: each read in it is matched with an approved loan.
     /// `None`: Keyholder runs, and says reads are not matched.
     pub audit_file: Option<PathBuf>,
+    /// The outside copy of the event log, when `KEYHOLDER_ANCHOR_URL` and `KEYHOLDER_ANCHOR_KEY_FILE` are set.
+    pub anchor: Option<crate::anchor::AnchorConfig>,
     /// Scheduled Raft snapshots, when `KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE` and `KEYHOLDER_SNAPSHOT_DIR` are set.
     pub snapshots: Option<Snapshots>,
     /// Set when the vault is configured but Keyholder has no tokens yet: the setup wizard initialises and lays out
@@ -84,6 +86,7 @@ impl Config {
             )?),
             None => None,
         };
+        cfg.anchor = anchor_from_env()?;
         cfg.audit_file = env_path("KEYHOLDER_VAULT_AUDIT_FILE");
         cfg.snapshots = snapshots_from_env(cfg.vault.as_ref(), secrets.as_deref())?;
         cfg.broker = broker_from_env(&cfg.origin)?;
@@ -115,6 +118,7 @@ impl Config {
             vault: None,
             observer: None,
             audit_file: None,
+            anchor: None,
             snapshots: None,
             vault_setup: None,
             utc_offset_minutes: 0,
@@ -403,6 +407,40 @@ impl Config {
     }
 }
 
+fn anchor_from_env() -> anyhow::Result<Option<crate::anchor::AnchorConfig>> {
+    let url = std::env::var("KEYHOLDER_ANCHOR_URL")
+        .ok()
+        .filter(|s| !s.is_empty());
+    match (url, env_path("KEYHOLDER_ANCHOR_KEY_FILE")) {
+        (None, None) => Ok(None),
+        (Some(u), Some(key_file)) => Ok(Some(crate::anchor::AnchorConfig {
+            url: anchor_url(&u)?,
+            key_file,
+        })),
+        _ => bail!("set both KEYHOLDER_ANCHOR_URL and KEYHOLDER_ANCHOR_KEY_FILE, or neither"),
+    }
+}
+
+/// The outside copy's address. Not this machine: a copy beside the log can be changed with it.
+fn anchor_url(s: &str) -> anyhow::Result<Url> {
+    let u = Url::parse(s).context("KEYHOLDER_ANCHOR_URL is not a URL")?;
+    if !matches!(u.scheme(), "http" | "https") || u.path() != "/" || u.query().is_some() {
+        bail!("KEYHOLDER_ANCHOR_URL must be an address with no path, such as http://10.0.0.9:8099");
+    }
+    let here = match u.host() {
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+        Some(url::Host::Ipv4(a)) => a.is_loopback() || a.is_unspecified(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback() || a.is_unspecified(),
+        None => true,
+    };
+    if here {
+        bail!(
+            "KEYHOLDER_ANCHOR_URL must be another machine: whoever can change Keyholder's log here could change the copy too"
+        );
+    }
+    Ok(u)
+}
+
 /// Addresses or ranges, separated by commas.
 fn trusted_proxies(s: &str) -> anyhow::Result<Vec<kh_core::net::Net>> {
     s.split(',')
@@ -448,6 +486,23 @@ mod tests {
         assert_eq!(trusted_proxies("10.0.0.2, 172.18.0.0/16").unwrap().len(), 2);
         assert!(trusted_proxies("0.0.0.0/0").is_err());
         assert!(trusted_proxies("proxy.internal").is_err());
+    }
+
+    #[test]
+    fn the_anchor_log_is_another_machine() {
+        assert!(anchor_url("http://10.0.0.9:8099").is_ok());
+        assert!(anchor_url("https://anchors.internal").is_ok());
+        for bad in [
+            "http://localhost:8099",
+            "http://127.0.0.1:8099",
+            "http://[::1]:8099",
+            "http://0.0.0.0:8099",
+            "http://10.0.0.9/v1",
+            "ftp://10.0.0.9",
+            "10.0.0.9",
+        ] {
+            assert!(anchor_url(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

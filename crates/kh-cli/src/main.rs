@@ -2,16 +2,20 @@
 //!
 //! No `kh` command receives a stored value, and none ever will: Keyholder never
 //! hands a stored secret to an agent. `kh` asks for loans, waits for a person,
-//! and gives loans back; the loan is used through Keyholder.
+//! sends requests through Keyholder's broker, which adds the key, and gives
+//! loans back.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
 use kh_cli::wait::Waited;
-use kh_cli::{Error, duration, output};
+use kh_cli::{Error, broker, duration, output};
 use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
@@ -20,7 +24,7 @@ use serde_json::Value;
 #[command(
     name = "kh",
     version,
-    about = "Ask Keyholder for a loan of a key, wait for a person to approve, and give it back.",
+    about = "Ask Keyholder for a loan of a key, use it through the broker, and give it back.",
     after_help = "No kh command receives a stored value: Keyholder never hands one to an agent."
 )]
 struct Cli {
@@ -63,6 +67,30 @@ enum Cmd {
         /// The request id, r_….
         id: String,
     },
+    /// Send one request on a loan. The broker adds the key. Exit 22 if the service answers 400 or more.
+    Send(SendCmd),
+    /// Run git on a loan: addresses on the loan's hosts go through the broker, which adds the key.
+    #[command(after_help = "Example: kh git l_… clone https://git.example/me/app.git")]
+    Git {
+        /// The loan id, l_….
+        loan: String,
+        /// What to run, such as clone https://git.example/me/app.git.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    /// Print the broker address for a service's address, for other tools. They send your kh_ token as a bearer
+    /// token, or as the password of basic auth.
+    Url {
+        /// The loan id, l_….
+        loan: String,
+        /// The service's address, https://….
+        url: String,
+    },
+    /// Answer git as a credential helper, for the broker's address only. `kh git` sets this up.
+    GitCredential {
+        /// What git asks: get, store or erase.
+        action: String,
+    },
     /// Give a loan back early.
     Return {
         /// The loan id, l_….
@@ -76,6 +104,28 @@ enum Cmd {
         #[arg(long)]
         note: String,
     },
+}
+
+#[derive(Args, Debug)]
+struct SendCmd {
+    /// The loan id, l_….
+    loan: String,
+    /// The method, such as GET.
+    method: String,
+    /// The service's address, https://….
+    url: String,
+    /// A header to send, as 'Name: value'. May be repeated.
+    #[arg(short = 'H', long = "header", value_name = "HEADER")]
+    headers: Vec<String>,
+    /// The body.
+    #[arg(short = 'd', long)]
+    data: Option<String>,
+    /// Send this file as the body, or - for standard input.
+    #[arg(long, value_name = "FILE", conflicts_with = "data")]
+    data_file: Option<PathBuf>,
+    /// Also show the answer's headers, on standard error.
+    #[arg(short = 'i', long)]
+    include: bool,
 }
 
 #[derive(Args, Debug)]
@@ -98,7 +148,7 @@ struct RequestCmd {
     /// How long the loan should last, such as 2h.
     #[arg(long = "for", value_name = "DURATION")]
     duration: String,
-    /// How many reads the loan should allow.
+    /// How many requests the loan should allow. One git clone or push is several.
     #[arg(long)]
     uses: u32,
     /// Why, in at least 15 characters. Shown to the approver as your claim.
@@ -183,6 +233,25 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             timeout,
             Duration::from_millis(*min_interval_ms),
         ),
+        Cmd::Send(s) => send(&api, cli.ca_file.as_deref(), s),
+        Cmd::Git { loan, args } => git(&api, &cli, parse_loan_id(loan)?, args),
+        Cmd::Url { loan, url } => {
+            let u = broker::address(&broker::origin(&api)?, parse_loan_id(loan)?, url)?;
+            output::line(u.as_str());
+            Ok(0)
+        }
+        Cmd::GitCredential { action } => {
+            // Git also offers to store and erase. There is nothing to keep.
+            if action == "get" {
+                let mut asked = String::new();
+                std::io::stdin()
+                    .take(64 * 1024)
+                    .read_to_string(&mut asked)
+                    .map_err(|e| Error::io("cannot read what git asks", e))?;
+                broker::git_credential(&api, &asked, &mut std::io::stdout().lock())?;
+            }
+            Ok(0)
+        }
         Cmd::Cancel { id } => {
             let (brief, v) = api.cancel(parse_request_id(id)?)?;
             show_request(cli.json, &brief, &v);
@@ -219,6 +288,84 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             Ok(0)
         }
     }
+}
+
+/// The exit code when the service itself answered with an error, as `curl --fail` has it.
+const SERVICE_ERROR: i32 = 22;
+
+fn send(api: &Api, ca_file: Option<&Path>, s: &SendCmd) -> Result<i32, Error> {
+    let body = match (&s.data, &s.data_file) {
+        (Some(d), _) => Some(d.clone().into()),
+        (None, Some(f)) if f.as_os_str() == "-" => {
+            Some(reqwest::blocking::Body::new(std::io::stdin()))
+        }
+        (None, Some(f)) => {
+            let file =
+                File::open(f).map_err(|e| Error::io(format!("cannot open {}", f.display()), e))?;
+            Some(file.into())
+        }
+        (None, None) => None,
+    };
+    let answer = broker::send(
+        api,
+        broker::Send {
+            loan: parse_loan_id(&s.loan)?,
+            method: &s.method,
+            url: &s.url,
+            headers: &s.headers,
+            body,
+            ca_file,
+        },
+    )?;
+    let status = answer.status;
+    if s.include {
+        output::note(&format!("{status}"));
+        for (k, v) in &answer.headers {
+            let v = String::from_utf8_lossy(v.as_bytes());
+            output::note(&format!("{k}: {}", output::clean(&v, 4096)));
+        }
+    }
+    answer.copy_to(&mut std::io::stdout().lock())?;
+    if status >= 400 {
+        output::note(&format!("kh: the service answered {status}"));
+        return Ok(SERVICE_ERROR);
+    }
+    Ok(0)
+}
+
+fn git(api: &Api, cli: &Cli, loan: LoanId, args: &[OsString]) -> Result<i32, Error> {
+    let hosts = broker::hosts(api, loan)?;
+    let me = std::env::current_exe().map_err(|e| Error::io("cannot find kh itself", e))?;
+    let me = me
+        .to_str()
+        .ok_or_else(|| Error::Config("the path to kh is not text".into()))?;
+    let absolute = |p: &PathBuf| {
+        std::path::absolute(p).map_err(|e| Error::io(format!("cannot find {}", p.display()), e))
+    };
+    let ca = cli.ca_file.as_ref().map(absolute).transpose()?;
+    let settings = broker::git_settings(
+        &broker::origin(api)?,
+        loan,
+        &hosts,
+        me,
+        ca.as_ref().and_then(|p| p.to_str()),
+    );
+    let already = std::env::var("GIT_CONFIG_COUNT").ok();
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args)
+        .envs(broker::git_environment(&settings, already.as_deref()));
+    // Git runs kh again to ask for the credential, in a folder of its own choosing.
+    if let Some(s) = &cli.server {
+        cmd.env("KH_URL", s);
+    }
+    if let Some(f) = &cli.token_file {
+        cmd.env("KH_TOKEN_FILE", absolute(f)?);
+    }
+    if let Some(f) = &ca {
+        cmd.env("KH_CA_FILE", f);
+    }
+    let status = cmd.status().map_err(|e| Error::io("cannot run git", e))?;
+    Ok(status.code().unwrap_or(1))
 }
 
 /// Checks an argument the way the server will, so a bad one costs no call.

@@ -15,8 +15,8 @@ impl Secret {
         Self(Zeroizing::new(s))
     }
 
-    /// The secret itself: the agent's own `kh_` token. Its only call site is
-    /// the `Authorization` header.
+    /// The secret itself: the agent's own `kh_` token. It goes into the
+    /// `Authorization` header, and to git for the broker's address.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0

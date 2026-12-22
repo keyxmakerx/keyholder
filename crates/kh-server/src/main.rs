@@ -14,7 +14,7 @@ use kh_server::auth::people;
 use kh_server::config::Config;
 use kh_server::db::{self, settings};
 use kh_server::events::{Actor, ev};
-use kh_server::{alerts, recovery, setup};
+use kh_server::{alerts, anchor, recovery, setup};
 
 #[derive(Parser)]
 #[command(
@@ -45,8 +45,21 @@ enum Command {
         #[arg(long)]
         restore: bool,
     },
-    /// Walk the event chain and re-verify every signed step-up.
+    /// Walk the event chain, compare it with the outside copy if there is one, and re-verify every signed step-up.
     Verify,
+    /// Keep an outside copy of another machine's Keyholder log: its event hashes, never its events. Run this on a
+    /// machine and account that Keyholder does not share.
+    AnchorLog {
+        /// The address to listen on. Only Keyholder needs to reach it.
+        #[arg(long, default_value = "0.0.0.0:8099")]
+        bind: std::net::SocketAddr,
+        /// The folder to keep anchors in.
+        #[arg(long, default_value = "/data")]
+        dir: std::path::PathBuf,
+        /// The key shared with Keyholder: 64 hex digits, from `openssl rand -hex 32`.
+        #[arg(long, env = "KEYHOLDER_ANCHOR_KEY_FILE")]
+        key_file: std::path::PathBuf,
+    },
     /// Start over when every passkey and the recovery sheet are lost. Takes back every loan, pauses every
     /// identity, removes every person, passkey and recovery code, and prints a fresh setup code.
     ResetOwner,
@@ -73,8 +86,20 @@ fn init_logging() {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
+    let command = cli.command.unwrap_or(Command::Serve);
+    // Runs without any of Keyholder's own settings: it is on another machine.
+    if let Command::AnchorLog {
+        bind,
+        dir,
+        key_file,
+    } = &command
+    {
+        init_logging();
+        return kh_server::anchor_log::serve(*bind, dir, key_file).await;
+    }
     let cfg = Config::from_env()?;
-    match cli.command.unwrap_or(Command::Serve) {
+    match command {
+        Command::AnchorLog { .. } => Ok(()),
         Command::Serve => {
             init_logging();
             kh_server::serve(cfg).await
@@ -309,13 +334,33 @@ async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
 
 async fn verify(cfg: &Config) -> anyhow::Result<()> {
     let store = open(cfg).await?;
-    // Outside anchors (alert channels, the log stack) are checked by the event chain's own tooling.
-    match store.verify(&[]).await {
+    let outside = match &cfg.anchor {
+        None => {
+            println!(
+                "No outside copy is set (KEYHOLDER_ANCHOR_URL), so events cut off the end can't be found."
+            );
+            Vec::new()
+        }
+        Some(a) => anchor::Client::new(a, alerts::http_client()?)?
+            .fetch()
+            .await
+            .map_err(|e| e.context("the outside copy of the log did not answer"))?,
+    };
+    match anchor::compare(&store, &outside).await? {
         Ok(head) => println!(
-            "Event chain: {} events, all links intact. Head hash {}",
-            head.seq, head.hash
+            "Event chain: {} events, all links intact, {} outside anchor(s). Head hash {}",
+            head.seq,
+            outside.len(),
+            head.hash
         ),
-        Err(e) => anyhow::bail!("Event chain did not verify: {e}"),
+        Err(m) => anyhow::bail!("Event chain did not verify: {}", m.what),
+    }
+    for r in outside.iter().filter(|r| r.from.is_some()) {
+        println!(
+            "The outside copy was told at event {} that it differs from this log after event {}.",
+            r.seq,
+            r.from.unwrap_or(0)
+        );
     }
     let passkeys = kh_server::auth::passkey::Passkeys::new(cfg.rp_id(), cfg.origin.clone());
     type Row = (String, String, String, Vec<u8>, Vec<u8>, String, bool);

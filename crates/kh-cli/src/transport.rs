@@ -108,20 +108,24 @@ pub fn check_server(url: &str) -> Result<Target, Error> {
     }
 }
 
-/// Builds the HTTP client for a checked target.
+/// Builds the HTTP client for a checked target. A call may take `timeout` in all.
 ///
 /// With `ca_file`, only that CA is trusted, which is the usual case on a
 /// private network. Without it, the Mozilla roots in `webpki-roots` are used.
 ///
 /// # Errors
 /// [`Error::Config`] when the CA file is unusable.
-pub fn client(target: &Target, ca_file: Option<&Path>) -> Result<reqwest::blocking::Client, Error> {
+pub fn client(
+    target: &Target,
+    ca_file: Option<&Path>,
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, Error> {
     let mut b = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())
         .retry(retry::never())
         .http1_only()
-        .timeout(Duration::from_secs(60))
+        .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("kh/", env!("CARGO_PKG_VERSION")))
         .tls_backend_preconfigured(tls_config(ca_file)?);
