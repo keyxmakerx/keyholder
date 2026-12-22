@@ -264,6 +264,11 @@ jobs:
           \`clients.json\` lists the SHA-256 of each \`kh\` binary; it is also baked into the server image
           and served by \`GET /api/v1/client\`.
           EOF
+          # What this release changes, written by hand in the bump PR, goes first.
+          if [ -f "docs/release-notes/$TAG.md" ]; then
+            { cat "docs/release-notes/$TAG.md"; echo; cat notes.md; } > notes.full.md
+            mv notes.full.md notes.md
+          fi
           prerelease=()
           case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
           # A pushed tag must already exist; otherwise the release creates it on the commit that was built.

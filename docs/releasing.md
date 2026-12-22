@@ -19,7 +19,7 @@ push an image or create a release. It then:
    `ghcr.io/keyxmakerx/keyholder:<version>` (no `latest`), signed by digest with cosign keyless, with its CycloneDX
    SBOM attached as a signed attestation.
 5. **publish**: SBOMs for the image and for the sources, a Sigstore bundle for every asset, then the GitHub release
-   with the image digest in the notes.
+   with the image digest in the notes. When `docs/release-notes/v<version>.md` exists, it opens the notes.
 
 `release-check.yml` builds the same pieces on pull requests that touch the release files, and checks that the
 archive is reproducible and that the image runs as 65532 on a read-only filesystem. It publishes nothing.
@@ -36,7 +36,8 @@ the owner to upgrade the server first, or to leave enforcement off.
 The release decision is the merge of a version bump, and it is made only after the owner has approved publishing.
 
 1. Open a pull request that bumps `version` in `[workspace.package]` (and every `version = ` of a path dependency,
-   then `cargo update -w` here and in `fuzz/`). The Director approves it only after the owner approved this release.
+   then `cargo update -w` here and in `fuzz/`). Write what changed for users in `docs/release-notes/v<version>.md`.
+   The Director approves it only after the owner approved this release.
 2. Merge it. On main, `release.yml` sees a version with no tag, builds and signs everything, and creates the tag
    `v<version>` on that commit together with the GitHub release. Every later commit finds the tag and does nothing.
    Pushing the tag by hand (`git tag vX.Y.Z <commit on main> && git push origin vX.Y.Z`) still works too.
