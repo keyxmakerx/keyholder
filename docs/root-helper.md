@@ -120,6 +120,7 @@ own in `/var/log/audit`. Keep that folder readable by root only.
 **In a lent folder,** each file that the AI reads, makes, changes, renames or deletes is recorded too. The helper also
 looks at the folder itself, every 5 minutes and once more at the end, and lists what is different. If no record says who
 changed a file, the page says so. That can be you, or a program that kept the file open for a long time.
+A refused try, such as reading a file that was left out, isn't listed. You see only the command, if there was one.
 
 The helper keeps the text of a changed file from before and after, in `/var/lib/kh-hostd/files/`, for root to read. It
 does that for text files up to 256 KB that don't look like secrets, for 90 days at most and up to 2 GB for loans that

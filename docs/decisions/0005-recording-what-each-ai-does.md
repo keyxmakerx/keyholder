@@ -224,6 +224,8 @@ still need to read every file in lent folders, so it would add a boundary with l
 - **It records, it doesn't prevent.** What the account may do by itself, it still may.
 - **What happens inside a program.** `python3 x.py` is one line. What the script did shows only as the programs it
   starts and the files it touches in a lent folder. Files elsewhere, and network traffic, aren't recorded.
+- **A try that was refused.** Only what succeeds is recorded. `cat .env` on a file that was left out of a loan shows as
+  the command, not as a try to read that file, and a script that tries the same shows only as the script.
 - **Work handed to another account or machine**, over SSH or through a service that acts for the AI.
 - **Between two looks.** A file that is changed twice within two seconds shows as one change. A stop is noticed within
   30 seconds at most, and what was done in a lent folder in that time shows in the next walk, but reads may not.
@@ -283,3 +285,7 @@ Each step is its own pull request, with its part of the threat model:
 4. Folder watching and copies, together with folder access.
 5. "Show what changed", and the owner's passkey after lost records.
 6. The installer's check for `auditd`, and the documentation. `doctor` grows with each step.
+
+For 0.2.0-beta.4:
+
+- Record refused tries in lent folders, especially of files that were left out.
