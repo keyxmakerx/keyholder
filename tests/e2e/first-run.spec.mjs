@@ -189,6 +189,14 @@ test("a new vault set up from the wizard, a loan, and an unseal from Now", async
   secrets.push(token);
   await page.getByRole("button", { name: "Finish setup" }).click();
   await expect(page.getByText("Nothing is lent right now")).toBeVisible();
+  // Old wizard addresses, reopened from the browser's history, lead home instead of to a bare error.
+  for (const old of ["/setup/", "/setup/finish", "/setup/alerts/test", "/setup/vault"]) {
+    await page.goto(`${ORIGIN}${old}`);
+    await expect(page, old).toHaveURL(`${ORIGIN}/`);
+  }
+  expect((await page.goto(`${ORIGIN}/no-such-page`)).status()).toBe(404);
+  await page.getByRole("link", { name: "Go to Keyholder" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/`);
   const ai = agent(token);
 
   // Open the ceiling, then approve a new key the agent asks for, and let it read the value.

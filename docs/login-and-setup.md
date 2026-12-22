@@ -39,6 +39,10 @@ Each request goes through these checks, in order:
 6. **CSRF.** Every session has a token. A changing request must send it as `X-CSRF-Token` (from scripts) or as
    the `_csrf` form field, and it is compared in constant time.
 
+A refusal is one line of plain text. A browser opening a page gets it as a page with a link home instead
+(`web/lost.rs`). An address with a stray trailing `/`, and one that only takes a form, such as a finished wizard step,
+redirects to where the person belongs.
+
 `KEYHOLDER_ORIGIN` must be `https://…`. Plain `http://` is accepted only for `localhost`, because browsers allow
 passkeys nowhere else without TLS.
 
