@@ -45,8 +45,11 @@ jobs:
           persist-credentials: false
       - run: cargo test --workspace --locked
       # The helper's tests need root and cgroup v2, and pass without doing anything otherwise.
+      # Recording needs both, and the helper runs nothing without it.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends auditd
+      - run: sudo sysctl -w kernel.io_uring_disabled=2 && sudo systemctl start auditd
       - run: scripts/test-root.sh
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: sudo apt-get install -y --no-install-recommends musl-tools
       - run: rustup target add x86_64-unknown-linux-musl
       - run: scripts/test-root.sh alpine
       - run: scripts/check-no-testkit.sh

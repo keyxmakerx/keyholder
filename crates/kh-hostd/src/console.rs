@@ -5,7 +5,9 @@
 use crate::account;
 use crate::daemon::Place;
 use crate::netproc::Source;
+use crate::paths::could_read;
 use crate::program::{hash, hex};
+use crate::recording::{self, AUDITD_LOG};
 use crate::records;
 use crate::run::Runner;
 use crate::service::{Net, refresh};
@@ -396,6 +398,32 @@ impl Console<'_> {
         Ok(())
     }
 
+    /// Lets recording start again after records were lost.
+    ///
+    /// # Errors
+    ///
+    /// The owner didn't say `yes`, or it can't be written down.
+    pub fn recording_resume(&mut self, place: &Place) -> Done {
+        added(place)?;
+        let places = place.recording();
+        if !recording::is_lost(&places)? {
+            self.say("No records were lost since you last looked.")?;
+            return Ok(());
+        }
+        self.say(format!(
+            "Records of what the AIs' accounts did here were lost. An AI can cause that on purpose, by doing very \
+             much very fast.\nWhat was recorded before and after it is in {}, and the audit daemon's own copy in \
+             {AUDITD_LOG}.",
+            places.log.display()
+        ))?;
+        if !self.yes("Let root tasks and folder access start again?")? {
+            return stop("nothing was changed");
+        }
+        recording::resume(&places)?;
+        self.say("They can start again within a minute, if everything else is well.")?;
+        Ok(())
+    }
+
     /// Looks for what the owner should know about this machine. Returns whether all is well.
     ///
     /// # Errors
@@ -427,13 +455,36 @@ impl Console<'_> {
         }
         for (a, uid) in t.accounts() {
             match account::check(a, &t.root_groups) {
-                Ok(w) if w.uid == *uid => self.say(format!("ok       account {}", shown(a)))?,
+                Ok(w) if w.uid == *uid => {
+                    self.say(format!("ok       account {}", shown(a)))?;
+                    if could_read(&w, Path::new(AUDITD_LOG))? {
+                        bad(
+                            self,
+                            format!(
+                                "{} can read {AUDITD_LOG}, which holds every command as it was typed. Only root \
+                                 should: chmod 700 {AUDITD_LOG}",
+                                shown(a)
+                            ),
+                        )?;
+                    }
+                }
                 Ok(_) => bad(
                     self,
                     format!("{} is another account than when it was added", shown(a)),
                 )?,
                 Err(e) => bad(self, e.to_string())?,
             }
+        }
+        match recording::last_found(&place.recording()) {
+            Ok(None) => self.say("ok       what the accounts do is recorded")?,
+            Ok(Some(why)) => bad(
+                self,
+                format!("recording has stopped, and then no root command can run: {why}"),
+            )?,
+            Err(e) => bad(
+                self,
+                format!("the state of the recording can't be read: {e}"),
+            )?,
         }
         match records.low_disk() {
             Ok(false) => self.say("ok       disk space")?,

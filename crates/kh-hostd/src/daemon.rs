@@ -2,6 +2,7 @@
 
 use crate::account;
 use crate::netproc::{NetProcess, Source};
+use crate::recording::{Places, Recorder};
 use crate::records::Records;
 use crate::run::Runner;
 use crate::service::{Service, clear_inputs};
@@ -29,8 +30,12 @@ pub const NET_ACCOUNT: &str = "kh-hostd-net";
 pub struct Place {
     /// What must survive a restart. Only root can open it.
     pub state: PathBuf,
+    /// What is only true until the next boot. Only root can write to it.
+    pub run: PathBuf,
     /// The socket for agents.
     pub socket: PathBuf,
+    /// The helper's own program, where any account may start it.
+    pub program: PathBuf,
     /// The network process's program.
     pub net_program: PathBuf,
     /// Its uid and gid, or `None` to run it as the caller, which only a test without root does.
@@ -47,10 +52,13 @@ impl Place {
     /// The network process's account is missing.
     pub fn installed() -> io::Result<Self> {
         let ids = account::numbers(NET_ACCOUNT).map_err(io::Error::other)?;
+        let program = std::env::current_exe()?;
         Ok(Self {
             state: "/var/lib/kh-hostd".into(),
+            run: "/run/kh-hostd".into(),
             socket: SOCKET.into(),
-            net_program: std::env::current_exe()?.with_file_name("kh-hostd-net"),
+            net_program: program.with_file_name("kh-hostd-net"),
+            program,
             net_ids: Some(ids),
             beside_keyholder: false,
         })
@@ -78,6 +86,16 @@ impl Place {
     #[must_use]
     pub fn net_to(&self, to: Source) -> NetProcess {
         NetProcess::new(self.net_program.clone(), self.net_ids, to)
+    }
+
+    /// Where the record of what the accounts do is.
+    #[must_use]
+    pub fn recording(&self) -> Places {
+        Places {
+            log: self.state.join("activity"),
+            boot: self.run.join("recording.json"),
+            probe: self.program.clone(),
+        }
     }
 
     /// The machine's records.
@@ -114,10 +132,18 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
     clear_inputs(Path::new("/run/kh-hostd/in"))?;
     let records = place.records()?;
     records.recover()?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(&place.run)?;
+    let recorder = Recorder::start(place.recording(), place.trust())?;
+    let watcher = recorder.clone();
+    std::thread::Builder::new().spawn(move || watcher.watch())?;
     let service = Arc::new(Service {
         net: place.net(),
         trust: place.trust(),
         records,
+        recording: recorder,
         runner,
         running: Mutex::new(()),
         busy: Mutex::new(BTreeMap::new()),

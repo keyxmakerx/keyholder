@@ -1,7 +1,7 @@
 //! The step between the helper and the program.
 //!
 //! The helper starts itself again as `kh-hostd __start …`. That short-lived copy moves into the run's own cgroup,
-//! lets go of the helper's session and turns into the program. Doing this in a process of its own means the program
+//! lets go of the helper's session, takes the login uid of the account that asked, and turns into the program. Doing this in a process of its own means the program
 //! is in the cgroup before its first instruction, with no unsafe code.
 //!
 //! Standard input starts out as a pipe to the helper. Turning into the program closes it, so the helper reads either
@@ -25,8 +25,11 @@ fn go(mut args: impl Iterator<Item = OsString>) -> Result<(), (&'static str, Opt
         let null = File::open("/dev/null").map_err(|_| "null")?;
         rustix::stdio::dup2_stdin(&null).map_err(|_| "null")?;
         let mut next = || args.next().ok_or("arguments");
-        let (cgroup, dir, program, name) = (next()?, next()?, next()?, next()?);
+        let (cgroup, login) = (next()?, next()?);
+        let (dir, program, name) = (next()?, next()?, next()?);
         std::fs::write(Path::new(&cgroup).join("cgroup.procs"), "0").map_err(|_| "cgroup")?;
+        // The audit rules for the account that asked then match everything that this run starts.
+        std::fs::write("/proc/self/loginuid", login.as_encoded_bytes()).map_err(|_| "login")?;
         rustix::process::setsid().map_err(|_| "session")?;
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
         std::env::set_current_dir(dir).map_err(|_| "folder")?;

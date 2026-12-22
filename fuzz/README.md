@@ -12,6 +12,7 @@ folder is its own workspace, so the main build stays on the pinned stable toolch
 | `broker_target` | making a broker request canonical never panics; the canonical form is stable and has one reading; no spelling of a denied path or a git push passes |
 | `root_policy` | the root policy and run document parsers never panic and accept one form only; a new policy never adds anything before the console accepts it; a one-off command needs the owner's permission |
 | `root_talk` | reading what an agent or the helper's network process sends never panics; a request reads back as it was sent |
+| `audit_records` | reading the kernel's audit records never panics; what is kept of an event stays inside its limits; an argument reads back as it was |
 | `root_trust` | a policy, a passkey or an approval that no trusted passkey signed is never taken, whatever its form, and changes nothing |
 
 ```sh

@@ -7,6 +7,7 @@
 use crate::account::{self, AccountError};
 use crate::paths::{Who, could_change_args};
 use crate::program::{self, Program, hash};
+use crate::recording::Ready;
 use crate::records::{Approval, RecordError, Records, Report};
 use crate::run::Runner;
 use crate::trust::{Trust, TrustFile};
@@ -62,6 +63,8 @@ pub struct Service<N> {
     pub trust: TrustFile,
     /// The machine's own records.
     pub records: Records,
+    /// Whether what an account does is recorded.
+    pub recording: Arc<dyn Ready>,
     /// Where programs run.
     pub runner: Runner,
     /// Held from the last check to the delivered result: one run at a time.
@@ -156,6 +159,14 @@ fn keyholder_no(reply: &Reply) -> Stop {
         "unauthorized" => failed("keyholder", "Keyholder doesn't know this machine any more"),
         _ => failed("keyholder", "Keyholder didn't take the request"),
     }
+}
+
+fn not_recording(e: &crate::recording::Stop) -> Stop {
+    eprintln!("kh-hostd: a run was not started, because recording has stopped: {e}");
+    failed(
+        "machine",
+        "recording has stopped on this machine, so nothing starts",
+    )
 }
 
 fn boot_secs() -> u64 {
@@ -405,6 +416,8 @@ impl<N: Net> Service<N> {
             .map_err(|_| refused("bad_form", "the request is not in the expected form"))?;
         self.say(s, &Say::Received)?;
 
+        // So that the owner isn't asked about a run that couldn't start. The check that counts comes right before it.
+        self.recording.last().map_err(|e| not_recording(&e))?;
         let id = new_id().map_err(machine)?;
         self.refresh()
             .map_err(|_| failed("keyholder", "Keyholder can't be reached"))?;
@@ -621,6 +634,10 @@ impl<N: Net> Service<N> {
                 "the last run's result hasn't reached Keyholder yet, so nothing else starts",
             ));
         }
+        // Last of the helper's own checks, because it may only just have stopped.
+        self.recording
+            .ready(&doc.account)
+            .map_err(|e| not_recording(&e))?;
         match self.net.call(Call::Start { id }) {
             Reply::Done => {}
             no => return Err(keyholder_no(&no)),
