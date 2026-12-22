@@ -1,8 +1,9 @@
 //! The person's screens: Now, the request card, Keys and Identities.
 //!
 //! Reads are plain SQL in [`query`]. Every change goes through the lending core
-//! ([`crate::lending::Lending`]) or a passkey step-up; the one exception is lowering a ceiling,
-//! which only ever takes access away and so needs no passkey ([`identities`]).
+//! ([`crate::lending::Lending`]) or a passkey step-up, except three that give no access
+//! ([`identities`]): lowering a ceiling, revoking a token, and adding an identity, which starts with
+//! a closed ceiling and no token.
 
 pub mod ceiling;
 pub mod fmt;
@@ -38,9 +39,16 @@ pub fn routes() -> Router<AppState> {
         .route("/keys/{id}/replace", get(keys::replace_page))
         .route("/shutdown", post(now::shut_down))
         .route("/keys", get(keys::list).post(keys::add))
-        .route("/identities", get(identities::list))
+        .route(
+            "/identities",
+            get(identities::list).post(identities::create),
+        )
         .route("/identities/{id}", get(identities::show))
         .route("/identities/{id}/ceiling", post(identities::lower))
+        .route(
+            "/identities/{id}/token/revoke",
+            post(identities::revoke_token),
+        )
 }
 
 /// The signed-in person for a page, or where to send the browser instead: setup, login, or the

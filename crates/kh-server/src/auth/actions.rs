@@ -21,6 +21,7 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &super::vault_actions::VaultUnseal,
     &super::lend_actions::IdentityResume,
     &super::lend_actions::KeyReplaceValue,
+    &super::token_actions::TokenIssue,
 ];
 
 pub fn find(name: &str) -> Option<&'static dyn StepUpAction> {

@@ -1,21 +1,21 @@
 //! The axum application: state, router and the layers every request goes through.
 
 pub mod assets;
+pub mod client;
 pub mod error;
 pub mod ratelimit;
 pub mod security;
 pub mod session;
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, FromRequestParts};
-use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use tower_http::limit::RequestBodyLimitLayer;
+
+pub use client::ClientIp;
 
 use crate::auth::passkey::Passkeys;
 use crate::config::Config;
@@ -158,24 +158,6 @@ async fn not_found() -> Response {
         "Not found.",
     )
         .into_response()
-}
-
-/// The client's address as the socket saw it. Behind a reverse proxy this is the proxy; trusted-proxy
-/// handling comes with the reverse-proxy documentation.
-#[derive(Clone, Copy, Debug)]
-pub struct ClientIp(pub IpAddr);
-
-impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let ip = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip())
-            .unwrap_or(IpAddr::from([0, 0, 0, 0]));
-        Ok(ClientIp(ip))
-    }
 }
 
 /// Renders an askama template as a page.
