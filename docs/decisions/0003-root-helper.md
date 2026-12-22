@@ -200,6 +200,9 @@ This holds for tasks and one-off commands alike:
 - **Many tools in one file.** With busybox or a single-file coreutils, `install` and `sh` are the same file with the
   same hash. The helper sets `argv[0]` to the name that was asked for, the card shows that name and the real path, and
   the refusal of shells and interpreters looks at the name.
+- **Links.** `editor` may be Vim, and `linux64` is `setarch`. So the refusals, the alarm list and the card's warnings
+  apply to the name that was asked for and to the real file's name. Keyholder checks both, and so does the helper. The
+  rules editor knows only the name, so a task whose program turns out to be a refused one fails when it is asked for.
 - **Scripts.** A script's interpreter must pass the same ownership checks and is hashed too. `#!/usr/bin/env` is
   refused, and so is an interpreter line that holds inline code.
 

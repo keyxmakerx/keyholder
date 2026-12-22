@@ -34,6 +34,8 @@ pub struct App {
     pub store: Store,
     pub passkeys: Passkeys,
     pub limiter: ratelimit::RateLimiter,
+    /// API tokens that worked lately.
+    pub known_tokens: ratelimit::Known,
     pub http: reqwest::Client,
     /// The exact `Origin` header value that unsafe requests must carry.
     pub origin: String,
@@ -111,6 +113,7 @@ impl App {
             origin: cfg.origin_str(),
             host_header: cfg.host_header(),
             limiter: ratelimit::RateLimiter::default(),
+            known_tokens: ratelimit::Known::default(),
             http,
             cfg,
             store,

@@ -127,7 +127,7 @@ fn lending(app: &AppState) -> Result<&Arc<dyn crate::lending::Lending>, ApiError
 
 async fn begin(app: &AppState, b: Begin) -> Result<Answer, ApiError> {
     let caller = client::caller(b.peer, &forwarded(&b.forwarded)?, &app.cfg.trusted_proxies);
-    let identity = crate::api::identify(app, caller, Some(b.token.expose())).await?;
+    let identity = crate::api::identify(app, caller, Some(b.token.expose()), "broker").await?;
     let ask = BrokerAsk {
         loan: &b.loan,
         host: &b.host,

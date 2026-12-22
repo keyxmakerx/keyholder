@@ -7,6 +7,7 @@
 
 pub mod json;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,15 +28,17 @@ use serde_json::{Value, json};
 
 use crate::lending::Lending;
 use crate::web::client::From;
+use crate::web::ratelimit::Who;
 use crate::web::{AppState, BODY_LIMIT};
 
 /// The contract, as JSON, built from `docs/api/openapi.yaml` (checked by a test).
 pub const OPENAPI_JSON: &str = include_str!("../../../../docs/api/openapi.json");
 
-/// Calls one address may make in a minute.
+/// Calls one token may make in a minute, counted apart here and through the broker.
 pub(crate) const CALLS_PER_MINUTE: usize = 600;
-/// Calls with a missing or unknown token one address may make in ten minutes before every call
-/// from it is refused for a while.
+/// Tries a refused token gets in ten minutes, and different refused tokens an address gets, before
+/// the next ones get a 429 without a lookup. A token that worked lately is let through all the
+/// same: programs on one machine, or behind one router, share an address.
 pub(crate) const BAD_TOKENS: usize = 20;
 pub(crate) const BAD_TOKEN_WINDOW: Duration = Duration::from_secs(600);
 
@@ -233,19 +236,13 @@ impl FromRequestParts<AppState> for Agent {
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
         let Ok(From(caller)) = From::from_request_parts(parts, app).await;
-        if !app
-            .limiter
-            .allow("api", caller.ip, CALLS_PER_MINUTE, Duration::from_secs(60))
-        {
-            return Err(ApiError::rate_limited(60));
-        }
         let token = parts
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim);
-        let identity = identify(app, caller, token).await?;
+        let identity = identify(app, caller, token, "api").await?;
         let lending = app
             .lending
             .clone()
@@ -254,26 +251,67 @@ impl FromRequestParts<AppState> for Agent {
     }
 }
 
-/// The identity a token belongs to, whichever way it came in. Wrong tokens are counted for the
-/// address that sent them, and too many shut it out.
+/// Refuses a call before its token is looked up: from a token that made too many calls or was refused too often, or
+/// from an address that sent too many different refused tokens. A token that worked lately skips the last one, so a
+/// flood of made-up tokens is stopped here and doesn't hold up the good ones beside it.
+pub(crate) fn before_lookup(
+    app: &AppState,
+    ip: IpAddr,
+    who: Who,
+    bucket: &'static str,
+) -> Result<(), ApiError> {
+    let l = &app.limiter;
+    if l.exhausted(bucket, who, CALLS_PER_MINUTE, Duration::from_secs(60)) {
+        return Err(ApiError::rate_limited(60));
+    }
+    let bad = |w: Who| l.exhausted("api_bad_token", w, BAD_TOKENS, BAD_TOKEN_WINDOW);
+    if bad(who) || (!app.known_tokens.contains(who) && bad(ip.into())) {
+        return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
+    }
+    Ok(())
+}
+
+/// Counts a call with a good token, and remembers the token.
+pub(crate) fn count_call(app: &AppState, who: Who, bucket: &'static str) -> Result<(), ApiError> {
+    app.known_tokens.remember(who);
+    if app
+        .limiter
+        .allow(bucket, who, CALLS_PER_MINUTE, Duration::from_secs(60))
+    {
+        Ok(())
+    } else {
+        Err(ApiError::rate_limited(60))
+    }
+}
+
+/// The answer to a missing or refused token. Each token is counted, and the address once for each different one: a
+/// program that keeps sending one bad token uses up its own tries, not those of its neighbours.
+pub(crate) fn bad_token(app: &AppState, ip: IpAddr, token: Option<&str>) -> ApiError {
+    let l = &app.limiter;
+    // A missing token counts as one token, the empty one.
+    let who = Who::token(ip, token.unwrap_or_default());
+    if !l.exhausted("api_bad_token", who, 1, BAD_TOKEN_WINDOW) {
+        l.allow("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW);
+    }
+    if l.allow("api_bad_token", who, BAD_TOKENS, BAD_TOKEN_WINDOW) {
+        ApiError::unauthorized()
+    } else {
+        ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs())
+    }
+}
+
+/// The identity a token belongs to, whichever way it came in. `bucket` counts its calls: the API
+/// and the broker each have their own.
 pub(crate) async fn identify(
     app: &AppState,
     caller: Caller,
     token: Option<&str>,
+    bucket: &'static str,
 ) -> Result<IdentityId, ApiError> {
     let ip = caller.ip;
-    if app
-        .limiter
-        .exhausted("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
-    {
-        return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
-    }
-    let bad = || {
-        app.limiter
-            .allow("api_bad_token", ip, usize::MAX, BAD_TOKEN_WINDOW);
-        ApiError::unauthorized()
-    };
-    let token = token.ok_or_else(bad)?;
+    let token = token.ok_or_else(|| bad_token(app, ip, None))?;
+    let who = Who::token(ip, token);
+    before_lookup(app, ip, who, bucket)?;
     // Without a vault nothing can be lent, so no token is worth checking.
     let Some(lending) = &app.lending else {
         return Err(ApiError::halted(Halt::VaultUnreachable));
@@ -284,7 +322,10 @@ pub(crate) async fn identify(
         .await
         .map_err(lend_error)?
     {
-        AuthOutcome::Agent(identity) => return Ok(identity),
+        AuthOutcome::Agent(identity) => {
+            count_call(app, who, bucket)?;
+            return Ok(identity);
+        }
         AuthOutcome::Unknown | AuthOutcome::Expired => {}
         AuthOutcome::MachineUnknown => tracing::warn!(
             address = %ip,
@@ -297,12 +338,13 @@ pub(crate) async fn identify(
             first,
         } => {
             tracing::warn!(%identity, address = %ip, "a live agent token was used from another machine");
+            // Each of these writes a row, so it matters that `bad_token` stops one token that keeps doing it.
             if first {
                 alert_wrong_machine(app, &name, ip);
             }
         }
     }
-    Err(bad())
+    Err(bad_token(app, ip, Some(token)))
 }
 
 /// Tells the owner, without holding up the answer.

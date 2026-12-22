@@ -18,6 +18,7 @@ Run these as root, at this machine:
   kh-hostd policy show|accept|drop
   kh-hostd trust accept                 accept a new passkey
   kh-hostd trust ca [--ca <file>]       after Keyholder's certificate authority changed
+  kh-hostd recording resume             after records were lost, and you have looked
   kh-hostd doctor
   kh-hostd serve                        the service itself";
 
@@ -57,6 +58,7 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["trust", "accept"] => c.trust_accept(&place)?,
         ["trust", "ca"] => c.trust_ca(&place, None)?,
         ["trust", "ca", "--ca", ca] => c.trust_ca(&place, Some(Path::new(ca)))?,
+        ["recording", "resume"] => c.recording_resume(&place)?,
         ["doctor"] => {
             if !c.doctor(&place)? {
                 return Ok(ExitCode::FAILURE);
@@ -74,6 +76,17 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|a| a == kh_hostd::start::WORD) {
         return kh_hostd::start::main(args.skip(1));
+    }
+    // Started as nobody, only to see what the kernel does with x32 programs.
+    if args
+        .peek()
+        .is_some_and(|a| a == kh_hostd::recording::x32::WORD)
+    {
+        return kh_hostd::recording::x32::main();
+    }
+    // Started as an AI's account, only to see whether that is recorded.
+    if args.peek().is_some_and(|a| a == kh_hostd::recording::PROBE) {
+        return ExitCode::SUCCESS;
     }
     let Ok(args) = args.map(|a| a.into_string()).collect::<Result<Vec<_>, _>>() else {
         eprintln!("kh-hostd: an argument isn't plain text");

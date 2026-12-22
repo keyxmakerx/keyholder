@@ -291,6 +291,7 @@ impl Runner {
             let mut c = Command::new(&self.starter);
             c.arg(start::WORD)
                 .arg(&cgroup.0)
+                .arg(doc.uid.to_string())
                 .args([&doc.dir, &handle, &doc.program.asked])
                 .args(&doc.args)
                 .env_clear()

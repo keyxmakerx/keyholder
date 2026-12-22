@@ -23,13 +23,15 @@ use sqlx::{Row, SqliteConnection};
 
 use super::{enrol, host_for_token, owner_keys};
 use crate::api::{
-    ApiError, ApiResult, BAD_TOKEN_WINDOW, BAD_TOKENS, CALLS_PER_MINUTE, lend_error, ok, read_json,
+    ApiError, ApiResult, BAD_TOKEN_WINDOW, BAD_TOKENS, bad_token, before_lookup, count_call,
+    lend_error, ok, read_json,
 };
 use crate::events::{Actor, ev};
 use crate::lending::Lending;
 use crate::web::AppState;
 use crate::web::client::From;
 use crate::web::error::AppError;
+use crate::web::ratelimit::Who;
 
 /// A run document and 128 KiB of files, with room for JSON's escapes.
 const ASK_LIMIT: usize = 512 * 1024;
@@ -65,27 +67,17 @@ pub(super) fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "not found")
 }
 
-/// Counts one call from an address, and refuses if it made too many or too many with a bad token.
-fn limited(app: &AppState, ip: std::net::IpAddr) -> Result<(), ApiError> {
+/// Counts one try at enrolling from an address, and refuses if it made too many. A try carries no token, only what
+/// the enrolment code proves, so it is counted before it is checked, and apart from everything else.
+fn enrol_limited(app: &AppState, ip: std::net::IpAddr) -> Result<(), ApiError> {
     if app
         .limiter
-        .exhausted("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
+        .allow("root_enrol", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
     {
-        return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
+        Ok(())
+    } else {
+        Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()))
     }
-    if !app
-        .limiter
-        .allow("api", ip, CALLS_PER_MINUTE, Duration::from_secs(60))
-    {
-        return Err(ApiError::rate_limited(60));
-    }
-    Ok(())
-}
-
-fn bad_token(app: &AppState, ip: std::net::IpAddr) -> ApiError {
-    app.limiter
-        .allow("api_bad_token", ip, usize::MAX, BAD_TOKEN_WINDOW);
-    ApiError::unauthorized()
 }
 
 /// The calling machine, from its bearer token.
@@ -100,18 +92,20 @@ impl FromRequestParts<AppState> for Machine {
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
         let Ok(From(caller)) = From::from_request_parts(parts, app).await;
-        limited(app, caller.ip)?;
         let token = parts
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim)
-            .ok_or_else(|| bad_token(app, caller.ip))?;
+            .ok_or_else(|| bad_token(app, caller.ip, None))?;
+        let who = Who::token(caller.ip, token);
+        before_lookup(app, caller.ip, who, "api")?;
         let host = host_for_token(&app.store, token)
             .await
             .map_err(internal)?
-            .ok_or_else(|| bad_token(app, caller.ip))?;
+            .ok_or_else(|| bad_token(app, caller.ip, Some(token)))?;
+        count_call(app, who, "api")?;
         let lending = app
             .lending
             .clone()
@@ -157,12 +151,12 @@ async fn enrol_host(
     From(caller): From,
     Body(b): Body<Hello>,
 ) -> ApiResult {
-    limited(&app, caller.ip)?;
+    enrol_limited(&app, caller.ip)?;
     let (random, proof) = (hex32(&b.random)?, hex32(&b.proof)?);
     let done = enrol(&app.store, &app.origin, app.cfg.rp_id(), &random, &proof)
         .await
         .map_err(internal)?
-        .ok_or_else(|| bad_token(&app, caller.ip))?;
+        .ok_or_else(ApiError::unauthorized)?;
     Ok(ok(
         json!({ "answer": done.answer, "proof": hex::encode(done.proof) }),
     ))

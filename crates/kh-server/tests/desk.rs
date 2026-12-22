@@ -234,3 +234,58 @@ async fn an_unknown_proxy_binds_no_token_through_the_broker_either() {
     assert_eq!(s.main_api(&s.tokens[0], &through).await.0, 200);
     assert_eq!(s.broker(&s.tokens[0], &through).await.0, 409);
 }
+
+/// Programs on one machine, or behind one router, share an address.
+#[tokio::test]
+async fn refused_tokens_do_not_hold_up_good_ones_from_the_same_address() {
+    let s = whole(&[]).await;
+    let bad = |status: u16, code: &str| (status, code.to_owned());
+    for _ in 0..20 {
+        assert_eq!(s.main_api("kh_nobody", &[]).await, bad(401, "unauthorized"));
+    }
+    assert_eq!(s.main_api("kh_nobody", &[]).await, bad(429, "rate_limited"));
+    assert_eq!(s.broker("kh_nobody", &[]).await, bad(429, "rate_limited"));
+    for t in &s.tokens {
+        assert_eq!(s.main_api(t, &[]).await.0, 200);
+        assert_eq!(s.broker(t, &[]).await.0, 409);
+    }
+}
+
+#[tokio::test]
+async fn a_flood_of_made_up_tokens_is_stopped_before_the_lookup() {
+    let s = whole(&[]).await;
+    let (used, fresh) = (&s.tokens[0], &s.tokens[1]);
+    assert_eq!(s.main_api(used, &[]).await.0, 200);
+    for n in 0..20 {
+        let (status, _) = s.main_api(&format!("kh_made_up_{n}"), &[]).await;
+        assert_eq!(status, 401);
+    }
+    let limited = || (429, "rate_limited".to_owned());
+    assert_eq!(s.main_api("kh_made_up_20", &[]).await, limited());
+    assert_eq!(s.broker("kh_made_up_21", &[]).await, limited());
+    // The token that worked before still does.
+    assert_eq!(s.main_api(used, &[]).await.0, 200);
+    assert_eq!(s.broker(used, &[]).await.0, 409);
+    // A lookup would have let this one in, because it is good. So nothing is looked up any more.
+    assert_eq!(s.main_api(fresh, &[]).await, limited());
+}
+
+#[tokio::test]
+async fn each_token_has_its_own_limit() {
+    let s = whole(&[]).await;
+    let (busy, quiet) = (&s.tokens[0], &s.tokens[1]);
+    let mut calls = 0;
+    let started = std::time::Instant::now();
+    while s.broker(busy, &[]).await.0 == 409 {
+        calls += 1;
+        assert!(calls <= 600, "no limit at the broker's door");
+    }
+    // Only a machine too slow to make 600 calls in a minute could see another number.
+    if started.elapsed() < std::time::Duration::from_secs(55) {
+        assert_eq!(calls, 600);
+    }
+    assert_eq!(s.broker(busy, &[]).await, (429, "rate_limited".to_owned()));
+    // The main API counts apart, and so does the other AI.
+    assert_eq!(s.main_api(busy, &[]).await.0, 200);
+    assert_eq!(s.broker(quiet, &[]).await.0, 409);
+}
