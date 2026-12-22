@@ -12,8 +12,10 @@ use url::Url;
 
 use zeroize::Zeroizing;
 
+use crate::events::{Actor, PersonId, ev};
 use crate::sealed::{AlertKey, Unreadable};
 use crate::util::{new_id, now_rfc3339};
+use crate::web::error::{AppError, AppResult};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelKind {
@@ -45,8 +47,40 @@ pub struct Channel {
     pub name: String,
     url: Result<Zeroizing<String>, Unreadable>,
     url_hint: String,
-    pub last_test_at: Option<String>,
-    pub last_test_ok: Option<bool>,
+    /// How the last message went. `None` when nothing was sent yet.
+    last: Option<Result<(), String>>,
+}
+
+/// Why no channel can be stored without a vault token.
+pub const NO_KEY: &str =
+    "Keyholder needs its vault token to store a channel: the URL is encrypted with a key from it.";
+
+/// A channel as the pages list it.
+#[derive(Debug)]
+pub struct ChannelView {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub url: String,
+    /// `ok`, `failed`, `unreadable` or `untested`.
+    pub status: &'static str,
+}
+
+impl From<Channel> for ChannelView {
+    fn from(c: Channel) -> Self {
+        Self {
+            url: c.safe_url(),
+            status: match &c.last {
+                _ if !c.readable() => "unreadable",
+                Some(Ok(())) => "ok",
+                Some(Err(_)) => "failed",
+                None => "untested",
+            },
+            id: c.id,
+            kind: c.kind,
+            name: c.name,
+        }
+    }
 }
 
 impl std::fmt::Debug for Channel {
@@ -68,6 +102,20 @@ impl Channel {
     /// False when the sealed URL no longer opens, which happens when Keyholder's vault token was replaced.
     pub fn readable(&self) -> bool {
         self.url.is_ok()
+    }
+
+    /// Why alerts don't arrive here, if they don't.
+    pub fn problem(&self) -> Option<String> {
+        if !self.readable() {
+            return Some(
+                "can't be read, because Keyholder's vault token was replaced. Remove it and add it again"
+                    .into(),
+            );
+        }
+        match &self.last {
+            Some(Err(e)) => Some(format!("didn't take the last message: {e}")),
+            _ => None,
+        }
     }
 }
 
@@ -130,23 +178,21 @@ type Row = (
     String,
     Vec<u8>,
     String,
-    Option<String>,
     Option<i64>,
+    Option<String>,
 );
 
 macro_rules! select_channels {
     ($rest:literal) => {
         concat!(
-            "SELECT id, kind, name, url_sealed, url_hint, last_test_at, last_test_ok FROM alert_channels ",
+            "SELECT c.id, c.kind, c.name, c.url_sealed, c.url_hint, coalesce(d.ok, c.last_test_ok), d.error
+             FROM alert_channels c LEFT JOIN alert_deliveries d ON d.channel_id = c.id ",
             $rest
         )
     };
 }
 
-fn from_row(
-    key: Option<&AlertKey>,
-    (id, kind, name, sealed, url_hint, last_test_at, ok): Row,
-) -> Channel {
+fn from_row(key: Option<&AlertKey>, (id, kind, name, sealed, url_hint, ok, error): Row) -> Channel {
     let url = key.ok_or(Unreadable).and_then(|k| k.open(&id, &sealed));
     Channel {
         id,
@@ -154,25 +200,30 @@ fn from_row(
         name,
         url,
         url_hint,
-        last_test_at,
-        last_test_ok: ok.map(|v| v == 1),
+        last: ok.map(|v| {
+            if v == 1 {
+                Ok(())
+            } else {
+                Err(error.unwrap_or_else(|| "the test failed".into()))
+            }
+        }),
     }
 }
 
 /// Lists channels. Without a key (no vault configured) every URL reads as [`Unreadable`].
 pub async fn list(db: &SqlitePool, key: Option<&AlertKey>) -> sqlx::Result<Vec<Channel>> {
-    let rows: Vec<Row> = sqlx::query_as(select_channels!("ORDER BY created_at"))
+    let rows: Vec<Row> = sqlx::query_as(select_channels!("ORDER BY c.created_at"))
         .fetch_all(db)
         .await?;
     Ok(rows.into_iter().map(|r| from_row(key, r)).collect())
 }
 
-pub async fn get(
-    db: &SqlitePool,
+pub async fn get<'e, E: sqlx::SqliteExecutor<'e>>(
+    db: E,
     key: Option<&AlertKey>,
     id: &str,
 ) -> sqlx::Result<Option<Channel>> {
-    let row: Option<Row> = sqlx::query_as(select_channels!("WHERE id = ?"))
+    let row: Option<Row> = sqlx::query_as(select_channels!("WHERE c.id = ?"))
         .bind(id)
         .fetch_optional(db)
         .await?;
@@ -202,12 +253,28 @@ pub async fn add<'e, E: sqlx::SqliteExecutor<'e>>(
     Ok(id)
 }
 
-pub async fn remove<'e, E: sqlx::SqliteExecutor<'e>>(db: E, id: &str) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM alert_channels WHERE id = ?")
-        .bind(id)
-        .execute(db)
-        .await
-        .map(|_| ())
+pub async fn remove(conn: &mut sqlx::SqliteConnection, id: &str) -> sqlx::Result<()> {
+    for sql in [
+        "DELETE FROM alert_deliveries WHERE channel_id = ?",
+        "DELETE FROM alert_channels WHERE id = ?",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+/// What Now must say about alerts: that there is no channel, or which ones don't work.
+pub async fn problems(db: &SqlitePool, key: Option<&AlertKey>) -> sqlx::Result<Vec<String>> {
+    let all = list(db, key).await?;
+    if all.is_empty() {
+        return Ok(vec![
+            "There is no alert channel, so nothing can reach you.".into(),
+        ]);
+    }
+    Ok(all
+        .iter()
+        .filter_map(|c| c.problem().map(|p| format!("{} {p}.", c.name)))
+        .collect())
 }
 
 pub async fn any_tested_ok(db: &SqlitePool) -> sqlx::Result<bool> {
@@ -255,14 +322,50 @@ pub async fn send(
     }
 }
 
-pub async fn record_test(db: &SqlitePool, id: &str, ok: bool) -> sqlx::Result<()> {
+/// Keeps how the last message to a channel went, unless the channel is gone by now.
+async fn record(db: &SqlitePool, id: &str, sent: &Result<(), String>) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO alert_deliveries (channel_id, at_ms, ok, error)
+         SELECT id, ?, ?, ? FROM alert_channels WHERE id = ?
+         ON CONFLICT (channel_id) DO UPDATE SET at_ms = excluded.at_ms, ok = excluded.ok, error = excluded.error",
+    )
+    .bind(kh_store::now_ms())
+    .bind(i64::from(sent.is_ok()))
+    .bind(sent.as_ref().err())
+    .bind(id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// Sends a test to one channel and records it. Returns the channel's name and how it went.
+pub async fn test(
+    app: &crate::web::AppState,
+    by: PersonId,
+    id: &str,
+    message: &str,
+) -> AppResult<(String, Result<(), String>)> {
+    let pool = app.store.pool();
+    let ch = get(pool, app.alert_key.as_ref(), id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let sent = send(&app.http, &ch, "Keyholder test alert", message).await;
     sqlx::query("UPDATE alert_channels SET last_test_at = ?, last_test_ok = ? WHERE id = ?")
         .bind(now_rfc3339())
-        .bind(i64::from(ok))
+        .bind(i64::from(sent.is_ok()))
         .bind(id)
-        .execute(db)
-        .await
-        .map(|_| ())
+        .execute(pool)
+        .await?;
+    record(pool, id, &sent).await?;
+    app.store
+        .append_event(ev(
+            "alerts.test_sent",
+            Actor::Person(by),
+            Some(ch.id.clone()),
+            json!({ "ok": sent.is_ok() }),
+        ))
+        .await?;
+    Ok((ch.name, sent))
 }
 
 /// Sends to every channel. Returns how many succeeded and how many failed.
@@ -279,7 +382,11 @@ pub async fn notify_all(
     let mut ok = 0;
     let mut failed = 0;
     for ch in &channels {
-        match send(http, ch, title, message).await {
+        let sent = send(http, ch, title, message).await;
+        if let Err(e) = record(db, &ch.id, &sent).await {
+            tracing::warn!(channel = %ch.id, error = %e, "could not record how an alert went");
+        }
+        match sent {
             Ok(()) => ok += 1,
             Err(e) => {
                 failed += 1;

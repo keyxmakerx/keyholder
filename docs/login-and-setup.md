@@ -65,7 +65,7 @@ checked by the library.
 
 ## Step-up: the signature covers the exact terms
 
-Adding or removing a passkey and replacing the recovery code each need a fresh passkey tap. Approving a request
+Adding or removing a passkey or an alert channel, and replacing the recovery code, each need a fresh passkey tap. Approving a request
 will too (wave 2). Taking access away never does.
 
 1. The server builds the **terms** from its own records, never from what the browser sends. They are a JSON
@@ -132,6 +132,11 @@ and info `KHA1 aes-256-gcm`, and the channel id is the associated data. Only the
 plain text, for display. If the vault token is replaced rather than renewed, sealed URLs no longer open: the
 alerts page marks those channels "Can't be read", alerts to them fail with that reason, and they must be added
 again. Without a vault configured, channels cannot be added.
+
+Channels are managed in **Settings** after setup. Adding (`alerts.add`) and removing one (`alerts.remove`) each need a
+passkey. The signed terms name the channel and its server, never the URL, which comes with the finish and must be on
+that server. Every channel is told about either change, a removed one included. `alert_deliveries` keeps how the last
+message to each went, and the Now page names every channel that can't be read or didn't take its last message.
 
 The tables are in `crates/kh-store/migrations/0100_people_and_passkeys.sql`. Every change that matters writes
 an event through `kh-store`'s `WriteTx` in the same transaction, with the `auth.*`, `setup.*`, `recovery.*`,

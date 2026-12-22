@@ -166,7 +166,7 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
             }),
         }),
         Ok(Some(Halt::AuditMismatch)) => Some(HaltView {
-            text: "The vault's own log does not match what you approved, so nothing is lent or read. If you can't explain it, someone may hold Keyholder's vault token: press “Shut it all down”, make a new vault token, and replace the values of the keys named here. Halting alone does not lock out a stolen token.",
+            text: "The vault's own log does not match what you approved, so nothing is lent or read. If you can't explain it, someone may hold Keyholder's vault token: press “Shut it all down”, make a new vault token, replace the values of the keys named here, and add your alert channels again in Settings: the old token was the key to them. Halting alone does not lock out a stolen token.",
             detail: match crate::audit::open_findings(&app.store).await {
                 Ok(open) => Some(crate::audit::describe(&open, app.cfg.utc_offset_minutes)),
                 Err(e) => {

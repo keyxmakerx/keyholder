@@ -14,6 +14,7 @@ use webauthn_rs_core::proto::{PublicKeyCredential, RegisterPublicKeyCredential};
 use super::actions;
 use super::people::{self, StoredPasskey};
 use super::stepup::{self, StepUpCtx};
+use crate::alerts::ChannelView;
 use crate::db::settings;
 use crate::events::{Actor, PersonId, ev};
 use crate::util::{b64url, random_bytes, sha256};
@@ -30,6 +31,7 @@ pub fn routes() -> Router<AppState> {
         .route("/logout/everywhere", post(logout_everywhere))
         .route("/auth/step-up/finish", post(step_up_finish))
         .route("/settings", get(settings_page))
+        .route("/settings/alerts/test", post(super::alert_actions::test))
         .route("/settings/passkeys/register/start", post(add_passkey_start))
         .route(
             "/settings/passkeys/register/finish",
@@ -267,6 +269,7 @@ async fn step_up_start(
         lending: app.lending.clone(),
         vault: app.vault.clone(),
         store: Some(app.store.clone()),
+        app: app.clone(),
     };
     let mut conn = app.store.pool().acquire().await?;
     let terms = stepup::build_terms(action, &mut conn, &ctx).await?;
@@ -372,6 +375,7 @@ async fn step_up_finish(
         lending: app.lending.clone(),
         vault: app.vault.clone(),
         store: Some(app.store.clone()),
+        app: app.clone(),
     };
     match (action.takes_value(&ctx), value.as_ref()) {
         (false, Some(_)) => return Err(AppError::bad("This approval does not take a value.")),
@@ -448,6 +452,11 @@ struct SettingsPage {
     before_recovery: Vec<String>,
     /// How many browsers this person is logged in on, this one included.
     sessions: i64,
+    channels: Vec<ChannelView>,
+    /// Whether a channel can be added: its URL is encrypted with a key from the vault token.
+    can_add_channel: bool,
+    /// Whether this person may change channels.
+    owner: bool,
     /// How the outside copy of the event log is doing, in a sentence.
     outside: String,
 }
@@ -515,6 +524,13 @@ async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Res
     let passkeys = people::passkeys_for(app.store.pool(), person).await?;
     page(&SettingsPage {
         c: Chrome::new("Settings", "settings", &s),
+        channels: crate::alerts::list(app.store.pool(), app.alert_key.as_ref())
+            .await?
+            .into_iter()
+            .map(ChannelView::from)
+            .collect(),
+        can_add_channel: app.alert_key.is_some(),
+        owner: me.role == "owner",
         name: me.display_name,
         before_recovery: before_recovery(&app, person, &passkeys).await?,
         sessions: session::count_for_person(app.store.pool(), person).await?,
