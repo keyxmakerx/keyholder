@@ -1,13 +1,14 @@
 //! A stand-in for `kh-hostd` on one machine: it enrols with a code and speaks the host API.
 
 use anyhow::{Context as _, bail};
-use kh_core::id::{IdentityId, RootRunId};
+use kh_core::id::{FolderLoanId, IdentityId, RootRunId};
+use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_core::root::policy::{ONE_OFF, Section};
 use kh_core::root::run::{FileFact, ProgramFact, RUN_VERSION, RunDoc, plan_one_off, plan_task};
 use kh_proof::enrol::{Answer, Code};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 use super::{Agent, Resp, random, sha256};
@@ -151,6 +152,45 @@ impl Machine {
         })
     }
 
+    /// Writes the document for an hour's write access to `path`, which `account` is allowed to ask for.
+    ///
+    /// # Errors
+    ///
+    /// The section doesn't have the account.
+    pub fn folder(
+        &self,
+        section: &Section,
+        account: &str,
+        path: &str,
+    ) -> anyhow::Result<FolderDoc> {
+        let grant = section.accounts.get(account).context("no such account")?;
+        Ok(FolderDoc {
+            v: FOLDER_VERSION,
+            id: FolderLoanId::from_parts(u64::try_from(kh_now())?, random()).context("no id")?,
+            host: self.answer.host,
+            nonce: hex(&random::<32>()),
+            account: account.to_owned(),
+            uid: 1001,
+            identity: grant.identity,
+            serial: section.serial,
+            path: path.to_owned(),
+            dev: 1,
+            inode: 2,
+            owner: "sam".to_owned(),
+            write: true,
+            minutes: 60,
+            files: 0,
+            folders: 0,
+            bytes: 0,
+            largest: Vec::new(),
+            left_out: Listed::default(),
+            included: BTreeSet::new(),
+            git: false,
+            starts_programs: Listed::default(),
+            already_open: false,
+        })
+    }
+
     /// Passes a request on to Keyholder.
     ///
     /// # Errors
@@ -211,12 +251,13 @@ fn kh_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }
 
-/// Rules for one machine as the owner sends them: `agent` may ask for the task `restart` and, if `one_off`, for
-/// one-off commands.
+/// Rules for one machine as the owner sends them: `agent` may ask for the task `restart`, for folders
+/// under `/srv/projects` and, if `one_off`, for one-off commands.
 #[must_use]
 pub fn rules(identity: IdentityId, one_off: bool) -> Value {
     json!({
-        "accounts": { "agent": { "identity": identity.to_string(), "tasks": ["restart", "install-conf"], "one_off": one_off } },
+        "accounts": { "agent": { "identity": identity.to_string(), "tasks": ["restart", "install-conf"], "one_off": one_off,
+            "folders": { "/srv/projects": { "write": true, "max_minutes": 120 } } } },
         "tasks": {
             "restart": {
                 "title": "Restart a website", "program": "/usr/bin/systemctl", "args": ["restart", "{unit}"],

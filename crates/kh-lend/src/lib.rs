@@ -21,6 +21,7 @@ pub mod audit;
 pub mod backend;
 mod broker;
 mod error;
+pub mod folder;
 mod keys;
 pub use kh_core::redact;
 mod recording;
@@ -39,6 +40,10 @@ pub use backend::{
 };
 pub use broker::BrokerAsk;
 pub use error::{Halt, LendError};
+pub use folder::{
+    FOLDER_APPROVE_ACTION, FolderAsk, FolderLoan, FolderLoanState, FolderOrder, FolderRefusal,
+    FolderReport, FolderView,
+};
 pub use keys::{AddKey, DESTINATION_ACTION, REPLACE_ACTION};
 pub use recording::{Recorded, recorded};
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
@@ -343,7 +348,7 @@ pub(crate) async fn open_loans(
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// Pauses an identity that is not paused yet, and ends its waiting root requests. Returns whether it changed.
+/// Pauses an identity that is not paused yet, and ends its waiting root requests and folder loans. Returns whether it changed.
 pub(crate) async fn pause_identity_in(
     tx: &mut WriteTx,
     identity: IdentityId,

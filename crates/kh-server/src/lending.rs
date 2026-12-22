@@ -11,13 +11,16 @@ use std::time::Duration;
 use kh_core::broker::Destination;
 use kh_core::desk::{Finish, Grant};
 use kh_core::event::Actor;
-use kh_core::id::{HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId, UseId};
+use kh_core::id::{
+    FolderLoanId, HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId, UseId,
+};
+use kh_core::root::folder::FolderDoc;
 use kh_core::root::run::RunDoc;
 use kh_lend::{
     AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk, Caller,
-    DrainReport, Halt, KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId,
-    RequestView, RetryInvitation, Revocation, RootAsk, RootRefusal, RootResult, RootView,
-    ShutdownReport, Status, WhoAmI,
+    DrainReport, FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt, KeyRequest,
+    LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
+    RootAsk, RootRefusal, RootResult, RootView, ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use kh_vault::auditlog::{Batch, Cursor};
@@ -168,6 +171,44 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     ) -> R<'a, ()>;
     /// Wakes the helpers that wait for news.
     fn root_decided(&self);
+    /// A machine's helper passes on that an agent asks for a folder.
+    fn folder_ask(&self, host: HostId, ask: FolderAsk) -> R<'_, FolderView>;
+    /// A machine's helper refused an agent itself. Always an error, for the agent.
+    fn folder_refused(&self, host: HostId, refusal: FolderRefusal) -> R<'_, FolderView>;
+    /// Waits until a machine has to do something else than `known` about a folder.
+    fn folder_wait(
+        &self,
+        host: HostId,
+        id: FolderLoanId,
+        known: FolderOrder,
+        wait: Duration,
+    ) -> R<'_, (FolderView, FolderOrder)>;
+    /// The agent gave up on a folder request.
+    fn folder_cancel(&self, host: HostId, id: FolderLoanId) -> R<'_, ()>;
+    /// Records that a machine is about to open a folder.
+    fn folder_start(&self, host: HostId, id: FolderLoanId) -> R<'_, ()>;
+    /// Records what a machine did with a folder.
+    fn folder_report(&self, host: HostId, id: FolderLoanId, report: FolderReport) -> R<'_, ()>;
+    /// A person declines a folder request.
+    fn folder_decline(&self, id: FolderLoanId, by: PersonId) -> R<'_, ()>;
+    /// A person wants a folder back.
+    fn folder_take_back(&self, id: FolderLoanId, by: PersonId) -> R<'_, ()>;
+    /// The folder request a passkey is about to approve for this many minutes, if it can be.
+    fn folder_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: FolderLoanId,
+        minutes: u32,
+    ) -> R<'a, (FolderView, FolderDoc)>;
+    /// The approval of a folder loan, inside the step-up's finish transaction.
+    fn folder_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: FolderLoanId,
+        minutes: u32,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()>;
     /// Expiry and the revocation queue.
     fn sweep(&self) -> R<'_, DrainReport>;
     /// Ends loans left issuing by a crash. Run once at start.
@@ -356,6 +397,56 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     }
     fn root_decided(&self) {
         Lender::root_decided(self);
+    }
+    fn folder_ask(&self, host: HostId, ask: FolderAsk) -> R<'_, FolderView> {
+        Box::pin(Lender::folder_ask(self, host, ask))
+    }
+    fn folder_refused(&self, host: HostId, refusal: FolderRefusal) -> R<'_, FolderView> {
+        Box::pin(Lender::folder_refused(self, host, refusal))
+    }
+    fn folder_wait(
+        &self,
+        host: HostId,
+        id: FolderLoanId,
+        known: FolderOrder,
+        wait: Duration,
+    ) -> R<'_, (FolderView, FolderOrder)> {
+        Box::pin(Lender::folder_wait(self, host, id, known, wait))
+    }
+    fn folder_cancel(&self, host: HostId, id: FolderLoanId) -> R<'_, ()> {
+        Box::pin(Lender::folder_cancel(self, host, id))
+    }
+    fn folder_start(&self, host: HostId, id: FolderLoanId) -> R<'_, ()> {
+        Box::pin(Lender::folder_start(self, host, id))
+    }
+    fn folder_report(&self, host: HostId, id: FolderLoanId, report: FolderReport) -> R<'_, ()> {
+        Box::pin(Lender::folder_report(self, host, id, report))
+    }
+    fn folder_decline(&self, id: FolderLoanId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::folder_decline(self, id, by))
+    }
+    fn folder_take_back(&self, id: FolderLoanId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::folder_take_back(self, id, by))
+    }
+    fn folder_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: FolderLoanId,
+        minutes: u32,
+    ) -> R<'a, (FolderView, FolderDoc)> {
+        Box::pin(Lender::folder_approvable(self, conn, id, minutes))
+    }
+    fn folder_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: FolderLoanId,
+        minutes: u32,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()> {
+        Box::pin(Lender::folder_approve_in(
+            self, tx, id, minutes, by, proof_id,
+        ))
     }
     fn sweep(&self) -> R<'_, DrainReport> {
         Box::pin(Lender::sweep(self))

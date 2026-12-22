@@ -4,6 +4,7 @@
 //! force waits for the machine's console; see [`Section::in_force`].
 
 use super::command::{Alarm, CommandRefusal, alarm, check_command, clean_path};
+use super::folder::{self, FolderRule};
 use super::shown::{ShownError, check_line, shown};
 use crate::id::{HostId, IdentityId};
 use serde::{Deserialize, Serialize};
@@ -109,6 +110,10 @@ pub struct Grant {
     /// Whether it may ask for one-off commands.
     #[serde(default)]
     pub one_off: bool,
+    /// The folders it may ask for, by real path. A request must fit one of them whole, so that taking one away never
+    /// allows more.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<String, FolderRule>,
 }
 
 /// The policy for one machine.
@@ -126,6 +131,9 @@ pub struct Section {
     /// The owner's additions to the alarm list.
     #[serde(default)]
     pub alarms: BTreeSet<String>,
+    /// The owner's additions to the names that are left out of a lent folder.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub leave_out: BTreeSet<String>,
 }
 
 /// Why a section is not valid.
@@ -137,6 +145,13 @@ pub enum PolicyError {
     Form,
     /// An account or alarm entry is not valid.
     Entry(String),
+    /// A folder may not be on the list.
+    Folder {
+        /// Which one.
+        path: String,
+        /// What is wrong.
+        problem: &'static str,
+    },
     /// A task is not valid.
     Task {
         /// Which one.
@@ -177,6 +192,7 @@ impl fmt::Display for PolicyError {
             Self::TooBig => f.write_str("the policy is too big"),
             Self::Form => f.write_str("the policy is not in the expected form"),
             Self::Entry(e) => write!(f, "{e:?} is not valid"),
+            Self::Folder { path, problem } => write!(f, "the folder {path:?}: {problem}"),
             Self::Task { task, problem } => {
                 write!(f, "task {task:?}: ")?;
                 match problem {
@@ -302,7 +318,7 @@ pub(crate) fn template(arg: &str) -> Option<(&str, Option<&str>)> {
     is_slug(name).then_some((&arg[..open], Some(name)))
 }
 
-fn plain_path(p: &str) -> bool {
+pub(crate) fn plain_path(p: &str) -> bool {
     p.starts_with('/') && p.len() <= 1024 && check_line(p).is_ok() && clean_path(p) == p
 }
 
@@ -413,6 +429,7 @@ impl Section {
         if self.tasks.len() > MAX_TASKS
             || self.accounts.len() > MAX_GRANTS
             || self.alarms.len() > MAX_TASKS
+            || self.leave_out.len() > MAX_TASKS
             || self.text().len() > MAX_SECTION_BYTES
         {
             return Err(PolicyError::TooBig);
@@ -441,6 +458,18 @@ impl Section {
             if !is_account(account) || g.tasks.iter().any(|t| !self.tasks.contains_key(t)) {
                 return Err(PolicyError::Entry(account.clone()));
             }
+            if g.folders.len() > MAX_ITEMS {
+                return Err(PolicyError::TooBig);
+            }
+            for (path, rule) in &g.folders {
+                rule.check(path).map_err(|problem| PolicyError::Folder {
+                    path: path.clone(),
+                    problem,
+                })?;
+            }
+        }
+        if let Some(n) = self.leave_out.iter().find(|n| !folder::is_name_rule(n)) {
+            return Err(PolicyError::Entry(n.clone()));
         }
         Ok(())
     }
@@ -476,6 +505,11 @@ impl Section {
                     identity: old.identity,
                     tasks: old.tasks.intersection(&g.tasks).cloned().collect(),
                     one_off: old.one_off && g.one_off,
+                    folders: old
+                        .folders
+                        .iter()
+                        .filter_map(|(p, r)| Some((p.clone(), r.narrower(g.folders.get(p)?))))
+                        .collect(),
                 },
             );
         }
@@ -485,6 +519,7 @@ impl Section {
             accounts,
             tasks,
             alarms: self.alarms.union(&new.alarms).cloned().collect(),
+            leave_out: self.leave_out.union(&new.leave_out).cloned().collect(),
         }
     }
 
@@ -497,6 +532,7 @@ impl Section {
             accounts: BTreeMap::new(),
             tasks: BTreeMap::new(),
             alarms: BTreeSet::new(),
+            leave_out: BTreeSet::new(),
         }
     }
 

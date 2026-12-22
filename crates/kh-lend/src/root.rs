@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::error::{Halt, LendError};
+use crate::folder::{Whose, recall};
 use crate::requests::{decline_brake, flooded};
 use crate::{Backend, FLOOD_PAUSE, Lender, event, identity_row, pause_identity_in};
 
@@ -88,7 +89,7 @@ impl RootState {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         [
             Self::Pending,
             Self::Approved,
@@ -160,7 +161,7 @@ pub struct RootResult {
     pub output_sha256: [u8; 32],
 }
 
-fn corrupt(what: &'static str) -> LendError {
+pub(crate) fn corrupt(what: &'static str) -> LendError {
     LendError::Store(StoreError::Corrupt(what))
 }
 
@@ -215,7 +216,8 @@ pub async fn root_request(
     }))
 }
 
-/// Ends every waiting root request of one identity, or of all, with an event for each. Returns how many.
+/// Ends every waiting root request of one identity, or of all, with an event for each, and asks for its folders back.
+/// Returns how many root requests.
 ///
 /// # Errors
 ///
@@ -241,10 +243,15 @@ pub async fn end_root_requests(
         tx.append_event(event("root.expired", by).subject(id).with("why", why))
             .await?;
     }
+    let whose = Whose {
+        identity,
+        ..Whose::default()
+    };
+    recall(tx, whose, by, why, now).await?;
     Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
 }
 
-/// Ends every waiting root request of a machine that was removed.
+/// Ends every waiting root request of a machine that was removed, and asks for the folders there back.
 ///
 /// # Errors
 ///
@@ -271,12 +278,16 @@ pub async fn end_host_requests(
         )
         .await?;
     }
-    Ok(())
+    let whose = Whose {
+        host: Some(host),
+        ..Whose::default()
+    };
+    recall(tx, whose, by, "the machine was removed", now).await
 }
 
 /// Refuses while everything is shut down, or while the vault's log shows a use of Keyholder's keys that nobody
 /// approved: then someone may be inside Keyholder. A sealed vault doesn't matter here.
-async fn not_stopped(conn: &mut SqliteConnection) -> Result<(), LendError> {
+pub(crate) async fn not_stopped(conn: &mut SqliteConnection) -> Result<(), LendError> {
     let shut: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM lending_state WHERE shut_down_at IS NOT NULL)",
     )
