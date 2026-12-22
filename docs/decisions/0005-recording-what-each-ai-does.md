@@ -40,7 +40,8 @@ An audit daemon (`auditd`) must be installed and running. The helper doesn't rep
 | file calls made through `io_uring`, by uid | a second layer only. `io_uring` has to be off for the account; see "When recording stops" |
 
 **Root runs too.** The helper sets the login uid of a run it starts to the account that asked. The programs that an
-approved command starts are then recorded under that AI. The kernel keeps a login uid across `setuid`.
+approved command starts are then recorded under that AI. The kernel keeps a login uid across `setuid`. One side
+effect: `logname` and `getlogin()` in an approved command name the AI's account.
 
 ## Files in a lent folder
 
@@ -56,8 +57,14 @@ memory map leaves no record of its own. So the helper also looks at the folder i
 4. A change that no record of the AI explains is listed as "changed by someone else, or not known". It is never
    silently put down to the AI, or left out.
 
-It opens files relative to the folder's handle, with no links and no other file systems (`openat2`), and never waits on
-a pipe or device.
+It tells which file a record is about by the file system and inode number, not by the name in it. A name can be
+relative to a folder that the record doesn't show, and a lent folder is seen through a mount at another place
+(decision 0004).
+
+Files that look like secrets, by the test in decision 0004, are hashed but never copied.
+
+It opens files relative to the folder's handle, with no links and no other file systems (`openat2`), and never waits
+on a pipe or device.
 
 Copies are kept once per content, so before and after are two hashes. What changed is worked out only when the owner
 asks. A folder with more than 50,000 files, or more than 1 GiB of text to copy, can still be lent. The card then says
@@ -78,9 +85,9 @@ that changes are listed by name and size only.
 - **Keyholder gets no hash of a single file**, since the hash of a short secret can be guessed.
 - **Batches.** The helper sends a numbered batch at most once a minute, with up to 500 commands and 500 file actions.
   Repeats are counted, not listed. What doesn't fit is given as a number, and is on the machine.
-- **The event log** gets one `activity.recorded` event per batch, with the counts, the SHA-256 of what Keyholder stored
-  and the SHA-256 of the machine's full record for that batch, which starts with a random number. Neither copy can be
-  changed later without it showing. The rows themselves are in tables that can be emptied after 90 days.
+- **The event log** gets one `activity.recorded` event per batch, with the counts, the SHA-256 of what Keyholder
+  stored and the SHA-256 of the machine's full record for that batch, which starts with a random number. Neither copy
+  can be changed later without it showing. The rows themselves are in tables that can be emptied after 90 days.
 - **Keyholder unreachable:** batches wait on disk. After an hour with one undelivered, recording counts as stopped.
 - Nothing here is ever returned to an agent. The no-leak suite gets a marker value in an argument, a file's name and a
   file's contents.
@@ -101,9 +108,14 @@ reports a change of rules, and right before each root run and each folder loan:
   `kernel.io_uring_disabled` is 2, or it is 1 and the account, its processes and its `/etc/subgid` ranges are outside
   `kernel.io_uring_group`. `kh-hostd doctor` prints the file to put in `/etc/sysctl.d`. A kernel without this setting,
   which came with Linux 6.6, counts as "not off", and `doctor` says so;
+- **the kernel doesn't run x32 programs.** x32 is a second set of 64-bit system calls on Intel and AMD, with numbers
+  that audit rules can't name. Distributions leave it out or keep it off. The helper tries, by starting a tiny x32
+  program that only exits;
 - the account has no process from before auditing was first turned on, or from before `io_uring` was turned off. The
-  kernel never records what the first kind does itself, and the second may still hold a ring that works. The owner ends
-  them or restarts the machine.
+  kernel never records what the first kind does itself, and the second may still hold a ring that works. The owner
+  ends them or restarts the machine. The kernel doesn't say since when it records everything. The helper takes the
+  start of the audit daemon if it first looks within two minutes of it, as at boot, and otherwise the time of its own
+  first good look.
 
 If one fails, the helper at once:
 
@@ -112,9 +124,10 @@ If one fails, the helper at once:
 3. tells Keyholder, which writes `activity.stopped`, alerts the owner, and refuses starts for that machine as a second
    lock. A run that goes on is not ended, for the reason in decision 0003.
 
-**Starting again.** If no record was lost, the helper goes on by itself once every check passes, and the timeline shows
-the gap. **If records were lost, it waits for the owner's passkey** (`activity.gap_seen`), which the helper verifies
-itself. An AI can cause a loss on purpose by flooding the kernel, and must gain nothing by it.
+**Starting again.** If no record was lost, the helper goes on by itself once every check passes, and the timeline
+shows the gap. **If records were lost, it waits for the owner's passkey** (`activity.gap_seen`), which the helper
+verifies itself. `sudo kh-hostd recording resume` at the console does the same. An AI can cause a loss on purpose by
+flooding the kernel, and must gain nothing by it.
 
 If the kernel's audit settings are locked (`auditctl -e 2`), the helper can't add rules, and the machine can't be used
 for root runs or folders. The first version doesn't support this.
@@ -131,8 +144,8 @@ Both are in `kh-hostd`, in modules of their own. Recording offers this, and noth
 | `unwatch(loan)` | after that | the rules are gone, and copies that no change refers to are deleted |
 | `on_stop` | recording stopped | folder access closes every lent folder on the machine. It opens them again only after `ready` says yes |
 
-How a folder is closed and opened again is decision 0004's part. An open file or a working directory inside it survives
-an ACL change, so closing has to reach the entries inside the folder too, not only its top.
+How a folder is closed and opened again is decision 0004's part. An open file or a working directory inside it
+survives an ACL change, so closing has to reach the entries inside the folder too, not only its top.
 
 After a restart, folder access calls `watch` again for each loan still running, before anything else. The helper
 compares with what it noted before the restart, so changes made meanwhile are found.
@@ -144,8 +157,8 @@ A folder with another file system mounted inside can't be watched as one, so it 
 The contents of a file stay on the machine until the owner asks:
 
 - at the console: `sudo kh-hostd activity show <loan or change>`;
-- on the web: "Show what changed" on a folder loan asks for a passkey (`activity.show`). The terms name the machine and
-  the loan. **The helper verifies the signature itself**, so a hacked Keyholder can't collect the contents of lent
+- on the web: "Show what changed" on a folder loan asks for a passkey (`activity.show`). The terms name the machine
+  and the loan. **The helper verifies the signature itself**, so a hacked Keyholder can't collect the contents of lent
   folders on its own. The helper sends at most 1 MiB. Keyholder keeps it in memory for 10 minutes, never on disk, and
   writes `activity.shown`.
 
@@ -174,9 +187,9 @@ anything else is refused and alerted. The machine names the account; Keyholder f
 
 ## In the root process
 
-The helper's root process parses text that an AI wrote, in a new place. The parser takes the kernel's `key=value` form,
-has a limit on each record and event, and gets a fuzz target. It uses no unsafe code. A process of its own would still
-need to read every file in lent folders, so it would add a boundary with little behind it.
+The helper's root process parses text that an AI wrote, in a new place. The parser takes the kernel's `key=value`
+form, has a limit on each record and event, and gets a fuzz target. It uses no unsafe code. A process of its own would
+still need to read every file in lent folders, so it would add a boundary with little behind it.
 
 ## What this doesn't stop or show
 
@@ -193,8 +206,8 @@ need to read every file in lent folders, so it would add a boundary with little 
   Keyholder stays.
 - **A break-in at the helper's network process, or at Keyholder**, can drop or invent summaries. The machine's record
   is then the true one, and the hashes show that they differ.
-- **Cost.** Opening a file in a lent folder takes up to about 30 microseconds longer. Elsewhere the cost is too small to
-  notice. An AI that opens files very fast is slowed down by the kernel.
+- **Cost.** Opening a file in a lent folder takes up to about 30 microseconds longer. Elsewhere the cost is too small
+  to notice. An AI that opens files very fast is slowed down by the kernel.
 
 ## Verified
 
@@ -205,12 +218,14 @@ Tested on Ubuntu 24.04 with auditd 3.1.2 and Linux 6.18 on 2026-12-22:
 | Read records from the multicast group while `auditd` runs | both get them |
 | Write a file from a process started before auditing was on | **no record**. A program that it started was recorded |
 | Rename, delete, change of mode, and a refused hard link, in a watched folder | one record each, with the paths and the program |
+| Read, create and rename through a bind mount of the watched folder | recorded, with the mount's path as the name |
+| Open a file relative to a folder's handle | recorded, but with the bare name and an unrelated working folder. The inode number is right |
 | Run a program in a user namespace | recorded under the real uid |
 | Set the login uid to the account in a root process, then start a program | recorded by the login uid rule, uid 0 |
 | `io_uring` rule limited to a folder | refused by `auditctl`. Without the folder it is accepted, so the helper picks out the paths. What an `io_uring` call then records was not tried, and nothing relies on it |
 | `io_uring_setup` by the account, with `kernel.io_uring_disabled` at 0, 1 and 2 | 0: works. 1: refused, also as root in a user namespace, but works for a member of `kernel.io_uring_group`. 2: refused for everyone, root too |
 | `-a never,task` | nothing was recorded, while auditing was on, the daemon connected and the rules in place. Only the probe finds this |
-| Restart `auditd` | not tried with its service. Ubuntu's rules file starts with `-D`, which deletes every rule |
+| Delete every rule with `auditctl -D`, as Ubuntu's rules file does when `auditd` starts | the helper puts its rules back at its next check. A restart of the service itself was not tried |
 | Stop `auditd` | the rules stay, and the kernel shows no daemon connected |
 | 150,000 opens as fast as possible, with a slow reader | the reader's socket reported losses (`ENOBUFS`), while the kernel's own count stayed 0. Both have to be watched |
 | The same opens outside the watched folder | 0.14 s, against 5.1 s inside |

@@ -2,7 +2,7 @@
 Description=Keyholder root helper: runs what the owner approved
 Documentation=https://github.com/keyxmakerx/keyholder/blob/main/docs/root-helper.md
 Wants=network-online.target
-After=network-online.target
+After=network-online.target auditd.service
 
 [Service]
 ExecStart=/usr/local/sbin/kh-hostd serve

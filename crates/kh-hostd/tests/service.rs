@@ -10,6 +10,7 @@ use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir, script};
 use kh_core::id::{IdentityId, RootRunId};
 use kh_core::root::talk::{Ask, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send};
 use kh_core::root::{RunDoc, Section};
+use kh_hostd::recording::{Ready, Stop};
 use kh_hostd::records::{Records, Report};
 use kh_hostd::run::Runner;
 use kh_hostd::service::{Net, Service};
@@ -24,6 +25,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
@@ -114,10 +116,36 @@ impl Net for Fake {
     }
 }
 
+/// Stands in for the recording, which has its own test.
+#[derive(Debug, Default)]
+struct Gate {
+    stopped: AtomicBool,
+    /// Whether it had already stopped when the request came.
+    before: AtomicBool,
+}
+
+impl Ready for Gate {
+    fn ready(&self, account: &str) -> Result<(), Stop> {
+        assert_eq!(account, "nobody");
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(Stop::NoDaemon);
+        }
+        Ok(())
+    }
+
+    fn last(&self) -> Result<(), Stop> {
+        if self.before.load(Ordering::SeqCst) {
+            return Err(Stop::NoDaemon);
+        }
+        Ok(())
+    }
+}
+
 struct World {
     dir: TempDir,
     net: Arc<Fake>,
     service: Arc<Service<Arc<Fake>>>,
+    gate: Arc<Gate>,
     _cgroups: Cgroups,
 }
 
@@ -164,10 +192,12 @@ impl World {
             results: Mutex::default(),
         });
         let cgroups = Cgroups::new();
+        let gate = Arc::new(Gate::default());
         let service = Arc::new(Service {
             net: net.clone(),
             trust,
             records: Records::open(&dir.path().join("records")).unwrap(),
+            recording: gate.clone(),
             runner: Runner {
                 cgroups: cgroups.0.clone(),
                 starter: env!("CARGO_BIN_EXE_kh-hostd").into(),
@@ -179,6 +209,7 @@ impl World {
             dir,
             net,
             service,
+            gate,
             _cgroups: cgroups,
         }
     }
@@ -436,6 +467,42 @@ fn only_the_added_account_without_root_groups_is_heard() {
         .with(|t| t.remove_account("nobody"))
         .unwrap();
     assert_eq!(rule(&w.ask(&job())), "account_not_added");
+}
+
+#[test]
+fn nothing_starts_while_recording_has_stopped() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\ncat /proc/self/loginuid\n");
+    let refused = |w: &World| {
+        let Say::Failed {
+            message, started, ..
+        } = w.ask(&job())
+        else {
+            panic!("it ran");
+        };
+        assert!(
+            message.contains("recording has stopped") && !started,
+            "{message}"
+        );
+        // Keyholder has no start that waits for a result.
+        assert!(!w.called("start"));
+    };
+    // It stopped while the owner was reading.
+    w.gate.stopped.store(true, Ordering::SeqCst);
+    refused(&w);
+    assert!(w.called("ask"));
+    // It had stopped before, so the owner isn't asked.
+    w.mood(Mood::Honest);
+    w.gate.before.store(true, Ordering::SeqCst);
+    refused(&w);
+    assert!(!w.called("ask"));
+    w.gate.stopped.store(false, Ordering::SeqCst);
+    w.gate.before.store(false, Ordering::SeqCst);
+    assert_eq!(w.ask(&job()), Say::Exited { code: 0 });
+    // What a run starts is recorded as this account's too.
+    assert_eq!(w.printed(), "65534");
 }
 
 #[test]

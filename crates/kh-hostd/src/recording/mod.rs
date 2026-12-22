@@ -1,0 +1,852 @@
+//! Records what each added account does on this machine, and says whether that works. Decision 0005.
+//!
+//! The facts come from the kernel's audit system. Because auditing can look healthy and record nothing, the helper
+//! also starts a harmless program as the account and waits for the record of it. Nothing may run as root, and no
+//! folder may be lent, unless [`Ready::ready`] says yes.
+
+pub mod kernel;
+pub mod log;
+pub mod parse;
+pub mod rules;
+pub mod x32;
+
+use crate::account;
+use crate::records;
+use crate::service::random;
+use crate::trust::TrustFile;
+use kernel::{Control, Heard, Listener, Status};
+use log::{Line, Log, now_ms};
+use parse::{Assembler, CONFIG_CHANGE, Event};
+use rustix::time::{ClockId, clock_gettime};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The argument that makes `kh-hostd` do nothing at all. The number after it is what the helper waits for.
+pub const PROBE: &str = "__probe";
+
+/// How often everything is checked when nothing happens.
+const LOOK: Duration = Duration::from_secs(30);
+/// How long the record of the helper's own program may take.
+const PROBE_TIME: Duration = Duration::from_secs(5);
+/// How long after the audit daemon's start the helper's first look still speaks for that start, in clock ticks.
+const SOON: u64 = 2 * 60 * TICKS;
+/// What `/proc/<pid>/stat` counts in: hundredths of a second, on every architecture that the helper is built for.
+const TICKS: u64 = 100;
+/// Which folders `auditd` keeps its own copy in.
+pub const AUDITD_LOG: &str = "/var/log/audit";
+
+/// Why recording doesn't work.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Stop {
+    /// It hasn't been looked at yet.
+    #[error("the helper hasn't checked yet")]
+    Starting,
+    /// The kernel's audit system can't be reached.
+    #[error("the kernel's audit system can't be used: {0}")]
+    NoAudit(String),
+    /// Auditing is off.
+    #[error("auditing is off. Turn it on with: auditctl -e 1")]
+    Off,
+    /// There is no audit daemon.
+    #[error("no audit daemon is running. Install and start auditd")]
+    NoDaemon,
+    /// The rules can't be changed.
+    #[error(
+        "the audit rules are locked (auditctl -e 2), so the helper can't add its own. Remove that line from \
+         /etc/audit/rules.d and restart the machine"
+    )]
+    Locked,
+    /// New processes are never recorded.
+    #[error(
+        "the audit rule `-a never,task` keeps every program from being recorded. Remove it from /etc/audit/rules.d \
+         and restart the machine"
+    )]
+    TasksBlind,
+    /// Records that the helper needs are dropped.
+    #[error(
+        "an `exclude` audit rule drops records that the helper needs (SYSCALL, EXECVE, CWD, PATH or EOE). Remove it \
+         from /etc/audit/rules.d and restart auditd"
+    )]
+    Excluded,
+    /// The helper's rules can't be put in place.
+    #[error("the helper's audit rules can't be put in place: {0}")]
+    Rules(String),
+    /// `io_uring` isn't off.
+    #[error(
+        "io_uring is on for {0}, and can reach files unrecorded. Put `kernel.io_uring_disabled = 2` in \
+         /etc/sysctl.d/60-keyholder.conf, then run: sysctl --system"
+    )]
+    Ring(String),
+    /// This kernel can't turn `io_uring` off.
+    #[error(
+        "this kernel has no setting to turn io_uring off, which came with Linux 6.6. Install a newer kernel"
+    )]
+    RingUnknown,
+    /// x32 programs run here.
+    #[error(
+        "this kernel runs x32 programs, whose system calls can't be recorded. Start it with syscall.x32=n, or use a \
+         kernel without x32"
+    )]
+    X32,
+    /// A process is older than the recording.
+    #[error(
+        "process {pid} of {account} is from before everything was recorded, so what it does isn't. End it, or \
+         restart the machine"
+    )]
+    OldProcess {
+        /// The account.
+        account: String,
+        /// The process.
+        pid: u32,
+    },
+    /// The helper's own program wasn't recorded.
+    #[error("the helper started a program as {0} to test the recording, and no record of it came")]
+    Probe(String),
+    /// Records can't be kept.
+    #[error("the records on this machine can't be written: {0}")]
+    Disk(String),
+    /// Records are gone.
+    #[error(
+        "records were lost, so nobody knows all that was done. Look at what happened, then run: \
+         kh-hostd recording resume"
+    )]
+    Lost,
+    /// The account wasn't added here.
+    #[error("{0} isn't an account that was added here")]
+    NoAccount(String),
+    /// Something couldn't be determined.
+    #[error("whether everything is recorded can't be checked: {0}")]
+    Unclear(String),
+}
+
+fn unclear(e: impl std::fmt::Display) -> Stop {
+    Stop::Unclear(e.to_string())
+}
+
+/// Says whether what an account does is recorded right now.
+pub trait Ready: std::fmt::Debug + Send + Sync {
+    /// Tests it, for this account.
+    ///
+    /// # Errors
+    ///
+    /// Why not. Then nothing may start for it.
+    fn ready(&self, account: &str) -> Result<(), Stop>;
+
+    /// What the last check found. It costs nothing, and is no reason to let anything start.
+    ///
+    /// # Errors
+    ///
+    /// Why recording didn't work.
+    fn last(&self) -> Result<(), Stop>;
+}
+
+/// Where the recorder has its things.
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// The records, in a folder that only root can open.
+    pub log: PathBuf,
+    /// What is only true until the next boot.
+    pub boot: PathBuf,
+    /// The program for the test: `kh-hostd` itself, where any account may start it.
+    pub probe: PathBuf,
+}
+
+impl Places {
+    fn lost(&self) -> PathBuf {
+        self.log.join("lost.json")
+    }
+}
+
+/// Known since this boot. The console reads it too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Boot {
+    /// From when on every new process is recorded, in clock ticks since the boot.
+    since: Option<u64>,
+    /// Whether something was wrong since the boot. The audit daemon's start then says nothing about it.
+    was_blind: bool,
+    /// How many records the kernel had lost when that was last dealt with.
+    lost: Option<u32>,
+    /// When the last check ended, in seconds since the boot.
+    looked: u64,
+    /// Why recording doesn't work, in words.
+    stopped: Option<String>,
+}
+
+/// What the thread that reads records tells the others.
+#[derive(Debug, Default)]
+struct Told {
+    /// The numbers that are waited for.
+    probes: BTreeSet<String>,
+    /// Records are gone.
+    lost: bool,
+    /// Records can't be written.
+    disk: Option<String>,
+    /// The thread has ended.
+    ended: Option<String>,
+    /// The rules or settings have changed.
+    changed: bool,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    told: Mutex<Told>,
+    news: Condvar,
+}
+
+impl Shared {
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One account to record.
+#[derive(Debug, Clone)]
+struct Account {
+    name: String,
+    uid: u32,
+    /// The uids that its containers may use.
+    uids: Vec<(u32, u32)>,
+    /// The gids that it or its containers may use.
+    gids: Vec<(u32, u32)>,
+}
+
+impl Account {
+    fn has_uid(&self, uid: u32) -> bool {
+        uid == self.uid || within(&self.uids, uid)
+    }
+}
+
+fn within(ranges: &[(u32, u32)], n: u32) -> bool {
+    ranges.iter().any(|(from, to)| (*from..=*to).contains(&n))
+}
+
+/// The ranges of an account in `/etc/subuid` or `/etc/subgid`: `name:first:count`, by name or number.
+fn ranges(text: &str, name: &str, uid: u32) -> Vec<(u32, u32)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.trim().split(':');
+            let who = f.next()?;
+            let first: u32 = f.next()?.parse().ok()?;
+            let count: u32 = f.next()?.parse().ok()?;
+            (who == name || who.parse() == Ok(uid))
+                .then(|| first.checked_add(count.checked_sub(1)?))?
+                .map(|last| (first, last))
+        })
+        .collect()
+}
+
+fn read_or_empty(path: &str) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        r => r,
+    }
+}
+
+/// A process, as far as this matters.
+struct Process {
+    pid: u32,
+    uids: Vec<u32>,
+    gids: Vec<u32>,
+    login: Option<u32>,
+    started: u64,
+}
+
+/// When a process started, in clock ticks since the boot.
+fn started(stat: &str) -> Option<u64> {
+    // The name is in brackets, and may hold any character.
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn process(pid: u32) -> io::Result<Option<Process>> {
+    let read = |name: &str| match fs::read_to_string(format!("/proc/{pid}/{name}")) {
+        // It ended.
+        Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => Ok(None),
+        r => r.map(Some),
+    };
+    let (Some(status), Some(stat), Some(login)) =
+        (read("status")?, read("stat")?, read("loginuid")?)
+    else {
+        return Ok(None);
+    };
+    let numbers = |name: &str| -> Vec<u32> {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .map(|l| {
+                l.split_whitespace()
+                    .filter_map(|n| n.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut gids = numbers("Gid:");
+    gids.extend(numbers("Groups:"));
+    Ok(Some(Process {
+        pid,
+        uids: numbers("Uid:"),
+        gids,
+        login: login.trim().parse().ok(),
+        started: started(&stat).ok_or(ErrorKind::InvalidData)?,
+    }))
+}
+
+fn processes() -> io::Result<Vec<Process>> {
+    let mut all = Vec::new();
+    for e in fs::read_dir("/proc")? {
+        if let Some(pid) = e?.file_name().to_str().and_then(|n| n.parse().ok()) {
+            all.extend(process(pid)?);
+        }
+    }
+    Ok(all)
+}
+
+fn now_ticks() -> u64 {
+    let t = clock_gettime(ClockId::Boottime);
+    let whole = u64::try_from(t.tv_sec).unwrap_or(0).saturating_mul(TICKS);
+    whole + u64::try_from(t.tv_nsec).unwrap_or(0) / (1_000_000_000 / TICKS)
+}
+
+/// Whether `io_uring` is off for an account.
+fn ring_off(a: &Account, running: &[Process]) -> Result<(), Stop> {
+    let read = |name: &str| fs::read_to_string(format!("/proc/sys/kernel/{name}"));
+    let off = match read("io_uring_disabled") {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(Stop::RingUnknown),
+        r => r.map_err(unclear)?,
+    };
+    let on = || Err(Stop::Ring(a.name.clone()));
+    match off.trim() {
+        "2" => Ok(()),
+        "1" => {
+            let group = read("io_uring_group").map_err(unclear)?;
+            // -1 stands for no group.
+            let Ok(group) = group.trim().parse::<u32>() else {
+                return Ok(());
+            };
+            let theirs = account::gids(&a.name).map_err(unclear)?;
+            let live = running
+                .iter()
+                .filter(|p| p.uids.iter().any(|u| a.has_uid(*u)))
+                .any(|p| p.gids.contains(&group));
+            if live || theirs.contains(&group) || within(&a.gids, group) {
+                return on();
+            }
+            Ok(())
+        }
+        _ => on(),
+    }
+}
+
+/// What checking needs, one check at a time.
+#[derive(Debug, Default)]
+struct Looking {
+    control: Option<Control>,
+    boot: Option<Boot>,
+    x32: Option<bool>,
+}
+
+/// Keeps the records, and checks that there are any.
+#[derive(Debug)]
+pub struct Recorder {
+    places: Places,
+    trust: TrustFile,
+    shared: Arc<Shared>,
+    looking: Mutex<Looking>,
+    /// `Ok` while recording works.
+    state: Mutex<Result<(), Stop>>,
+    log: Arc<Mutex<Log>>,
+}
+
+impl Recorder {
+    /// Starts reading records. Recording counts as stopped until the first check.
+    ///
+    /// # Errors
+    ///
+    /// The folder for the records can't be made.
+    pub fn start(places: Places, trust: TrustFile) -> io::Result<Arc<Self>> {
+        let log = Arc::new(Mutex::new(Log::open(&places.log)?));
+        let r = Arc::new(Self {
+            places,
+            trust,
+            shared: Arc::default(),
+            looking: Mutex::default(),
+            state: Mutex::new(Err(Stop::Starting)),
+            log,
+        });
+        r.listen();
+        Ok(r)
+    }
+
+    fn log(&self) -> MutexGuard<'_, Log> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts the thread that reads records, if none runs.
+    fn listen(&self) {
+        self.shared.told().ended = None;
+        let (shared, log) = (self.shared.clone(), self.log.clone());
+        let end = |shared: &Shared, e: &io::Error| {
+            shared.told().ended = Some(e.to_string());
+            shared.news.notify_all();
+        };
+        let l = match Listener::open() {
+            Ok(l) => l,
+            Err(e) => return end(&shared, &e),
+        };
+        let theirs = shared.clone();
+        let begun = std::thread::Builder::new().spawn(move || {
+            let e = hear(l, &theirs, &log);
+            end(&theirs, &e);
+        });
+        if let Err(e) = begun {
+            end(&shared, &e);
+        }
+    }
+
+    /// Checks now and then, and soon after the rules have changed. Never comes back.
+    pub fn watch(&self) {
+        let mut pruned = Instant::now();
+        loop {
+            let _ = self.look(None);
+            if pruned.elapsed() > Duration::from_secs(3600) {
+                pruned = Instant::now();
+                if let Err(e) = self.log().prune() {
+                    eprintln!("kh-hostd: old records could not be removed: {e}");
+                }
+            }
+            let quiet = |t: &mut Told| !t.changed && !t.lost && t.disk.is_none();
+            let t = self.shared.told();
+            let (t, _) = self
+                .shared
+                .news
+                .wait_timeout_while(t, LOOK, quiet)
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(t);
+            // Changes come in bursts, such as when auditd starts.
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Whether recording worked at the last check.
+    ///
+    /// # Errors
+    ///
+    /// Why not.
+    pub fn state(&self) -> Result<(), Stop> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Checks everything, and tests it with one account or with all of them.
+    fn look(&self, only: Option<&str>) -> Result<(), Stop> {
+        let mut l = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = self.check(&mut l, only);
+        // A name that wasn't added says nothing about the recording.
+        if !matches!(found, Err(Stop::NoAccount(_))) {
+            self.note(&mut l, &found);
+        }
+        found
+    }
+
+    /// Writes down how it stands, for the record and for the console.
+    fn note(&self, l: &mut Looking, found: &Result<(), Stop>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *state != *found {
+            let why = found.as_ref().err().map(ToString::to_string);
+            let at = now_ms();
+            let line = match &why {
+                None => Line::On { at },
+                Some(why) => {
+                    eprintln!("kh-hostd: recording has stopped: {why}");
+                    Line::Off { at, why }
+                }
+            };
+            let mut log = self.log();
+            if let Err(e) = log.add(&line).and_then(|()| log.sync()) {
+                eprintln!("kh-hostd: the records can't be written: {e}");
+            }
+            state.clone_from(found);
+        }
+        let boot = l.boot.get_or_insert_default();
+        boot.looked = now_ticks() / TICKS;
+        boot.stopped = found.as_ref().err().map(ToString::to_string);
+        if let Err(e) = save(&self.places.boot, boot) {
+            eprintln!("kh-hostd: the state of the recording can't be written: {e}");
+        }
+    }
+
+    fn accounts(&self) -> Result<Vec<Account>, Stop> {
+        // Nothing to record before the machine is added.
+        if !self.trust.exists().map_err(unclear)? {
+            return Ok(Vec::new());
+        }
+        let (subuid, subgid) = (
+            read_or_empty("/etc/subuid").map_err(unclear)?,
+            read_or_empty("/etc/subgid").map_err(unclear)?,
+        );
+        let all = self.trust.with(|t| t.accounts().clone()).map_err(unclear)?;
+        Ok(all
+            .into_iter()
+            .map(|(name, uid)| Account {
+                uids: ranges(&subuid, &name, uid),
+                gids: ranges(&subgid, &name, uid),
+                name,
+                uid,
+            })
+            .collect())
+    }
+
+    fn check(&self, l: &mut Looking, only: Option<&str>) -> Result<(), Stop> {
+        let accounts = self.accounts()?;
+        if let Some(o) = only
+            && !accounts.iter().any(|a| a.name == o)
+        {
+            return Err(Stop::NoAccount(o.to_owned()));
+        }
+        self.shared.told().changed = false;
+        if l.boot.is_none() {
+            l.boot = Some(load(&self.places.boot).map_err(unclear)?);
+        }
+        let boot = l.boot.get_or_insert_default();
+        let no_audit = |e: io::Error| Stop::NoAudit(e.to_string());
+        let control = match &mut l.control {
+            Some(c) => c,
+            c => c.insert(Control::open().map_err(no_audit)?),
+        };
+        let status = control.status().map_err(no_audit)?;
+        self.losses(boot, status)?;
+
+        let blind = self.whole(control, status, &accounts, &mut l.x32);
+        if let Err(e) = blind {
+            // From the next good check on, counted again.
+            if matches!(
+                e,
+                Stop::Off | Stop::TasksBlind | Stop::Ring(_) | Stop::RingUnknown | Stop::X32
+            ) {
+                boot.since = None;
+                boot.was_blind = true;
+            }
+            return Err(e);
+        }
+        let was_blind = boot.was_blind;
+        let since = *boot.since.get_or_insert_with(|| {
+            let now = now_ticks();
+            if was_blind {
+                return now;
+            }
+            process(status.daemon)
+                .ok()
+                .flatten()
+                .map(|p| p.started)
+                .filter(|s| now.saturating_sub(*s) <= SOON)
+                .unwrap_or(now)
+        });
+        save(&self.places.boot, boot).map_err(unclear)?;
+        for p in processes().map_err(unclear)? {
+            let whose = accounts
+                .iter()
+                .find(|a| p.login == Some(a.uid) || p.uids.iter().any(|u| a.has_uid(*u)));
+            if let Some(a) = whose
+                && p.started < since
+            {
+                return Err(Stop::OldProcess {
+                    account: a.name.clone(),
+                    pid: p.pid,
+                });
+            }
+        }
+
+        if self.shared.told().ended.is_some() {
+            self.listen();
+        }
+        if let Some(e) = self.shared.told().ended.clone() {
+            return Err(Stop::NoAudit(e));
+        }
+        for a in &accounts {
+            if only.is_none_or(|o| o == a.name) {
+                self.probe(a)?;
+            }
+        }
+        if let Some(e) = self.shared.told().disk.clone() {
+            return Err(Stop::Disk(e));
+        }
+        // Last, so that the rest is put right and recorded even while this waits for the owner.
+        self.losses(boot, control.status().map_err(no_audit)?)?;
+        if is_lost(&self.places).map_err(unclear)? {
+            return Err(Stop::Lost);
+        }
+        Ok(())
+    }
+
+    /// Notes lost records in a file that only the console removes.
+    fn losses(&self, boot: &mut Boot, status: Status) -> Result<(), Stop> {
+        let known = *boot.lost.get_or_insert(status.lost);
+        let here = self.shared.told().lost;
+        if here || status.lost > known {
+            let how = if here { "helper" } else { "kernel" };
+            let note = serde_json::json!({ "at": now_ms(), "how": how });
+            records::replace(&self.places.lost(), note.to_string().as_bytes())
+                .map_err(|e| Stop::Disk(e.to_string()))?;
+            self.shared.told().lost = false;
+        }
+        boot.lost = Some(status.lost);
+        Ok(())
+    }
+
+    /// Whether the kernel records every new process of these accounts, and puts the rules right.
+    fn whole(
+        &self,
+        control: &mut Control,
+        status: Status,
+        accounts: &[Account],
+        x32: &mut Option<bool>,
+    ) -> Result<(), Stop> {
+        if status.enabled == 0 {
+            return Err(Stop::Off);
+        }
+        let wanted: Vec<rules::Rule> = accounts
+            .iter()
+            .flat_map(|a| rules::wanted(a.uid, &a.uids))
+            .collect();
+        let bad = |e: io::Error| Stop::Rules(e.to_string());
+        let listed = control.rules().map_err(bad)?;
+        if listed.iter().any(rules::Rule::blinds_tasks) {
+            return Err(Stop::TasksBlind);
+        }
+        if listed.iter().any(rules::Rule::drops_records) {
+            return Err(Stop::Excluded);
+        }
+        if !rules::in_force(&wanted, &listed) {
+            if status.enabled == 2 {
+                return Err(Stop::Locked);
+            }
+            // Only what is new or not needed, if that is enough. A rule that something was put in front of has to go
+            // and come back, so then all of them do.
+            let ours = || listed.iter().filter(|r| r.is_ours());
+            for r in ours().filter(|r| !wanted.contains(r)) {
+                control.delete(r).map_err(bad)?;
+            }
+            for r in wanted.iter().filter(|r| !listed.contains(r)) {
+                control.add(r).map_err(bad)?;
+            }
+            if !rules::in_force(&wanted, &control.rules().map_err(bad)?) {
+                for r in &wanted {
+                    control.delete(r).map_err(bad)?;
+                    control.add(r).map_err(bad)?;
+                }
+                if !rules::in_force(&wanted, &control.rules().map_err(bad)?) {
+                    return Err(Stop::Rules("they don't stay in front".to_owned()));
+                }
+            }
+            if self.state().is_ok() {
+                let _ = self.log().add(&Line::RulesPutBack { at: now_ms() });
+            }
+        }
+        if status.daemon == 0 {
+            return Err(Stop::NoDaemon);
+        }
+        let on = match *x32 {
+            Some(on) => on,
+            None => *x32.insert(x32::is_on().map_err(unclear)?),
+        };
+        if on {
+            return Err(Stop::X32);
+        }
+        let running = processes().map_err(unclear)?;
+        accounts.iter().try_for_each(|a| ring_off(a, &running))
+    }
+
+    /// Starts a program as the account, and waits for the record of it.
+    fn probe(&self, a: &Account) -> Result<(), Stop> {
+        let number = crate::program::hex(&random::<16>().map_err(unclear)?);
+        let (_, gid) = account::numbers(&a.name).map_err(unclear)?;
+        self.shared.told().probes.insert(number.clone());
+        let ran = Command::new(&self.places.probe)
+            .args([PROBE, &number])
+            .uid(a.uid)
+            .gid(gid)
+            .current_dir("/")
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let waiting = |t: &mut Told| t.probes.contains(&number) && t.ended.is_none();
+        let t = self.shared.told();
+        let (mut t, _) = self
+            .shared
+            .news
+            .wait_timeout_while(t, PROBE_TIME, waiting)
+            .unwrap_or_else(PoisonError::into_inner);
+        let missing = t.probes.remove(&number);
+        drop(t);
+        ran.map_err(|e| unclear(format!("the test program doesn't start: {e}")))?;
+        if missing {
+            return Err(Stop::Probe(a.name.clone()));
+        }
+        Ok(())
+    }
+}
+
+impl Ready for Recorder {
+    fn ready(&self, account: &str) -> Result<(), Stop> {
+        self.look(Some(account))
+    }
+
+    fn last(&self) -> Result<(), Stop> {
+        self.state()
+    }
+}
+
+/// Reads records until that fails, and returns why.
+fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Log>) -> io::Error {
+    let lock = || log.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = |r: io::Result<()>| {
+        let mut t = shared.told();
+        match r {
+            Ok(()) => t.disk = None,
+            Err(e) => {
+                // What was to be written is gone.
+                t.disk = Some(e.to_string());
+                t.lost = true;
+                shared.news.notify_all();
+            }
+        }
+    };
+    let mut events = Assembler::default();
+    let mut synced = Instant::now();
+    loop {
+        let event = match from.next(Duration::from_secs(1)) {
+            Ok(Heard::Record(kind, text)) => {
+                if kind == CONFIG_CHANGE {
+                    shared.told().changed = true;
+                    shared.news.notify_all();
+                }
+                events.take(kind, text)
+            }
+            Ok(Heard::Lost) => {
+                shared.told().lost = true;
+                shared.news.notify_all();
+                None
+            }
+            Ok(Heard::Quiet) => None,
+            Err(e) => return e,
+        };
+        if let Some(e) = event
+            && !was_probe(&e, shared)
+        {
+            let r = lock().add(&Line::Did(&e));
+            if r.is_err() {
+                kept(r);
+            }
+        }
+        if synced.elapsed() >= Duration::from_secs(1) {
+            synced = Instant::now();
+            let r = lock().sync();
+            kept(r);
+        }
+    }
+}
+
+/// Whether this is the helper's own test. Each number counts once.
+fn was_probe(e: &Event, shared: &Shared) -> bool {
+    let [_, word, number] = e.args.as_slice() else {
+        return false;
+    };
+    let hit = word == PROBE && shared.told().probes.remove(number);
+    if hit {
+        shared.news.notify_all();
+    }
+    hit
+}
+
+fn save(path: &Path, b: &Boot) -> io::Result<()> {
+    records::replace(path, &serde_json::to_vec(b)?)
+}
+
+fn load(path: &Path) -> io::Result<Boot> {
+    let mut f = match records::open(path, rustix::fs::OFlags::RDONLY) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Boot::default()),
+        f => f?,
+    };
+    let mut text = String::new();
+    f.read_to_string(&mut text)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// What the service last found, for the console: `None` while recording works.
+///
+/// # Errors
+///
+/// It can't be read.
+pub fn last_found(places: &Places) -> io::Result<Option<String>> {
+    let b = load(&places.boot)?;
+    let age = (now_ticks() / TICKS).saturating_sub(b.looked);
+    if b.looked == 0 || age > 3 * LOOK.as_secs() {
+        return Ok(Some(
+            "the service hasn't checked it lately. Is it running? See: systemctl status kh-hostd"
+                .to_owned(),
+        ));
+    }
+    Ok(b.stopped)
+}
+
+/// Whether records were lost since the owner last looked.
+///
+/// # Errors
+///
+/// It can't be determined.
+pub fn is_lost(places: &Places) -> io::Result<bool> {
+    places.lost().try_exists()
+}
+
+/// The owner has looked at a loss at the console.
+///
+/// # Errors
+///
+/// The note can't be removed.
+pub fn resume(places: &Places) -> io::Result<()> {
+    fs::remove_file(places.lost())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_found_by_name_and_number() {
+        let t =
+            "ai:100000:65536\nother:165536:65536\n1001:300000:1\nai:x:1\nai:5:0\nai:4294967295:2\n";
+        assert_eq!(
+            ranges(t, "ai", 1001),
+            [(100_000, 165_535), (300_000, 300_000)]
+        );
+        assert!(within(&ranges(t, "ai", 1001), 165_535));
+        assert!(!within(&ranges(t, "ai", 1001), 165_536));
+        assert!(ranges(t, "nobody", 65534).is_empty());
+    }
+
+    #[test]
+    fn a_processes_start_is_read_past_any_name() {
+        let own = fs::read_to_string("/proc/self/stat").unwrap();
+        assert!(started(&own).unwrap() <= now_ticks());
+        let odd = own.replacen('(', "(a) R 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 7 (", 1);
+        assert_eq!(started(&odd), started(&own));
+        assert_eq!(started("1 (x) R 1"), None);
+    }
+}

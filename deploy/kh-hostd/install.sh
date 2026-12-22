@@ -4,7 +4,7 @@
 #   sudo ./install.sh
 #   sudo ./install.sh --remove
 #
-# It needs systemd and Linux 5.14 or later. Verify the archive first: docs/verify-release.md.
+# It needs systemd, auditd, and a kernel that can turn io_uring off (Linux 6.6 or later, or a patched one). Verify the archive first: docs/verify-release.md.
 set -eu
 
 bin=/usr/local/sbin
@@ -33,6 +33,10 @@ no_run
 
 if [ "${1:-}" = --remove ]; then
 	systemctl disable --now kh-hostd.service 2>/dev/null || true
+	# The audit rules stay in the kernel until the next restart otherwise.
+	if command -v auditctl >/dev/null; then
+		for key in kh-cmd kh-ring; do auditctl -D -k "$key" >/dev/null 2>&1 || true; done
+	fi
 	rm -f "$bin/kh-hostd" "$bin/kh-hostd-net" "$unit"
 	systemctl daemon-reload
 	if id "$net" >/dev/null 2>&1; then userdel "$net"; fi
@@ -43,6 +47,8 @@ fi
 [ $# -eq 0 ] || die "unknown option $1"
 
 [ -e /sys/fs/cgroup/init.scope/cgroup.kill ] || die "this needs cgroup v2 with cgroup.kill, from Linux 5.14 on"
+# The setting itself counts, not the version, since some distributions add it to older kernels.
+[ -e /proc/sys/kernel/io_uring_disabled ] || die "this kernel can't turn io_uring off, which came with Linux 6.6; see docs/root-helper.md"
 for f in kh-hostd kh-hostd-net kh-hostd.service; do
 	[ -f "$f" ] || die "$f is not beside this file"
 done
@@ -73,4 +79,10 @@ if [ -e "$state/trust.json" ]; then
 	echo "Updated. Check it with: sudo kh-hostd doctor"
 else
 	echo "Installed. Next, add this machine on Keyholder's machines page, which shows the command to run here."
+fi
+# Nothing runs without these two. They are the owner's to change, so this only says so.
+command -v auditctl >/dev/null || echo "Still needed: install auditd, for example with: apt install auditd"
+if [ "$(cat /proc/sys/kernel/io_uring_disabled)" = 0 ]; then
+	echo "Still needed: put this line in /etc/sysctl.d/60-keyholder.conf, then run sysctl --system"
+	echo "  kernel.io_uring_disabled = 2"
 fi

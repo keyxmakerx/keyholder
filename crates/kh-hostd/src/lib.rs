@@ -10,6 +10,7 @@ pub mod daemon;
 pub mod netproc;
 pub mod paths;
 pub mod program;
+pub mod recording;
 pub mod records;
 pub mod run;
 pub mod service;

@@ -131,7 +131,9 @@ fn machine(dir: &Path) -> (Place, Agent) {
     fs::set_permissions(dir.join("state"), Permissions::from_mode(0o700)).unwrap();
     let place = Place {
         state: dir.join("state"),
+        run: dir.join("run"),
         socket: dir.join("run/agent.sock"),
+        program: dir.join("kh-hostd"),
         net_program: dir.join("kh-hostd-net"),
         net_ids: Some((NOBODY - 1, NOBODY - 1)),
         beside_keyholder: true,

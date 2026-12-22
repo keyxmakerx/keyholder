@@ -45,6 +45,23 @@ fn has_acl(path: &Path) -> bool {
     }
 }
 
+/// Whether `who` could look into this folder. With an ACL, a group's right counts as anyone's.
+///
+/// # Errors
+///
+/// It can't be looked at. A folder that isn't there can't be read either.
+pub fn could_read(who: &Who, dir: &Path) -> io::Result<bool> {
+    let st = match rustix::fs::stat(dir) {
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        st => st?,
+    };
+    let mode = Mode::from_raw_mode(st.st_mode);
+    Ok(st.st_uid == who.uid
+        || mode.intersects(Mode::ROTH | Mode::XOTH)
+        || (mode.intersects(Mode::RGRP | Mode::XGRP)
+            && (has_acl(dir) || who.gids.contains(&st.st_gid))))
+}
+
 /// The first place on `path` that `who` could change, read from `/`: a folder on the way, a link, a link's target or
 /// the file itself. A path that doesn't exist is followed as far as it does.
 ///

@@ -222,6 +222,19 @@ pub fn numbers(account: &str) -> Result<(u32, u32), AccountError> {
     Ok((uid, gid))
 }
 
+/// The numbers of every group that an account is in.
+///
+/// # Errors
+///
+/// There is no such account, or it can't be determined.
+pub(crate) fn gids(account: &str) -> Result<Vec<u32>, AccountError> {
+    id("-G", account)?
+        .ok_or_else(|| AccountError::Unknown(account.to_owned()))?
+        .iter()
+        .map(|g| number(g))
+        .collect()
+}
+
 /// The names of these groups. A group with no name keeps its number.
 ///
 /// # Errors
