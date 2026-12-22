@@ -1206,45 +1206,53 @@ async fn recovery_ends_old_sessions_and_names_the_old_passkeys() {
     );
 }
 
-#[tokio::test]
-async fn every_new_passkey_sends_an_alert() {
-    let (app, r) = app().await;
-    let mut o = owner_with_two_passkeys(&app, &r).await;
+type Received = tokio::sync::mpsc::UnboundedReceiver<String>;
+
+/// A webhook that keeps what it gets.
+async fn receiver() -> (String, Received) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/hook", listener.local_addr().unwrap());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let hook = Router::new().route(
-        "/hook",
-        axum::routing::post(move |body: String| {
-            let _ = tx.send(body);
-            async { "ok" }
-        }),
-    );
+    let url = format!("http://{}/hook/secret-path", listener.local_addr().unwrap());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let hook = Router::new().fallback(move |body: String| {
+        let _ = tx.send(body);
+        async { "ok" }
+    });
     tokio::spawn(async move { axum::serve(listener, hook).await });
+    (url, rx)
+}
+
+/// Waits for an alert that says `what`. Alerts are sent in the background, so an earlier one can still arrive first.
+async fn told(rx: &mut Received, what: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !rx.recv().await.unwrap().contains(what) {}
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no alert said {what:?}"));
+}
+
+async fn add_channel(app: &AppState, name: &str, url: &str) -> String {
     kh_server::alerts::add(
         app.store.pool(),
         app.alert_key.as_ref().unwrap(),
         kh_server::alerts::ChannelKind::Webhook,
-        "Hook",
+        name,
         &url.parse().unwrap(),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn every_new_passkey_sends_an_alert() {
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let (url, mut rx) = receiver().await;
+    add_channel(&app, "Hook", &url).await;
 
     let reg = start_adding(&mut o.browser, &mut o.phone, "Tablet").await;
     let (_, fin) = finish_adding(&mut o.browser, &reg).await;
     assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
-    // The alert for the second passkey is sent in the background, so it can still arrive here first.
-    loop {
-        let sent = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(sent.contains("passkey added"), "{sent}");
-        if sent.contains("Tablet") {
-            break;
-        }
-    }
+    told(&mut rx, "A new passkey, Tablet,").await;
 }
 
 #[tokio::test]
@@ -1289,4 +1297,109 @@ async fn an_anonymous_token_fits_only_its_own_cookie() {
     a.csrf = own;
     let ok = a.post_json("/auth/login/start", json!({})).await;
     assert_eq!(ok.status, StatusCode::OK);
+}
+
+/// A step-up whose finish carries a value.
+async fn step_up_with(
+    b: &mut Browser,
+    k: &mut SoftKey,
+    action: &str,
+    input: Value,
+    value: &str,
+) -> (Value, Resp) {
+    let start = b
+        .post_json(
+            "/auth/step-up/start",
+            json!({ "action": action, "input": input }),
+        )
+        .await
+        .json();
+    let a = k.assert(&start["options"], None);
+    let fin = b
+        .post_json(
+            "/auth/step-up/finish",
+            json!({ "action": action, "ceremony": start["ceremony"], "credential": a, "value": value }),
+        )
+        .await;
+    (start["terms"].clone(), fin)
+}
+
+#[tokio::test]
+async fn alert_channels_are_managed_after_setup_with_a_passkey() {
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let (b, k) = (&mut o.browser, &mut o.phone);
+    let (first_url, mut first) = receiver().await;
+    let first_id = add_channel(&app, "First", &first_url).await;
+    let (url, mut second) = receiver().await;
+    let input = json!({ "kind": "webhook", "name": "Second", "server": "http://127.0.0.1" });
+
+    // The approved server is the only one the URL may be on.
+    let (_, fin) = step_up_with(b, k, "alerts.add", input.clone(), "https://evil.example/x").await;
+    assert_eq!(fin.status, StatusCode::BAD_REQUEST, "{}", fin.body);
+    let public = json!({ "kind": "webhook", "name": "Second", "server": "http://example.com" });
+    let refused = b
+        .post_json(
+            "/auth/step-up/start",
+            json!({ "action": "alerts.add", "input": public }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+
+    let (terms, fin) = step_up_with(b, k, "alerts.add", input, &url).await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(terms.to_string().contains("Second"), "{terms}");
+    // Every channel hears about it, the new one included.
+    told(&mut first, "alert channel added").await;
+    told(&mut second, "alert channel added").await;
+    // The URL is a credential: it is on no page and nowhere in the data directory.
+    assert!(!b.get("/settings").await.body.contains("secret-path"));
+    for f in std::fs::read_dir(&app.cfg.data_dir).unwrap() {
+        let bytes = std::fs::read(f.unwrap().path()).unwrap();
+        assert!(!bytes.windows(11).any(|w| w == b"secret-path"));
+    }
+
+    // A test needs no passkey.
+    let sent = b
+        .post_form("/settings/alerts/test", &[("id", &first_id)])
+        .await;
+    assert_eq!(sent.location(), "/settings#alerts");
+    told(&mut first, "test alert").await;
+
+    // Removing one tells both, and only the other stays.
+    let fin = step_up(b, k, "alerts.remove", Some(&first_id), json!({})).await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    told(&mut first, "alert channel removed").await;
+    told(&mut second, "alert channel removed").await;
+    let left: Vec<String> = sqlx::query_scalar("SELECT name FROM alert_channels")
+        .fetch_all(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, ["Second"]);
+}
+
+#[tokio::test]
+async fn broken_alert_channels_are_named() {
+    use kh_server::alerts;
+    let (app, _) = app().await;
+    let (pool, key) = (app.store.pool(), app.alert_key.as_ref());
+    assert!(alerts::problems(pool, key).await.unwrap()[0].contains("no alert channel"));
+    let (url, _rx) = receiver().await;
+    add_channel(&app, "Works", &url).await;
+    // Nothing listens on this port.
+    add_channel(&app, "Gone", "http://127.0.0.1:9/x").await;
+    assert!(alerts::problems(pool, key).await.unwrap().is_empty());
+    assert_eq!(
+        alerts::notify_all(pool, key, &app.http, "t", "m").await,
+        (1, 1)
+    );
+    let now = alerts::problems(pool, key).await.unwrap();
+    assert_eq!(now.len(), 1);
+    assert!(now[0].starts_with("Gone didn't take"), "{now:?}");
+
+    // A new vault token: neither can be read any more.
+    let other = kh_server::sealed::AlertKey::derive(b"s.another-token");
+    let now = alerts::problems(pool, Some(&other)).await.unwrap();
+    assert_eq!(now.len(), 2);
+    assert!(now.iter().all(|p| p.contains("can't be read")), "{now:?}");
 }

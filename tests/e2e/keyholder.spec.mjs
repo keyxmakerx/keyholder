@@ -161,6 +161,9 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await page.getByRole("button", { name: "Finish setup" }).click();
   await expect(page.getByText("Keys out")).toBeVisible();
 
+  // Alerts work, so Now has nothing to say about them.
+  await expect(page.locator("#alerts-broken")).toHaveCount(0);
+
   // Log out, and back in with the passkey and no username.
   await page.getByRole("button", { name: "Log out" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/login`);
@@ -191,6 +194,20 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   const rotated = (await page.locator("#new-recovery-code").textContent()).match(/New recovery code: (\S+)/)[1];
   secrets.push(rotated);
   await expect(page.locator("#terms-list")).toContainText("Sam Owner");
+
+  // Alert channels stay in Settings after setup. The signed terms name the server, never the URL.
+  await page.getByLabel("Channel name").fill("Second receiver");
+  secrets.push("second-webhook-token");
+  await page.locator("#ch-url").fill(`http://127.0.0.1:${hook.address().port}/hook/second-webhook-token`);
+  await page.getByRole("button", { name: "Add channel with passkey" }).click();
+  await expect(page.locator("#channels")).toContainText("Second receiver");
+  await expect(page.getByText("second-webhook-token")).toHaveCount(0);
+  await expect.poll(() => delivered.filter((d) => d.body.includes("alert channel added")).length).toBe(2);
+  await page.getByRole("button", { name: "Send a test to Second receiver" }).click();
+  await expect(page.getByRole("row", { name: /Second receiver/ })).toContainText("Arrived");
+  if (process.env.KH_E2E_SHOTS) await page.screenshot({ path: `${process.env.KH_E2E_SHOTS}/settings-alerts.png`, fullPage: true });
+  await page.getByRole("button", { name: "Remove Second receiver" }).click();
+  await expect(page.locator("#channels")).not.toContainText("Second receiver");
 
   // The old recovery code no longer works; the new one does, once, from inside the container.
   expect(() => cli(["recover"], `${recoveryCode}\n`)).toThrow();
@@ -228,7 +245,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   // The chain is intact and the step-up signature re-verifies from the database alone.
   const verify = cli(["verify"]);
   expect(verify).toContain("all links intact");
-  expect(verify).toContain("Step-ups: 3 checked, 0 failed.");
+  expect(verify).toContain("Step-ups: 5 checked, 0 failed.");
 
   // Nothing secret reached the server log.
   const log = readFileSync(LOG, "utf8");

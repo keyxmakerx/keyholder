@@ -15,6 +15,8 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &PasskeyAdd,
     &PasskeyRemove,
     &RecoveryRotate,
+    &super::alert_actions::ChannelAdd,
+    &super::alert_actions::ChannelRemove,
     &super::lend_actions::RequestApprove,
     &super::lend_actions::IdentityCeiling,
     &super::lend_actions::LendingReopen,
@@ -156,6 +158,11 @@ impl StepUpAction for PasskeyRemove {
     ) -> BoxFut<'a, AppResult<Value>> {
         Box::pin(async move {
             let id = ctx.subject.clone().unwrap_or_default();
+            let nickname: Option<String> =
+                sqlx::query_scalar("SELECT nickname FROM passkeys WHERE id = ?")
+                    .bind(&id)
+                    .fetch_optional(tx.conn())
+                    .await?;
             if !people::delete_passkey(tx.conn(), &ctx.person, &id).await? {
                 return Err(AppError::NotFound);
             }
@@ -180,7 +187,27 @@ impl StepUpAction for PasskeyRemove {
             } else {
                 "/login"
             };
-            Ok(json!({ "next": next }))
+            Ok(json!({ "next": next, "nickname": nickname }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _value: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            // Someone holding one passkey could remove the owner's others.
+            let name = reply["nickname"].as_str().unwrap_or("A passkey");
+            crate::alerts::notify_soon(
+                &ctx.app,
+                "Keyholder: passkey removed",
+                format!(
+                    "The passkey {name} no longer works, and every other browser was logged out. If this was not you                      and you can't log in, stop Keyholder and run keyholder recover on its machine."
+                ),
+            );
+            Ok(json!({ "next": reply["next"] }))
         })
     }
 }

@@ -47,6 +47,13 @@
   </section>
 </section>
 {% endif %}
+{% if !alerts.is_empty() %}
+<section class="kh-panel kh-panel--needs" role="status" aria-labelledby="alerts-h" id="alerts-broken">
+  <h2 id="alerts-h" class="kh-h">Alerts are not reaching you</h2>
+  <ul>{% for a in alerts %}<li>{{ a }}</li>{% endfor %}</ul>
+  <div class="kh-row"><a class="kh-btn" href="/settings#alerts">Fix alerts in Settings</a></div>
+</section>
+{% endif %}
 {% if !tokenless.is_empty() %}
 <section class="kh-panel kh-panel--needs" role="status" aria-labelledby="tokenless-h" id="tokenless">
   <h2 id="tokenless-h" class="kh-h">{% if tokenless.len() == 1 %}One AI identity needs a new token{% else %}{{ tokenless.len() }} AI identities need a new token{% endif %}</h2>

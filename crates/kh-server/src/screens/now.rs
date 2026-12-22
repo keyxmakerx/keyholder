@@ -247,6 +247,8 @@ struct NowPage {
     unmatched: Option<String>,
     /// Parts of the vault's audit log that were missed, until the owner has seen them.
     gaps: Option<String>,
+    /// Why alerts don't reach the owner, one line for each channel that fails.
+    alerts: Vec<String>,
     /// AI identities that can't call Keyholder until they get a new token: page and name.
     tokenless: Vec<(String, String)>,
     asks: Vec<Ask>,
@@ -320,6 +322,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
             g if g.is_empty() => None,
             g => Some(crate::audit::describe(&g, offset)),
         },
+        alerts: crate::alerts::problems(pool, app.alert_key.as_ref()).await?,
         tokenless: query::tokenless(pool, now)
             .await?
             .into_iter()
@@ -437,6 +440,7 @@ mod tests {
             unchecked,
             unmatched: None,
             gaps: None,
+            alerts: Vec::new(),
             tokenless: Vec::new(),
             unseal: None,
             asks: Vec::new(),

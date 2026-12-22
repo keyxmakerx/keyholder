@@ -40,6 +40,8 @@ pub struct StepUpCtx {
     pub vault: Option<std::sync::Arc<kh_vault::VaultClient>>,
     /// The database, for actions that record an event after the proof commits.
     pub store: Option<crate::events::Store>,
+    /// The whole app, for actions that send alerts.
+    pub app: crate::web::AppState,
 }
 
 /// One kind of action that needs a fresh passkey tap. Taking access away never does.
