@@ -317,7 +317,7 @@ async fn verify(cfg: &Config) -> anyhow::Result<()> {
         ),
         Err(e) => anyhow::bail!("Event chain did not verify: {e}"),
     }
-    let passkeys = kh_server::auth::passkey::Passkeys::new(cfg);
+    let passkeys = kh_server::auth::passkey::Passkeys::new(cfg.rp_id(), cfg.origin.clone());
     type Row = (String, String, String, Vec<u8>, Vec<u8>, String, bool);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, credential_json, terms_text, terms_hash, nonce, assertion_json, uv_required FROM step_up_proofs ORDER BY created_at",

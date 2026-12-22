@@ -1775,6 +1775,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh-proof"
+version = "0.2.0-beta.1"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+ "webauthn-rs-core",
+]
+
+[[package]]
 name = "kh-server"
 version = "0.2.0-beta.1"
 dependencies = [
@@ -1791,6 +1805,7 @@ dependencies = [
  "http-body-util",
  "kh-core",
  "kh-lend",
+ "kh-proof",
  "kh-store",
  "kh-testkit",
  "kh-vault",

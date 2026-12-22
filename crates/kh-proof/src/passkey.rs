@@ -15,6 +15,7 @@
 use std::time::Duration;
 
 use serde::Serialize;
+use url::Url;
 use webauthn_rs_core::WebauthnCore;
 use webauthn_rs_core::error::WebauthnError;
 use webauthn_rs_core::proto::{
@@ -24,8 +25,7 @@ use webauthn_rs_core::proto::{
     UserVerificationPolicy,
 };
 
-use crate::config::Config;
-use crate::util::b64url;
+use crate::b64url;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PasskeyError {
@@ -53,11 +53,12 @@ pub enum Options {
 }
 
 impl Passkeys {
-    pub fn new(cfg: &Config) -> Self {
+    /// Accepts passkeys for `rp_id`, used on exactly `origin`.
+    pub fn new(rp_id: &str, origin: Url) -> Self {
         let core = WebauthnCore::new_unsafe_experts_only(
             "Keyholder",
-            cfg.rp_id(),
-            vec![cfg.origin.clone()],
+            rp_id,
+            vec![origin],
             Duration::from_secs(300),
             Some(false),
             Some(false),
