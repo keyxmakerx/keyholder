@@ -496,7 +496,7 @@ details.kh-more[open] > summary::before { content: "\2212"; }
 .kh-field { display: flex; flex-direction: column; gap: var(--kh-s1); }
 .kh-field > label, .kh-legend, legend { font-weight: 650; color: var(--kh-ink); }
 .kh-field .kh-hint { margin-top: 2px; }
-input[type="text"], input[type="url"], input[type="number"], input[type="time"],
+input[type="text"], input[type="url"], input[type="number"], input[type="time"], input[type="date"],
 select, textarea {
   font: inherit; font-size: 16px;
   min-height: var(--kh-hit);
@@ -629,6 +629,10 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
   font: 650 var(--kh-t-sm)/1.4 var(--kh-font);
   padding-top: var(--kh-s4);
 }
+/* Two columns of text, which wrap instead of scrolling. */
+.kh-table--log { min-width: 0; }
+.kh-table--log td { vertical-align: top; overflow-wrap: anywhere; }
+.kh-table--log td:first-child { white-space: nowrap; }
 .kh-table .kh-group th span { color: var(--kh-muted); font-weight: 400; margin-left: var(--kh-s2); }
 .kh-table td.kh-num, .kh-table .kh-date { font-family: var(--kh-mono); white-space: nowrap; color: var(--kh-body); }
 .kh-keyname { display: flex; flex-direction: column; gap: 2px; }

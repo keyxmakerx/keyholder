@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-stack">
+  <p class="kh-eyebrow"><a href="/identities">AI identities</a> / <a href="/identities/{{ id }}">{{ name }}</a></p>
+  <h1>What {{ name }} did</h1>
+  <p class="kh-muted">Newest first. On your machines, this shows the programs its accounts started, not what a script did inside. What looked like a password was removed on the machine, which can't catch every one.</p>
+</div>
+
+{% if !machines.is_empty() %}
+<section class="kh-panel" aria-labelledby="rec-h" id="recording">
+  <h2 id="rec-h" class="kh-h">Recording on its machines</h2>
+  <dl class="kh-facts kh-small">
+    {% for m in machines %}
+    <div><dt><a href="/machines/{{ m.id }}">{{ m.name }}</a></dt><dd>{{ m.state }}</dd></div>
+    {% endfor %}
+  </dl>
+</section>
+{% endif %}
+
+<form method="get" action="/identities/{{ id }}/timeline" class="kh-form-grid" id="narrow">
+  <div class="kh-field">
+    <label for="n-kind">Show</label>
+    <select id="n-kind" name="kind">
+      <option value="">Everything</option>
+      {% for k in kinds %}<option value="{{ k.value }}"{% if k.picked %} selected{% endif %}>{{ k.label }}</option>{% endfor %}
+    </select>
+  </div>
+  {% if !machines.is_empty() %}
+  <div class="kh-field">
+    <label for="n-machine">On</label>
+    <select id="n-machine" name="machine">
+      <option value="">Any machine or none</option>
+      {% for m in machines %}<option value="{{ m.id }}"{% if m.picked %} selected{% endif %}>{{ m.name }}</option>{% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <div class="kh-field">
+    <label for="n-day">Day</label>
+    <input id="n-day" type="date" name="day" value="{{ day }}">
+  </div>
+  <div class="kh-row"><button type="submit" class="kh-btn">Show</button></div>
+</form>
+
+{% if entries.is_empty() %}
+<p class="kh-muted" id="nothing">{% if narrowed %}Nothing that fits.{% else %}Nothing yet.{% endif %}{% if !machines.is_empty() %} That says something only for the time that recording worked.{% endif %}</p>
+{% else %}
+<div class="kh-table-wrap" tabindex="0" role="region" aria-label="What {{ name }} did">
+  <table class="kh-table kh-table--log" id="timeline">
+    <thead><tr><th scope="col">Time</th><th scope="col">What</th></tr></thead>
+    <tbody>
+      {% for e in entries %}
+      {% if let Some(d) = e.day %}<tr class="kh-group"><th scope="colgroup" colspan="2">{{ d }}</th></tr>{% endif %}
+      <tr>
+        <td>{{ e.clock }}</td>
+        <td>
+          <span class="kh-small kh-muted">{{ e.kind }}{% if let Some(m) = e.machine %} on {{ m }}{% endif %}</span><br>
+          {% if let Some(l) = e.link %}<a href="{{ l }}">{{ e.what }}</a>{% else %}{{ e.what }}{% endif %}
+          {% if let Some(t) = e.text %}<br><code>{{ t }}</code>{% endif %}
+          {% if !e.notes.is_empty() %}<br><small class="kh-muted">{{ e.notes }}</small>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% if let Some(o) = older %}<p><a href="{{ o }}" id="older">Older</a></p>{% endif %}
+{% endblock %}
