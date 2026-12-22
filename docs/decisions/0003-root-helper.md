@@ -280,13 +280,30 @@ One root command runs at a time per machine.
 **Output.** The agent gets the exit code only, for tasks and one-off commands alike. Harmless-looking commands such as
 `systemctl show` can print other services' secrets, and no list of such commands can be complete. The first version
 has no setting to return output. The full output, up to 10 MiB, goes to a file on the machine that only root can read,
-kept for 90 days. None of it goes to the helper's own standard output or the system journal.
+kept for a limited time (see "Logs on the machine"). None of it goes to the helper's own standard output or the system
+journal.
 
 ## When something can't be reached
 
-`kh sudo` never hangs without a word. It waits at most 5 seconds to reach the helper, and the helper at most 5 seconds
-to reach Keyholder. `kh sudo` then says which one failed and exits with a code of its own, so an agent can tell it from
-the command's exit code, a refusal and a decline. While it waits for a person it says "waiting for approval".
+`kh sudo` never hangs without a word. It prints a line at once, then one for each stage:
+
+- **Can't reach the helper or Keyholder:** it ends at once.
+- **Connected, but no answer:** it ends after 5 seconds.
+- **"Waiting for approval":** shown only after Keyholder confirms that it holds the request.
+
+It names which part failed, in fixed words, and exits with a code of its own. So an agent can tell a failure from the
+command's exit code, a refusal and a decline.
+
+## Logs on the machine
+
+The helper keeps two things, both readable by root only: the log of runs and approvals, and the output of each run.
+
+- The log rotates by size. The newest files are kept, up to 64 MiB in all by default. The owner can change that at the
+  console. Keyholder's own events remain the full record.
+- Output is kept for 90 days, or until all output together passes 1 GiB by default. Then the oldest goes first.
+- If the log can't be written, nothing runs, so a full disk stops root commands. The helper warns before that: when the
+  file system has less than 5% or 512 MiB free, `kh-hostd doctor` says so, Keyholder gets a `host.low_disk` event, and
+  the machine's page shows it.
 
 ## Commands for the owner
 
@@ -297,7 +314,7 @@ These run at the machine's console, as root:
 | `kh-hostd enrol`, `account add` | set the machine up |
 | `kh-hostd policy show`, `accept`, `drop` | see, widen or remove what is allowed. `accept` is one command that shows the difference and asks for `yes` |
 | `kh-hostd trust accept` | accept a new passkey |
-| `kh-hostd doctor` | repeat the account checks, and list setuid programs and polkit rules for the owner to look at |
+| `kh-hostd doctor` | repeat the account checks, list setuid programs and polkit rules for the owner to look at, and check free disk space |
 
 A recovery page covers lost passkeys, a policy that Keyholder withholds, and a Keyholder that is gone.
 
@@ -310,7 +327,7 @@ Root requests get their own tables, since `requests` and `loans` need a key.
 | Migrations | 0020 hosts and enrolment codes, 0021 policies and sections, 0022 root requests, input files and runs |
 | Ids | `h_` host, `x_` root request |
 | Step-ups | `host.enrol`, `host.trust`, `root.policy`, `root.approve` |
-| Events | `host.enrolled`, `host.removed`, `host.trusted`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.expired`, `root.started`, `root.ran` |
+| Events | `host.enrolled`, `host.removed`, `host.trusted`, `host.low_disk`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.expired`, `root.started`, `root.ran` |
 | Host API | under `/api/v1/root/`, with the host's `khh_` token. An agent's `kh_` token gets a 401 there |
 
 - The helper only makes outgoing HTTPS calls, and waits on a long poll. No port is opened on the machine.

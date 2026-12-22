@@ -7,19 +7,19 @@
 //! check (a lowered limit, an edited request, a swapped subject) are never approved.
 //!
 //! The browser's signed assertion is kept in `step_up_proofs`, and the event chain holds its SHA-256. Anyone
-//! with the database can later check that a passkey really signed those terms; see [`verify_proof`].
+//! with the database can later check that a passkey really signed those terms; see [`verify_proof`]. The terms,
+//! the challenge and the check live in `kh-proof`, so that `kh-hostd` verifies with the same code.
 
 use std::future::Future;
 use std::pin::Pin;
 
-use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
-use webauthn_rs_core::proto::{Credential, PublicKeyCredential};
 
-use super::passkey::{PasskeyError, Passkeys};
 use crate::events::{PersonId, WriteTx};
-use crate::util::b64url;
 use crate::web::error::AppResult;
+
+pub use kh_proof::terms::{Terms, challenge, terms_hash};
+pub use kh_proof::{ProofError, signed_challenge, verify_proof};
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -94,38 +94,6 @@ pub trait StepUpAction: Send + Sync + 'static {
     }
 }
 
-/// The exact terms of one step-up, in a fixed order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Terms {
-    pub action: &'static str,
-    pub fields: Vec<(&'static str, String)>,
-}
-
-impl Terms {
-    pub fn new(action: &'static str) -> Self {
-        Self {
-            action,
-            fields: Vec::new(),
-        }
-    }
-
-    pub fn with(mut self, key: &'static str, value: impl Into<String>) -> Self {
-        self.fields.push((key, value.into()));
-        self
-    }
-
-    /// The canonical text: a JSON array of `[key, value]` pairs, action first.
-    pub fn text(&self) -> String {
-        let mut pairs: Vec<[&str; 2]> = vec![["action", self.action]];
-        pairs.extend(self.fields.iter().map(|(k, v)| [*k, v.as_str()]));
-        serde_json::to_string(&pairs).unwrap_or_default()
-    }
-
-    pub fn hash(&self) -> [u8; 32] {
-        terms_hash(&self.text())
-    }
-}
-
 /// Builds the full terms: the action, the person approving, then the action's own fields.
 pub async fn build_terms(
     action: &dyn StepUpAction,
@@ -140,121 +108,4 @@ pub async fn build_terms(
         .with("person_name", me.display_name);
     t.fields.extend(action.fields(conn, ctx).await?);
     Ok(t)
-}
-
-pub fn terms_hash(text: &str) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b"keyholder.terms.v1\0");
-    h.update(text.as_bytes());
-    h.finalize().into()
-}
-
-pub fn challenge(terms_hash: &[u8; 32], nonce: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b"keyholder.step_up.v1\0");
-    h.update(terms_hash);
-    h.update(nonce);
-    h.finalize().into()
-}
-
-/// The challenge the browser says it signed, read from the assertion's client data.
-pub fn signed_challenge(rsp: &PublicKeyCredential) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_slice(&rsp.response.client_data_json).ok()?;
-    v.get("challenge")?.as_str().map(str::to_owned)
-}
-
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum ProofError {
-    #[error("the stored terms do not match their hash")]
-    TermsHash,
-    #[error("the signed challenge is not derived from these terms")]
-    Challenge,
-    #[error("the assertion could not be read")]
-    Parse,
-    #[error("the signature does not verify with the passkey's public key")]
-    Signature,
-    #[error("user verification was required but the authenticator data does not show it")]
-    UserVerification,
-}
-
-/// Re-verifies a stored step-up: the terms hash, the challenge derivation, user verification when the
-/// ceremony required it, and the signature itself.
-pub fn verify_proof(
-    passkeys: &Passkeys,
-    terms_text: &str,
-    stored_terms_hash: &[u8],
-    nonce: &[u8; 32],
-    assertion_json: &str,
-    credential: &Credential,
-    uv_required: bool,
-) -> Result<(), ProofError> {
-    let th = terms_hash(terms_text);
-    if th.as_slice() != stored_terms_hash {
-        return Err(ProofError::TermsHash);
-    }
-    let ch = challenge(&th, nonce);
-    let rsp: PublicKeyCredential =
-        serde_json::from_str(assertion_json).map_err(|_| ProofError::Parse)?;
-    if signed_challenge(&rsp).as_deref() != Some(b64url(&ch).as_str()) {
-        return Err(ProofError::Challenge);
-    }
-    // When the ceremony demanded user verification, the signed authenticator data must say it happened
-    // (flags byte, bit 2). webauthn-rs checks this too under a Required policy; checking it here keeps the
-    // rule visible.
-    if uv_required
-        && rsp
-            .response
-            .authenticator_data
-            .get(32)
-            .is_none_or(|flags| flags & 0x04 == 0)
-    {
-        return Err(ProofError::UserVerification);
-    }
-    // The counter has moved on since; check the signature against a copy with no counter history.
-    let mut cred = credential.clone();
-    cred.counter = 0;
-    let (_, state) = passkeys
-        .start_bound(vec![cred.clone()], uv_required, ch)
-        .map_err(|_| ProofError::Signature)?;
-    passkeys
-        .finish(&rsp, &state, &cred)
-        .map(|_| ())
-        .map_err(|e: PasskeyError| {
-            tracing::debug!(error = %e, "step-up proof did not verify");
-            ProofError::Signature
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terms_are_canonical_and_ordered() {
-        let a = Terms::new("passkey.remove")
-            .with("passkey", "pk_1")
-            .with("nickname", "Phone");
-        assert_eq!(
-            a.text(),
-            r#"[["action","passkey.remove"],["passkey","pk_1"],["nickname","Phone"]]"#
-        );
-        let b = Terms::new("passkey.remove")
-            .with("passkey", "pk_2")
-            .with("nickname", "Phone");
-        assert_ne!(a.hash(), b.hash());
-        // A value cannot smuggle in another field: JSON escaping keeps it one string.
-        let c = Terms::new("passkey.remove").with("passkey", r#"pk_1"],["nickname","Phone"#);
-        assert_ne!(a.text(), c.text());
-    }
-
-    #[test]
-    fn challenge_depends_on_terms_and_nonce() {
-        let t1 = Terms::new("passkey.add").with("nickname", "A").hash();
-        let t2 = Terms::new("passkey.add").with("nickname", "B").hash();
-        let n1 = [1u8; 32];
-        let n2 = [2u8; 32];
-        assert_ne!(challenge(&t1, &n1), challenge(&t2, &n1));
-        assert_ne!(challenge(&t1, &n1), challenge(&t1, &n2));
-        assert_eq!(challenge(&t1, &n1), challenge(&t1, &n1));
-    }
 }

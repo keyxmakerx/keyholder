@@ -27,6 +27,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 hex = "0.4.3"
 kh-core = { version = "0.2.0-beta.1", path = "../kh-core" }
 kh-lend = { version = "0.2.0-beta.1", path = "../kh-lend" }
+kh-proof = { version = "0.2.0-beta.1", path = "../kh-proof" }
 kh-store = { version = "0.2.0-beta.1", path = "../kh-store" }
 kh-vault = { version = "0.2.0-beta.1", path = "../kh-vault" }
 rand = "0.9"
