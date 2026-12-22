@@ -50,6 +50,7 @@ services:
     pull_policy: never
     depends_on: [openbao]
     user: "65532:65532"
+    group_add: ["1000"] # the vault's group, to read its audit file
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -68,6 +69,9 @@ services:
       # Raft snapshots: outside /data, and the folder your backup tool copies off the host.
       KEYHOLDER_SNAPSHOT_DIR: "/snapshots"
       KEYHOLDER_DATA_DIR: "/data"
+      # The vault's own audit file, mounted read-only. Keyholder halts lending when it shows a key read, or a loan
+      # token made, that nobody approved. See "The audit match" in deploy/README.md.
+      KEYHOLDER_VAULT_AUDIT_FILE: "/vault-audit/audit.log"
       # Agent tokens work from one address. Behind a reverse proxy, name the proxy here, so Keyholder can see which
       # machine each agent is on: an address or range, separated by commas. See docs/lending.md, Agent tokens.
       # KEYHOLDER_TRUSTED_PROXIES: "172.18.0.2"
@@ -78,6 +82,7 @@ services:
       - ${KEYHOLDER_SECRETS:-kh-secrets}:/run/keyholder-secrets
       - kh-data:/data
       - kh-snapshots:/snapshots
+      - bao-audit:/vault-audit:ro
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped

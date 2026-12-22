@@ -4,7 +4,8 @@
 
 mod common;
 
-use kh_core::broker::{Access, Action, Attach, Denied, Destination, Host, PathPattern, Rule};
+use common::destination;
+use kh_core::broker::{Access, Attach, Denied, Destination, Host};
 use kh_core::ceiling::{Ceiling, Refusal, Scope};
 use kh_core::desk::{Finish, Grant, Outcome};
 use kh_core::event::Actor;
@@ -325,32 +326,6 @@ fn ask(key: &str, secs: u32, uses: u32) -> KeyRequest {
         reason: "push the release tag to the forge".into(),
         retry_of: None,
     }
-}
-
-/// The forge, for reading everything but `/admin`, and pushing to one repository.
-fn destination(kind: KeyKind) -> Destination {
-    let rule = |actions: &[Action], path: &str| Rule {
-        actions: actions.iter().copied().collect(),
-        path: PathPattern::parse(path).unwrap(),
-    };
-    let attach = if kind == KeyKind::Login {
-        Attach::Basic { username: None }
-    } else {
-        Attach::Bearer
-    };
-    Destination::new(
-        vec![Host::parse("forge.example").unwrap()],
-        attach,
-        Access {
-            allow: vec![
-                rule(&[Action::Get, Action::Head], "/**"),
-                rule(&[Action::GitPush], "/me/app"),
-            ],
-            deny: vec![rule(&[Action::Get], "/admin/**")],
-        },
-        None,
-    )
-    .unwrap()
 }
 
 async fn begin(w: &World, who: IdentityId, loan: &str, path: &str) -> Result<Grant, LendError> {

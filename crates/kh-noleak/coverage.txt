@@ -7,6 +7,7 @@ kh-store: tests/store.rs
 kh-lend: tests/lend.rs
 kh-noleak: tests/detector.rs
 kh-vault: tests/vault.rs
+kh-proof: none it handles only passkey public keys, signed terms and signatures; no route or secret passes through it
 kh-server: tests/server.rs
 kh-testkit: none test-only helpers used as a dev-dependency; never built into a shipped binary
 kh-cli: tests/kh_cli.rs

@@ -17,6 +17,7 @@
 //! without a vault. Spec: sections 3, 4.2 to 4.5 and 6.1. API: `docs/api/openapi.yaml`.
 
 mod approve;
+pub mod audit;
 pub mod backend;
 mod broker;
 mod error;
@@ -30,6 +31,7 @@ mod vault;
 mod views;
 
 pub use approve::{APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId, ValueSource};
+pub use audit::{AuditFinding, AuditReport, AuditWatch};
 pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
 };
@@ -198,6 +200,10 @@ pub(crate) async fn halted_in(
     let (shut, drift) = switch.unwrap_or((None, None));
     if shut.is_some() {
         return Ok(Some(Halt::ShutDown));
+    }
+    // Someone read a key or made a loan token that nobody here approved.
+    if audit::halted_by_finding(&mut *conn).await? {
+        return Ok(Some(Halt::AuditMismatch));
     }
     // A vault whose layout changed may let a loan token read more than it was lent for.
     if drift.is_some() {
