@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod client;
 pub mod error;
+pub mod lost;
 pub mod ratelimit;
 pub mod security;
 pub mod session;
@@ -141,7 +142,9 @@ pub fn router(app: AppState) -> Router {
             ))
             .layer(RequestBodyLimitLayer::new(bytes))
     };
-    let pages = limited(pages, BODY_LIMIT).merge(limited(big, RULES_BODY_LIMIT));
+    let pages = limited(pages, BODY_LIMIT)
+        .merge(limited(big, RULES_BODY_LIMIT))
+        .layer(axum::middleware::from_fn(lost::layer));
     // The agent API has no session and reads its own bodies, so its errors keep the contract's
     // shape; it shares the host check, the cookie stripping and the headers.
     pages
