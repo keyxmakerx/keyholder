@@ -15,9 +15,11 @@ const SHELLS: &[&str] = &[
     "doas",
     "expect",
     "fish",
+    "gosu",
     "ksh",
     "machinectl",
     "mksh",
+    "newgrp",
     "nsenter",
     "parallel",
     "pkexec",
@@ -26,10 +28,14 @@ const SHELLS: &[&str] = &[
     "runuser",
     "screen",
     "script",
+    "sg",
     "sh",
     "ssh",
     "su",
+    "su-exec",
+    "su-rs",
     "sudo",
+    "sudo-rs",
     "tclsh",
     "tcsh",
     "tmux",
@@ -76,22 +82,50 @@ const INLINE: &[(&str, &str, &[&str])] = &[
 
 /// Programs that can start any other program named in their arguments.
 const LAUNCHERS: &[&str] = &[
+    "aa-exec",
+    "bwrap",
     "capsh",
+    "cgexec",
     "chrt",
+    "dbus-run-session",
+    "ed",
+    "editor",
+    "emacs",
     "env",
+    "ex",
     "find",
     "flock",
+    "gdb",
     "git",
+    "i386",
     "ionice",
+    "ip",
+    "less",
+    "linux32",
+    "linux64",
+    "ltrace",
     "make",
+    "man",
+    "more",
+    "nano",
     "nice",
     "nohup",
+    "numactl",
+    "nvim",
+    "pager",
     "prlimit",
     "rsync",
+    "run-parts",
+    "runcon",
+    "rview",
+    "rvim",
     "sed",
+    "sensible-editor",
+    "sensible-pager",
     "setarch",
     "setpriv",
     "setsid",
+    "socat",
     "start-stop-daemon",
     "stdbuf",
     "strace",
@@ -101,9 +135,12 @@ const LAUNCHERS: &[&str] = &[
     "taskset",
     "time",
     "timeout",
+    "uname26",
     "vi",
     "view",
     "vim",
+    "vimdiff",
+    "x86_64",
     "xargs",
     "zip",
 ];
@@ -144,6 +181,7 @@ const ALARM_PROGRAMS: &[&str] = &[
     "vigr",
     "vipw",
     "visudo",
+    "visudo-rs",
     "kh-hostd",
     "kh-hostd-net",
 ];
@@ -245,6 +283,11 @@ fn is_loader(name: &str) -> bool {
     name.starts_with("ld-linux") || name.starts_with("ld-musl") || name == "ld.so"
 }
 
+/// Whether it can start another program. Debian names its builds of Vim `vim.basic`, `vim.tiny` and so on.
+fn is_launcher(name: &str) -> bool {
+    LAUNCHERS.contains(&name) || is_loader(name) || name.starts_with("vim.")
+}
+
 fn inline_code(name: &str, args: &[String]) -> bool {
     if TEXT_PROGRAMS.contains(&name) {
         return true;
@@ -266,7 +309,8 @@ fn inline_code(name: &str, args: &[String]) -> bool {
     })
 }
 
-/// Checks a command by the name it is called by, and says what its card must warn about.
+/// Checks a command by the name it is called by, and says what its card must warn about. Once the real file is known,
+/// [`check_real_file`] checks that too.
 ///
 /// # Errors
 ///
@@ -282,7 +326,7 @@ pub fn check_command(program: &str, args: &[String]) -> Result<BTreeSet<Warning>
     if inline_code(name, args) {
         return Err(CommandRefusal::InlineCode(name.to_owned()));
     }
-    let launcher = LAUNCHERS.contains(&name) || is_loader(name);
+    let launcher = is_launcher(name);
     if launcher {
         for (i, a) in args.iter().enumerate() {
             // `--opt=/bin/sh` names a program as much as `/bin/sh` does.
@@ -305,6 +349,21 @@ pub fn check_command(program: &str, args: &[String]) -> Result<BTreeSet<Warning>
         w.insert(Warning::BringsThingsIn);
     }
     Ok(w)
+}
+
+/// Checks the same command by the name of the program's real file, which a link can hide: `editor` may be Vim.
+///
+/// A many-in-one program is fine here, because on some systems `ls` really is busybox; the name it is called by picks
+/// the tool, and [`check_command`] has checked that one.
+///
+/// # Errors
+///
+/// Returns why it may never run.
+pub fn check_real_file(path: &str, args: &[String]) -> Result<BTreeSet<Warning>, CommandRefusal> {
+    if MULTI_CALL.contains(&base_name(path)) {
+        return Ok(BTreeSet::new());
+    }
+    check_command(path, args)
 }
 
 /// A path with `//`, `.` and `..` worked out, always from the root.
@@ -375,7 +434,7 @@ pub fn alarm(program: &str, args: &[String], extra: &BTreeSet<String>) -> Option
     if listed(name) {
         return Some(Alarm::Program(name.to_owned()));
     }
-    let launcher = LAUNCHERS.contains(&name) || is_loader(name);
+    let launcher = is_launcher(name);
     for a in args {
         if launcher && listed(base_name(a)) {
             return Some(Alarm::Program(base_name(a).to_owned()));
@@ -438,6 +497,10 @@ mod tests {
             "/usr/bin/timeout 5 bash",
             "/usr/bin/systemd-run bash",
             "/lib64/ld-linux-x86-64.so.2 /bin/sh",
+            "/usr/bin/linux64 /bin/bash -c id",
+            "/usr/bin/x86_64 /bin/sh",
+            "/usr/sbin/gosu nobody id",
+            "/sbin/su-exec nobody id",
         ] {
             let (p, a) = split(line);
             assert!(check_command(&p, &a).is_err(), "{line}");
@@ -461,6 +524,13 @@ mod tests {
                 "/usr/bin/tar -xf /a -C /srv",
                 vec![Warning::StartsPrograms, Warning::BringsThingsIn],
             ),
+            ("/usr/bin/editor /etc/hosts", vec![Warning::StartsPrograms]),
+            (
+                "/usr/bin/vim.basic /etc/hosts",
+                vec![Warning::StartsPrograms],
+            ),
+            ("/usr/bin/less /etc/hosts", vec![Warning::StartsPrograms]),
+            ("/opt/site/watch.sh", vec![]),
         ] {
             let (p, a) = split(line);
             assert_eq!(
