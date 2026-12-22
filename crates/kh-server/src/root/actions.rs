@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
-use super::{Rules, add_host, check_name_free, next_policy, owner_keys, save_policy};
+use super::{Rules, add_host, check_name_free, check_newest, next_policy, owner_keys, save_policy};
 use crate::auth::lend_actions::app_error;
 use crate::auth::stepup::{BoxFut, StepUpAction, StepUpCtx};
 use crate::events::{Actor, WriteTx, ev};
@@ -141,7 +141,7 @@ impl StepUpAction for HostTrust {
                 json!({ "proof": proof_id, "vouched_by": signer }),
             ))
             .await?;
-            Ok(json!({ "next": "/settings" }))
+            Ok(json!({ "next": "/machines" }))
         })
     }
 }
@@ -155,12 +155,19 @@ pub struct RootPolicy;
 struct PolicyInput {
     /// The new rules, for each machine that changes. The others keep theirs.
     machines: BTreeMap<String, Rules>,
+    /// The serial of the policy that the owner's page started from, so that two open pages can't undo each other.
+    #[serde(default)]
+    after: Option<i64>,
+}
+
+fn policy_input(input: &Value) -> AppResult<PolicyInput> {
+    serde_json::from_value(input.clone())
+        .map_err(|_| AppError::bad("The root policy is not in the expected form."))
 }
 
 fn changes(input: &Value) -> AppResult<BTreeMap<HostId, Rules>> {
-    let i: PolicyInput = serde_json::from_value(input.clone())
-        .map_err(|_| AppError::bad("The root policy is not in the expected form."))?;
-    i.machines
+    policy_input(input)?
+        .machines
         .into_iter()
         .map(|(id, r)| {
             HostId::parse(&id)
@@ -190,6 +197,9 @@ impl StepUpAction for RootPolicy {
         ctx: &'a StepUpCtx,
     ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
         Box::pin(async move {
+            if let Some(after) = policy_input(&ctx.input)?.after {
+                check_newest(conn, after).await?;
+            }
             let sections = next_policy(conn, &changes(&ctx.input)?).await?;
             let Some((_, first)) = sections.first() else {
                 return Err(AppError::Conflict("Add a machine first.".into()));
@@ -247,7 +257,8 @@ fn lending(ctx: &StepUpCtx) -> AppResult<&dyn crate::lending::Lending> {
         .ok_or_else(|| AppError::Conflict("Keyholder isn't ready to approve this yet.".into()))
 }
 
-fn root_error(e: LendError) -> AppError {
+/// A refusal to approve a run, in words for the owner.
+pub(crate) fn root_error(e: LendError) -> AppError {
     match e {
         LendError::TermsChanged => AppError::Conflict(
             "The root policy changed since this was asked for. The AI has to ask again.".into(),

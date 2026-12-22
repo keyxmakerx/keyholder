@@ -27,7 +27,6 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/login/start", post(login_start))
         .route("/auth/login/finish", post(login_finish))
         .route("/logout", post(logout))
-        .route("/auth/step-up/start", post(step_up_start))
         .route("/auth/step-up/finish", post(step_up_finish))
         .route("/settings", get(settings_page))
         .route("/settings/passkeys/register/start", post(add_passkey_start))
@@ -35,6 +34,11 @@ pub fn routes() -> Router<AppState> {
             "/settings/passkeys/register/finish",
             post(add_passkey_finish),
         )
+}
+
+/// Starting a step-up may carry a machine's whole root rules, so it gets a higher limit than [`crate::web::BODY_LIMIT`].
+pub fn big_routes() -> Router<AppState> {
+    Router::new().route("/auth/step-up/start", post(step_up_start))
 }
 
 const CEREMONY_TTL: Duration = Duration::minutes(5);

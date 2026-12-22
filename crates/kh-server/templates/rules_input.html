@@ -1,0 +1,14 @@
+<div class="kh-rule-input" data-row="input">
+  <label class="kh-field"><span class="kh-legend">Name</span><input data-f="iname" type="text" class="kh-mono" maxlength="48" autocapitalize="off" spellcheck="false" value="{{ i.name }}"></label>
+  <label class="kh-field"><span class="kh-legend">Kind</span><select data-f="kind">
+    <option value="choice"{% if i.kind == "choice" %} selected{% endif %}>One from your list</option>
+    <option value="int"{% if i.kind == "int" %} selected{% endif %}>A number</option>
+    <option value="name"{% if i.kind == "name" %} selected{% endif %}>Any plain name</option>
+    <option value="file"{% if i.kind == "file" %} selected{% endif %}>A file the AI writes</option>
+  </select></label>
+  <label class="kh-field" data-for="choice"><span class="kh-legend">Your list, one per line</span><textarea data-f="values" rows="2" class="kh-mono" autocapitalize="off" spellcheck="false">
+{{ i.values }}</textarea></label>
+  <label class="kh-field" data-for="int"><span class="kh-legend">From</span><input data-f="min" type="number" step="1" value="{{ i.min }}"></label>
+  <label class="kh-field" data-for="int"><span class="kh-legend">To</span><input data-f="max" type="number" step="1" value="{{ i.max }}"></label>
+  <button type="button" class="kh-btn kh-btn--small kh-btn--quiet" data-drop>Remove<span class="kh-visually-hidden"> this blank</span></button>
+</div>

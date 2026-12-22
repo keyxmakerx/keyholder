@@ -528,6 +528,259 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // The card for a run as root. Its only script is the passkey call.
+  if (page === "run" && $("approve-run")) {
+    const btn = $("approve-run");
+    btn.addEventListener("click", async () => {
+      KH.clearError();
+      busy(btn, true);
+      try {
+        await stepUp("root.approve", btn.dataset.run, {}, { box: "run-terms", list: "run-terms-list" });
+        window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+        busy(btn, false);
+      }
+    });
+  }
+
+  if (page === "machines") {
+    // The code comes back once, in the finish's answer, and is shown until the page is left.
+    const form = $("enrol");
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      const btn = $("enrol-btn");
+      busy(btn, true);
+      try {
+        const r = await stepUp("host.enrol", null, { name: $("m-name").value }, { box: "enrol-terms", list: "enrol-terms-list" });
+        $("code").textContent = r.code;
+        $("enrol-next").href = `/machines/${encodeURIComponent(r.host)}/rules`;
+        $("enrol-terms").hidden = true;
+        $("enrol-code").hidden = false;
+        form.hidden = true;
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
+    for (const btn of document.querySelectorAll(".vouch")) {
+      btn.addEventListener("click", async () => {
+        KH.clearError();
+        busy(btn, true);
+        try {
+          await stepUp("host.trust", btn.dataset.passkey, {}, { box: "vouch-terms", list: "vouch-terms-list" });
+          window.location.reload();
+        } catch (e) {
+          KH.showError(e);
+          busy(btn, false);
+        }
+      });
+    }
+  }
+
+  // A machine's rules: the form is read into JSON, the server checks it and says what changes, and a passkey signs it.
+  if (page === "machine-rules") {
+    const form = $("rules");
+    const review = $("review");
+    const f = (row, name) => row.querySelector(`[data-f="${name}"]`);
+    const rows = (box, kind) => Array.from(box.querySelectorAll(`[data-row="${kind}"]`));
+    const lines = (field) => field.value.split("\n").filter((l) => l.trim() !== "");
+    const make = (tag, text, cls) => {
+      const el = document.createElement(tag);
+      if (text !== undefined) el.textContent = text;
+      if (cls) el.className = cls;
+      return el;
+    };
+    const whole = (field, what) => {
+      const n = Number(field.value);
+      if (field.value === "" || !Number.isSafeInteger(n)) throw new Error(`${what} must be a whole number.`);
+      return n;
+    };
+    const taskName = (row) => f(row, "name").value.trim();
+
+    // Each account's boxes follow the tasks on the page.
+    const syncGrants = () => {
+      const names = [...new Set(rows($("tasks"), "task").map(taskName).filter(Boolean))];
+      for (const g of rows($("grants"), "grant")) {
+        const has = new Set(g.dataset.tasks.split(" "));
+        const box = f(g, "may");
+        box.replaceChildren();
+        for (const n of names) {
+          const label = make("label", undefined, "kh-check");
+          const tick = make("input");
+          tick.type = "checkbox";
+          tick.value = n;
+          tick.checked = has.has(n);
+          tick.addEventListener("change", () => {
+            g.dataset.tasks = Array.from(box.querySelectorAll("input:checked"), (i) => i.value).join(" ");
+          });
+          label.append(tick, make("span", n));
+          box.append(label);
+        }
+        if (names.length === 0) box.append(make("p", "No tasks yet.", "kh-muted"));
+      }
+    };
+    const syncInput = (row) => {
+      for (const part of row.querySelectorAll("[data-for]")) part.hidden = part.dataset.for !== f(row, "kind").value;
+    };
+    const wire = (row) => {
+      if (row.dataset.row === "input") {
+        syncInput(row);
+        f(row, "kind").addEventListener("change", () => syncInput(row));
+      }
+      if (row.dataset.row === "task") {
+        const name = f(row, "name");
+        name.dataset.was = taskName(row);
+        name.addEventListener("change", () => {
+          // A task that gets a new name keeps its ticks.
+          for (const g of rows($("grants"), "grant")) {
+            g.dataset.tasks = g.dataset.tasks.split(" ").map((t) => (t && t === name.dataset.was ? taskName(row) : t)).join(" ");
+          }
+          name.dataset.was = taskName(row);
+          syncGrants();
+        });
+        for (const i of rows(row, "input")) wire(i);
+      }
+    };
+    const add = (kind, box) => {
+      const row = $(`blank-${kind}`).content.firstElementChild.cloneNode(true);
+      box.append(row);
+      wire(row);
+      syncGrants();
+      row.querySelector("input").focus();
+    };
+    for (const row of [...rows($("tasks"), "task"), ...rows($("grants"), "grant")]) wire(row);
+    syncGrants();
+    $("add-task").addEventListener("click", () => add("task", $("tasks")));
+    $("add-grant").addEventListener("click", () => add("grant", $("grants")));
+    // Anything that changes the form makes the review old, with the answers given in it.
+    const old = () => {
+      review.hidden = true;
+      $("questions").replaceChildren();
+    };
+    form.addEventListener("click", (ev) => {
+      if (ev.target.closest('[data-add="input"]')) add("input", f(ev.target.closest('[data-row="task"]'), "inputs"));
+      if (ev.target.closest("[data-drop]")) {
+        ev.target.closest("[data-row]").remove();
+        syncGrants();
+      }
+      if (ev.target.closest("[data-add], [data-drop], #add-task, #add-grant")) old();
+    });
+    form.addEventListener("input", old);
+
+    const put = (into, key, value, what) => {
+      if (!key) throw new Error(`Give every ${what} a name.`);
+      if (Object.hasOwn(into, key)) throw new Error(`There are two ${what}s called ${key}.`);
+      into[key] = value;
+    };
+    const readInput = (row) => {
+      const type = f(row, "kind").value;
+      if (type === "choice") return { type, values: lines(f(row, "values")) };
+      if (type === "int") return { type, min: whole(f(row, "min"), "The lowest number"), max: whole(f(row, "max"), "The highest number") };
+      return { type };
+    };
+    const read = () => {
+      const rules = { accounts: Object.create(null), tasks: Object.create(null), alarms: lines($("alarms")).map((l) => l.trim()) };
+      for (const t of rows($("tasks"), "task")) {
+        const inputs = Object.create(null);
+        for (const i of rows(t, "input")) put(inputs, f(i, "iname").value.trim(), readInput(i), "blank");
+        const env = Object.create(null);
+        for (const l of lines(f(t, "env"))) {
+          const at = l.indexOf("=");
+          if (at < 1) throw new Error(`Write each variable as NAME=value, not ${l}.`);
+          put(env, l.slice(0, at), l.slice(at + 1), "variable");
+        }
+        put(rules.tasks, taskName(t), {
+          title: f(t, "title").value.trim(),
+          program: f(t, "program").value.trim(),
+          args: lines(f(t, "args")),
+          inputs,
+          env,
+          dir: f(t, "dir").value.trim(),
+          timeout_secs: whole(f(t, "timeout"), "The seconds a task may run"),
+        }, "task");
+      }
+      for (const g of rows($("grants"), "grant")) {
+        put(rules.accounts, f(g, "account").value.trim(), {
+          identity: f(g, "identity").value,
+          tasks: Array.from(f(g, "may").querySelectorAll("input:checked"), (i) => i.value),
+          one_off: f(g, "one-off").checked,
+        }, "account");
+      }
+      return rules;
+    };
+
+    const machine = form.dataset.machine;
+    const after = Number(form.dataset.after);
+    let checked = null;
+    const syncSign = () => {
+      $("sign-btn").disabled = checked === null || $("questions").querySelector("input:not(:checked)") !== null;
+    };
+    const ask = (title, notes, answer) => {
+      const box = make("div", undefined, "kh-rule");
+      box.append(make("p", title));
+      for (const n of notes) box.append(make("p", n, "kh-muted"));
+      const label = make("label", undefined, "kh-check");
+      const tick = make("input");
+      tick.type = "checkbox";
+      tick.addEventListener("change", syncSign);
+      label.append(tick, make("span", answer));
+      box.append(label);
+      $("questions").append(box);
+    };
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      old();
+      checked = null;
+      const btn = $("review-btn");
+      busy(btn, true);
+      try {
+        const rules = read();
+        const r = await KH.post(`/machines/${encodeURIComponent(machine)}/rules/check`, { rules, after });
+        if (r.changes.length === 0) throw new Error("Nothing changed.");
+        checked = rules;
+        $("changes").replaceChildren(...r.changes.map((l) => {
+          const li = make("li");
+          li.append(make("code", l));
+          return li;
+        }));
+        for (const t of r.tasks) {
+          ask(`${t.name}: does ${t.command} run or install anything the AI can change?`,
+            [...t.warnings, "Think of scripts, settings and folders its account can write to. If it can change one, it can become root with this task."],
+            "No, nothing the AI can change");
+        }
+        for (const a of r.one_off) {
+          ask(`${a} may ask for any command.`, ["You are the only check on what it asks for."], "I will read each command whole before I approve it");
+        }
+        $("widens").hidden = !r.widens;
+        $("rules-terms").hidden = true;
+        syncSign();
+        review.hidden = false;
+        review.focus();
+      } catch (e) {
+        KH.showError(e);
+        $("error").scrollIntoView({ block: "center" });
+      } finally {
+        busy(btn, false);
+      }
+    });
+    $("sign-btn").addEventListener("click", async () => {
+      KH.clearError();
+      busy($("sign-btn"), true);
+      try {
+        await stepUp("root.policy", null, { machines: { [machine]: checked }, after }, { box: "rules-terms", list: "rules-terms-list" });
+        window.location.assign(`/machines/${encodeURIComponent(machine)}`);
+      } catch (e) {
+        KH.showError(e);
+        $("error").scrollIntoView({ block: "center" });
+        syncSign();
+      }
+    });
+  }
+
   if (page === "settings") {
     $("add-passkey").addEventListener("submit", async (ev) => {
       ev.preventDefault();

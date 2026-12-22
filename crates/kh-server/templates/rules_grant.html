@@ -1,0 +1,14 @@
+<fieldset class="kh-rule" data-row="grant" data-tasks="{{ g.tasks }}">
+  <div class="kh-form-grid">
+    <label class="kh-field"><span class="kh-legend">Account on the machine</span><input data-f="account" type="text" class="kh-mono" maxlength="32" autocapitalize="off" spellcheck="false" value="{{ g.account }}" placeholder="agent"></label>
+    <label class="kh-field"><span class="kh-legend">Belongs to</span><select data-f="identity">
+      {% for n in identities %}<option value="{{ n.0 }}"{% if n.0 == g.identity %} selected{% endif %}>{{ n.1 }}</option>{% endfor %}
+    </select></label>
+  </div>
+  <div class="kh-stack">
+    <span class="kh-legend">May ask for</span>
+    <div class="kh-checks" data-f="may"></div>
+    <label class="kh-check"><input data-f="one-off" type="checkbox"{% if g.one_off %} checked{% endif %}><span>One-off commands<small>It may then ask to run any command as root. Only your reading of each request stands in the way.</small></span></label>
+  </div>
+  <div class="kh-row"><button type="button" class="kh-btn kh-btn--small kh-btn--quiet" data-drop>Remove this account</button></div>
+</fieldset>

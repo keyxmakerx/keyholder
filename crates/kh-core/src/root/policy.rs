@@ -4,9 +4,10 @@
 //! force waits for the machine's console; see [`Section::in_force`].
 
 use super::command::{Alarm, CommandRefusal, alarm, check_command, clean_path};
-use super::shown::{ShownError, check_line};
+use super::shown::{ShownError, check_line, shown};
 use crate::id::{HostId, IdentityId};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -498,11 +499,105 @@ impl Section {
             alarms: BTreeSet::new(),
         }
     }
+
+    /// Everything in the section but its machine and serial, one fact to a line. Nothing can be left out: it goes by
+    /// what is written.
+    #[must_use]
+    pub fn facts(&self) -> BTreeMap<String, String> {
+        fn walk(path: &str, v: &Value, out: &mut BTreeMap<String, String>) {
+            match v {
+                Value::Object(m) if !m.is_empty() => {
+                    for (k, v) in m {
+                        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+                        let at = if k.bytes().all(plain) {
+                            format!("{path}.{k}")
+                        } else {
+                            format!("{path}[{k:?}]")
+                        };
+                        walk(&at, v, out);
+                    }
+                }
+                v => {
+                    out.insert(shown(path), shown(&v.to_string()));
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        if let Ok(Value::Object(mut m)) = serde_json::to_value(self) {
+            m.remove("serial");
+            m.remove("host");
+            m.retain(|_, v| *v != serde_json::json!({}) && *v != serde_json::json!([]));
+            for (k, v) in &m {
+                walk(k, v, &mut out);
+            }
+        }
+        out
+    }
+
+    /// What `new` takes away (`-`) and what it adds (`+`). The machine's console and the web app print the same lines, so
+    /// the owner can compare them.
+    #[must_use]
+    pub fn difference(&self, new: &Self) -> Vec<String> {
+        let (old, new) = (self.facts(), new.facts());
+        let mut paths: Vec<&String> = old.keys().chain(new.keys()).collect();
+        paths.sort();
+        paths.dedup();
+        let mut out = Vec::new();
+        for p in paths {
+            let (a, b) = (old.get(p), new.get(p));
+            if a != b {
+                out.extend(a.map(|v| format!("- {p} = {v}")));
+                out.extend(b.map(|v| format!("+ {p} = {v}")));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn section(v: Value) -> Section {
+        let mut all = serde_json::json!({
+            "host": crate::id::HostId::from_parts(1, [1; 10]).unwrap(),
+            "serial": 1, "accounts": {}, "tasks": {}, "alarms": [],
+        });
+        for (k, v) in v.as_object().unwrap() {
+            all[k] = v.clone();
+        }
+        serde_json::from_value(all).unwrap()
+    }
+
+    #[test]
+    fn the_difference_names_every_change_and_nothing_else() {
+        let task = |unit: &str, timeout: u32| {
+            serde_json::json!({ "title": "Restart", "program": "/usr/bin/systemctl", "args": ["restart", unit],
+                "timeout_secs": timeout })
+        };
+        let old = section(serde_json::json!({ "tasks": { "restart": task("nginx", 60) } }));
+        let new = section(
+            serde_json::json!({ "serial": 2, "tasks": { "restart": task("ssh", 60) }, "alarms": ["mount"] }),
+        );
+        assert_eq!(
+            old.difference(&new),
+            [
+                r#"+ alarms = ["mount"]"#,
+                r#"- tasks.restart.args = ["restart","nginx"]"#,
+                r#"+ tasks.restart.args = ["restart","ssh"]"#,
+            ]
+        );
+        assert!(old.difference(&old).is_empty());
+        let all = section(serde_json::json!({})).difference(&old);
+        assert!(
+            all.contains(&"+ tasks.restart.timeout_secs = 60".to_owned()),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().all(|l| l.starts_with('+')) && all.len() == 7,
+            "{all:?}"
+        );
+    }
 
     #[test]
     fn variables_that_load_code_are_refused() {

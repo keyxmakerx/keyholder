@@ -11,12 +11,9 @@ use crate::run::Runner;
 use crate::service::{Net, refresh};
 use crate::trust::Trust;
 use crate::wire::{Call, Connect, Reply};
-use kh_core::root::Section;
-use kh_core::root::shown::check_line;
+use kh_core::root::shown::shown;
 use kh_proof::enrol::{Answer, Code, MAX_ANSWER_BYTES};
 use rustix::fs::{Mode, OFlags};
-use serde_json::Value;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, Read as _, Write};
 use std::os::unix::fs::MetadataExt;
@@ -37,15 +34,6 @@ type Done = Result<(), Stopped>;
 
 fn stop<T>(why: impl Into<String>) -> Result<T, Stopped> {
     Err(Stopped(why.into()))
-}
-
-/// Text from elsewhere, with anything that can't be shown written out.
-fn shown(text: &str) -> String {
-    if check_line(text).is_ok() {
-        text.to_owned()
-    } else {
-        text.escape_default().to_string()
-    }
 }
 
 /// The owner at the machine.
@@ -295,7 +283,7 @@ impl Console<'_> {
         added(place)?;
         let t = place.trust().with(|t| t.clone())?;
         self.say(format!("In force: policy {}", t.in_force().serial))?;
-        for (path, value) in facts(t.in_force()) {
+        for (path, value) in t.in_force().facts() {
             self.say(format!("  {path} = {value}"))?;
         }
         self.say("Accounts added here:")?;
@@ -331,7 +319,7 @@ impl Console<'_> {
             return Ok(());
         };
         self.say(format!("Policy {} changes this:\n", new.serial))?;
-        for line in difference(t.in_force(), new) {
+        for line in t.in_force().difference(new) {
             self.say(format!("  {line}"))?;
         }
         for a in new
@@ -551,55 +539,6 @@ fn find_keyholder(place: &Place, origin: &str, file: Option<&Path>) -> Result<St
         .ok_or_else(|| Stopped("Keyholder's certificate authority can't be told".to_owned()))
 }
 
-/// Everything in a section but its serial, one fact to a line. Nothing can be left out: it goes by what is written.
-fn facts(s: &Section) -> BTreeMap<String, String> {
-    fn walk(path: &str, v: &Value, out: &mut BTreeMap<String, String>) {
-        match v {
-            Value::Object(m) if !m.is_empty() => {
-                for (k, v) in m {
-                    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-                    let at = if k.bytes().all(plain) {
-                        format!("{path}.{k}")
-                    } else {
-                        format!("{path}[{k:?}]")
-                    };
-                    walk(&at, v, out);
-                }
-            }
-            v => {
-                out.insert(shown(path), shown(&v.to_string()));
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    if let Ok(Value::Object(mut m)) = serde_json::to_value(s) {
-        m.remove("serial");
-        m.remove("host");
-        m.retain(|_, v| *v != serde_json::json!({}) && *v != serde_json::json!([]));
-        for (k, v) in &m {
-            walk(k, v, &mut out);
-        }
-    }
-    out
-}
-
-/// What is taken away (`-`) and what is new (`+`).
-fn difference(old: &Section, new: &Section) -> Vec<String> {
-    let (old, new) = (facts(old), facts(new));
-    let mut paths: Vec<&String> = old.keys().chain(new.keys()).collect();
-    paths.sort();
-    paths.dedup();
-    let mut out = Vec::new();
-    for p in paths {
-        let (a, b) = (old.get(p), new.get(p));
-        if a != b {
-            out.extend(a.map(|v| format!("- {p} = {v}")));
-            out.extend(b.map(|v| format!("+ {p} = {v}")));
-        }
-    }
-    out
-}
-
 /// The setuid-root and setgid-root programs, on every file system that these folders are on.
 fn as_root() -> Vec<String> {
     let mut seen = Vec::new();
@@ -631,59 +570,4 @@ fn as_root() -> Vec<String> {
     }
     out.sort();
     out
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn section(v: Value) -> Section {
-        let mut all = json!({
-            "host": kh_core::id::HostId::from_parts(1, [1; 10]).unwrap(),
-            "serial": 1, "accounts": {}, "tasks": {}, "alarms": [],
-        });
-        for (k, v) in v.as_object().unwrap() {
-            all[k] = v.clone();
-        }
-        serde_json::from_value(all).unwrap()
-    }
-
-    #[test]
-    fn the_difference_names_every_change_and_nothing_else() {
-        let task = |unit: &str, timeout: u32| {
-            json!({ "title": "Restart", "program": "/usr/bin/systemctl", "args": ["restart", unit],
-                "timeout_secs": timeout })
-        };
-        let old = section(json!({ "tasks": { "restart": task("nginx", 60) } }));
-        let new = section(
-            json!({ "serial": 2, "tasks": { "restart": task("ssh", 60) }, "alarms": ["mount"] }),
-        );
-        assert_eq!(
-            difference(&old, &new),
-            [
-                r#"+ alarms = ["mount"]"#,
-                r#"- tasks.restart.args = ["restart","nginx"]"#,
-                r#"+ tasks.restart.args = ["restart","ssh"]"#,
-            ]
-        );
-        assert!(difference(&old, &old).is_empty());
-        let all = difference(&section(json!({})), &old);
-        assert!(
-            all.contains(&"+ tasks.restart.timeout_secs = 60".to_owned()),
-            "{all:?}"
-        );
-        assert!(
-            all.iter().all(|l| l.starts_with('+')) && all.len() == 7,
-            "{all:?}"
-        );
-    }
-
-    #[test]
-    fn text_from_elsewhere_can_hide_nothing() {
-        assert_eq!(shown("My key"), "My key");
-        assert_eq!(shown("a\u{1b}[2Kb"), "a\\u{1b}[2Kb");
-        assert_eq!(shown("a\nb\u{202e}"), "a\\nb\\u{202e}");
-    }
 }

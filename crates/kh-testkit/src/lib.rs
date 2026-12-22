@@ -512,6 +512,32 @@ impl Owner {
         Ok((start["terms"].clone(), fin))
     }
 
+    /// Adds a second passkey called `name` and returns it. The first one still signs.
+    ///
+    /// # Errors
+    ///
+    /// Keyholder refused it.
+    pub async fn add_passkey(&mut self, base: &Url, name: &str) -> anyhow::Result<SoftKey> {
+        let (_, r) = self
+            .step_up("passkey.add", None, json!({ "nickname": name }), None)
+            .await?;
+        let start = self
+            .browser
+            .post_json("/settings/passkeys/register/start", &r.ok_json()?)
+            .await?
+            .ok_json()?;
+        let mut key = SoftKey::new(base);
+        let cred = key.register(&start["options"])?;
+        self.browser
+            .post_json(
+                "/settings/passkeys/register/finish",
+                &json!({ "ceremony": start["ceremony"], "credential": cred }),
+            )
+            .await?
+            .ok_json()?;
+        Ok(key)
+    }
+
     /// Sets an identity's ceiling, with a step-up.
     ///
     /// # Errors

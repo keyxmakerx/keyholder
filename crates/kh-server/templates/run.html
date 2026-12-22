@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block page_mod %} kh-req{% endblock %}
+{% block content %}
+{% include "halt.html" %}
+<section class="kh-req-top" aria-labelledby="run-h">
+  <p class="kh-eyebrow">{{ eyebrow }}</p>
+  <h1 id="run-h">{{ who }} asks to run this as root on {{ machine }}</h1>
+  <p class="kh-muted kh-small">{{ asked }}</p>
+</section>
+
+{% if let Some(o) = outcome %}
+<div class="kh-panel" id="outcome"><p>{{ o }}</p><p><a href="/requests">Back to requests</a> · <a href="{{ machine_href }}">{{ machine }}</a></p></div>
+{% endif %}
+
+<div class="kh-req-grid">
+<div class="kh-req-facts">
+<section class="kh-panel" aria-labelledby="facts-h">
+  <div class="kh-panel__head">
+    <h2 id="facts-h" class="kh-eyebrow">What will run</h2>
+  </div>
+  <p class="kh-h">{{ title }}</p>
+  {% if let Some(r) = run %}
+  <p class="kh-key" id="program">{{ r.program }}</p>
+  {% if let Some(real) = r.real %}<p class="kh-small">That path leads to the file <code>{{ real }}</code>.</p>{% endif %}
+  {% if let Some(i) = r.interpreter %}<p class="kh-small">It is a script, run by <code>{{ i }}</code>.</p>{% endif %}
+  {% if r.args.is_empty() %}
+  <p class="kh-muted">With no arguments.</p>
+  {% else %}
+  <div class="kh-stack">
+    <h3 class="kh-eyebrow">Every argument, one per line</h3>
+    <ol class="kh-args" id="args">
+      {% for a in r.args %}<li><code>{{ a.text }}</code>{% if let Some(n) = a.note %} <span class="kh-muted kh-small">{{ n }}</span>{% endif %}</li>{% endfor %}
+    </ol>
+  </div>
+  {% endif %}
+  {% if !flags.is_empty() %}
+  <div class="kh-stack" role="list" aria-label="Worth a look">
+    {% for f in flags %}
+    <div class="kh-flag" role="listitem">
+      <p><b>{{ f.title }}</b></p>
+      {% if let Some(d) = f.detail %}<p>{{ d }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% for f in r.files %}
+  <section class="kh-stack kh-file" aria-label="The file {{ f.name }}">
+    <h3 class="kh-eyebrow">The file “{{ f.name }}”, whole</h3>
+    <p class="kh-small kh-muted">{{ f.size }} bytes, {{ f.lines }} {% if f.lines == 1 %}line{% else %}lines{% endif %}. The AI wrote this. The command reads the machine's own copy at <code>{{ f.path }}</code>.</p>
+    <pre>
+{{ f.contents }}</pre>
+  </section>
+  {% endfor %}
+  {% if !r.env.is_empty() %}
+  <div class="kh-stack">
+    <h3 class="kh-eyebrow">Variables your task sets</h3>
+    <ul class="kh-args">{% for e in r.env %}<li><code>{{ e }}</code></li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  <dl class="kh-facts">
+    {% for f in r.facts %}
+    <div>
+      <dt>{{ f.dt }}</dt>
+      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% else %}
+  <p class="kh-muted">The machine refused it before it worked out what would run.</p>
+  {% endif %}
+</section>
+</div>
+
+<div class="kh-req-side">
+<section class="kh-claim" aria-labelledby="claim-h">
+  <h2 id="claim-h" class="kh-claim__label">The AI's reason. This is its claim; Keyholder has not checked it.</h2>
+  <blockquote>{{ reason }}</blockquote>
+</section>
+
+{% if let Some(r) = run %}
+<details class="kh-more">
+  <summary>Request details</summary>
+  <dl class="kh-facts kh-small">
+    {% for f in r.details %}<div><dt>{{ f.dt }}</dt><dd><code>{{ f.dd }}</code></dd></div>{% endfor %}
+    {% for f in r.files %}<div><dt>File {{ f.name }}</dt><dd><code>SHA-256 {{ f.sha256 }}</code></dd></div>{% endfor %}
+  </dl>
+</details>
+{% endif %}
+
+{% if pending %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+{% if let Some(b) = blocked %}
+<div class="kh-flag" id="blocked"><p>{{ b }}</p></div>
+{% endif %}
+<div class="kh-decide">
+  <p class="kh-small kh-muted">Your passkey signs exactly what is shown here. {{ machine }} checks that signature itself, and runs this once.</p>
+  <section id="run-terms" aria-labelledby="run-signs-h" hidden>
+    <h2 id="run-signs-h" class="kh-eyebrow">The signed document</h2>
+    <dl class="kh-facts kh-small" id="run-terms-list"></dl>
+  </section>
+  <div class="kh-decide__row">
+    <form method="post" action="/runs/{{ id }}/decline">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <button class="kh-btn kh-btn--big kh-btn--block" type="submit">Decline</button>
+    </form>
+    <button class="kh-btn kh-btn--big kh-btn--solid" type="button" id="approve-run" data-run="{{ id }}"{% if blocked.is_some() %} disabled{% endif %}>Approve with passkey</button>
+  </div>
+  <p class="kh-hint">Declining needs no passkey. Several declines in a row pause this identity.</p>
+</div>
+{% endif %}
+</div>
+</div>
+{% endblock %}

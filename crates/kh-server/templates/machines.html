@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+<div class="kh-stack">
+  <h1>Machines</h1>
+  <p class="kh-muted">On a machine you add, an AI can ask to run something as root. It never gets a password. You approve each run with your passkey, and the machine checks that itself.</p>
+</div>
+
+{% if machines.is_empty() %}
+<p class="kh-muted">No machines yet.</p>
+{% else %}
+<div class="kh-table-wrap" tabindex="0" role="region" aria-label="Machines">
+  <table class="kh-table">
+    <thead><tr><th scope="col">Machine</th><th scope="col">Status</th><th scope="col">Rules</th></tr></thead>
+    <tbody>
+      {% for m in machines %}
+      <tr{% if m.needs %} class="kh-needs"{% endif %}>
+        <th scope="row"><a href="/machines/{{ m.id }}">{{ m.name }}</a></th>
+        <td>{{ m.status }}{% if let Some(t) = m.low_disk %} Its disk is nearly full, noticed {{ t }}.{% endif %}</td>
+        <td>{% if m.enrolled %}{{ m.rules }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<section class="kh-panel" aria-labelledby="add-h">
+  <h2 id="add-h">Add a machine</h2>
+  <ol class="kh-guide">
+    <li><p>Give the AI an account of its own there</p><p>It must have no sudo, and no group that amounts to root, such as docker. An AI that runs as you could read the password you type for sudo, so your own account can't be added.</p></li>
+    <li><p>Install the root helper there</p><p>The program is <code>kh-hostd</code>.</p></li>
+    <li><p>Get a code here, and type it there</p><p>The code works once, for 15 minutes.</p></li>
+  </ol>
+  <form id="enrol" class="kh-row" autocomplete="off">
+    <div class="kh-field">
+      <label for="m-name">Machine's name</label>
+      <span class="kh-inline">
+        <input id="m-name" type="text" maxlength="120" required placeholder="web">
+        <button type="submit" class="kh-btn kh-btn--solid" id="enrol-btn">Get a code with passkey</button>
+      </span>
+    </div>
+  </form>
+  <section id="enrol-terms" aria-labelledby="enrol-signs-h" hidden>
+    <h3 id="enrol-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
+    <dl class="kh-facts kh-small" id="enrol-terms-list"></dl>
+  </section>
+  <section id="enrol-code" class="kh-stack" aria-labelledby="enrol-code-h" hidden>
+    <h3 id="enrol-code-h">On that machine</h3>
+    <p>With your own account, run this and type the code when it asks. The code is shown only here, and only now.</p>
+    <pre><code>sudo kh-hostd enrol {{ origin }}</code></pre>
+    <pre><code class="kh-secret" id="code"></code></pre>
+    <p>It prints the fingerprints of your passkeys. Compare them with the ones below before you type yes. Then let the AI's account ask:</p>
+    <pre><code>sudo kh-hostd account add NAME</code></pre>
+    <p><a id="enrol-next" href="/machines">Then set what it may ask for</a></p>
+  </section>
+</section>
+
+<section class="kh-stack" aria-labelledby="keys-h">
+  <h2 id="keys-h">Passkeys your machines can trust</h2>
+  <p class="kh-muted">A machine knows the passkeys you had when you added it. A newer one counts there only after an older one vouches for it and you accept it at the machine.</p>
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="keys-h">
+    <table class="kh-table" id="fingerprints">
+      <thead><tr><th scope="col">Passkey</th><th scope="col">Fingerprint</th><th scope="col">On your machines</th></tr></thead>
+      <tbody>
+        {% for k in keys %}
+        <tr{% if k.vouch %} class="kh-needs"{% endif %}>
+          <th scope="row"><span class="kh-keyname"><b>{{ k.nickname }}</b><span>{{ k.owner }}</span></span></th>
+          <td><code>{{ k.fingerprint }}</code></td>
+          <td>{{ k.state }}{% if k.vouch %} <button type="button" class="kh-btn kh-btn--small vouch" data-passkey="{{ k.id }}">Vouch for it with another passkey</button>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <section class="kh-panel" id="vouch-terms" aria-labelledby="vouch-signs-h" hidden>
+    <h3 id="vouch-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
+    <dl class="kh-facts kh-small" id="vouch-terms-list"></dl>
+  </section>
+</section>
+{% endblock %}
