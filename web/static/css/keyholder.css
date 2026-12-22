@@ -74,7 +74,7 @@
   /* Type */
   --kh-font:  "Bricolage Grotesque", system-ui, sans-serif;
   --kh-mono:  "DM Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
-  --kh-t-xs:   0.78rem;
+  --kh-t-xs:   0.84rem;  /* the smallest text: never under 13px */
   --kh-t-sm:   0.875rem;
   --kh-t-md:   1rem;
   --kh-t-lg:   1.25rem;
@@ -132,7 +132,7 @@ a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 3px; 
 b, strong { color: var(--kh-ink); font-weight: 650; }
 code, kbd, samp, pre, .kh-mono {
   font-family: var(--kh-mono);
-  font-size: 0.9em;
+  font-size: max(0.9em, 0.8125rem);
 }
 code { overflow-wrap: anywhere; }
 pre {
@@ -190,6 +190,7 @@ pre {
 .kh-eyebrow {
   font-family: var(--kh-mono);
   font-size: var(--kh-t-xs);
+  line-height: 1.4;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--kh-muted);
@@ -453,7 +454,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--kh-accent);
   padding: var(--kh-s1) 0 var(--kh-s1) var(--kh-s4);
   display: flex; flex-direction: column; gap: var(--kh-s2);
 }
-.kh-claim__label { font-size: var(--kh-t-sm); color: var(--kh-muted); }
+.kh-claim__label { font-size: var(--kh-t-sm); line-height: 1.4; color: var(--kh-muted); }
 .kh-claim q, .kh-claim blockquote {
   margin: 0;
   font-family: var(--kh-mono);
@@ -600,7 +601,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-keytag__who { font-size: var(--kh-t-sm); color: var(--kh-muted); }
 .kh-keytag__why { font-size: var(--kh-t-sm); color: var(--kh-body); font-family: var(--kh-mono); }
 .kh-keytag__foot { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: var(--kh-s2); flex-wrap: wrap; }
-.kh-uses { font: 500 var(--kh-t-sm)/1 var(--kh-mono); color: var(--kh-ink); }
+.kh-uses { font: 500 var(--kh-t-sm)/1.4 var(--kh-mono); color: var(--kh-ink); }
 
 /* Activity rail */
 .kh-feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -625,7 +626,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-table tbody th { font-weight: 400; }
 .kh-table .kh-group th {
   background: var(--kh-bg); color: var(--kh-ink);
-  font: 650 var(--kh-t-sm)/1.2 var(--kh-font);
+  font: 650 var(--kh-t-sm)/1.4 var(--kh-font);
   padding-top: var(--kh-s4);
 }
 .kh-table .kh-group th span { color: var(--kh-muted); font-weight: 400; margin-left: var(--kh-s2); }
@@ -702,7 +703,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-stats > div { border: 1px solid var(--kh-line); border-radius: var(--kh-r2); padding: var(--kh-s3) var(--kh-s4); background: var(--kh-surface); }
 .kh-stats dt { font-size: var(--kh-t-sm); color: var(--kh-muted); }
 .kh-stats dd { margin: 0; font: 800 var(--kh-t-xl)/1.2 var(--kh-font); color: var(--kh-ink); font-variant-numeric: tabular-nums; }
-.kh-stats dd small { font: 400 var(--kh-t-sm)/1 var(--kh-font); color: var(--kh-muted); }
+.kh-stats dd small { font: 400 var(--kh-t-sm)/1.4 var(--kh-font); color: var(--kh-muted); }
 
 .kh-tree { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .kh-tree ul { list-style: none; margin: 0; padding: 0 0 0 var(--kh-s6); display: flex; flex-direction: column; gap: 2px; }

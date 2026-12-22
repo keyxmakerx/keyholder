@@ -23,6 +23,7 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
 - **No shadows, gradients or emoji.** Separation comes from lines and fills.
 - **Readable in both themes.** Text has at least 7:1 contrast on every surface it sits on, and the edge of anything you
   can press or type in at least 3:1. `tests/web/check-static.sh` checks the colour tokens.
+  No text is under 13px, and text that can wrap has a line height of at least 1.4.
 - **Server facts before the agent's words.** On the request card, Keyholder's own facts (key, tier, what it can do,
   history, unusual hours or terms) come first, then the terms beside the ceiling, then the agent's reason, labelled
   as its claim (`.kh-claim`). The Approve button comes last and does not stick to the screen, so it is reached by
