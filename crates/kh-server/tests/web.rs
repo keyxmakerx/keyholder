@@ -1246,3 +1246,47 @@ async fn every_new_passkey_sends_an_alert() {
         }
     }
 }
+
+#[tokio::test]
+async fn visitors_write_nothing_and_logins_are_limited() {
+    let (app, r) = app().await;
+    let pool = app.store.pool();
+    owner_with_two_passkeys(&app, &r).await;
+    let count =
+        async |sql: &'static str| -> i64 { sqlx::query_scalar(sql).fetch_one(pool).await.unwrap() };
+    let sessions = count("SELECT count(*) FROM sessions").await;
+    for _ in 0..200 {
+        assert_eq!(
+            Browser::new(r.clone()).get("/login").await.status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(count("SELECT count(*) FROM sessions").await, sessions);
+
+    let before = count("SELECT count(*) FROM ceremonies").await;
+    let mut refused = 0;
+    for _ in 0..100 {
+        let mut b = Browser::new(r.clone());
+        b.get("/login").await;
+        let start = b.post_json("/auth/login/start", json!({})).await;
+        refused += i64::from(start.status == StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(refused, 70);
+    assert_eq!(count("SELECT count(*) FROM ceremonies").await, before + 30);
+}
+
+#[tokio::test]
+async fn an_anonymous_token_fits_only_its_own_cookie() {
+    let (_, r) = app().await;
+    let mut a = Browser::new(r.clone());
+    let mut b = Browser::new(r.clone());
+    a.get("/setup").await;
+    b.get("/setup").await;
+    assert_ne!(a.csrf, b.csrf);
+    let own = std::mem::replace(&mut a.csrf, b.csrf);
+    let refused = a.post_json("/auth/login/start", json!({})).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    a.csrf = own;
+    let ok = a.post_json("/auth/login/start", json!({})).await;
+    assert_eq!(ok.status, StatusCode::OK);
+}

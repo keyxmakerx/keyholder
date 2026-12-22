@@ -29,7 +29,8 @@ Each request goes through these checks, in order:
 4. **Body size.** At most 16 KiB. Two routes take 512 KiB, because a machine's root rules may be long: checking those
    rules, and starting a step-up. Both do nothing without a signed-in person.
 5. **Session.** The cookie is `__Host-kh_session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Its value
-   is 32 random bytes and only their SHA-256 is stored. Person sessions end after 30 idle minutes or 12 hours.
+   is 32 random bytes and only their SHA-256 is stored. A browser that isn't logged in gets a cookie but no row: its
+   CSRF token is an HMAC of the cookie with a key made at every start. Person sessions end after 30 idle minutes or 12 hours.
    Logging in, entering the setup code and finishing recovery each replace the session with a new one.
    Removing a passkey ends every other session of that person and every step they had started, such as a passkey
    being added, in the same transaction as the removal. The session that removed it stays only if a different passkey
@@ -142,5 +143,6 @@ ceiling.
 
 - Without a vault configured, `keyholder reset-owner` ends loans in the database only; there are no tokens it can
   reach. With one, it revokes them (see `docs/lending.md`).
+- One address may start 30 logins and finish 10 in five minutes.
 - Rate limits key on the client's address. Behind a reverse proxy that is the proxy, unless
   `KEYHOLDER_TRUSTED_PROXIES` names it.

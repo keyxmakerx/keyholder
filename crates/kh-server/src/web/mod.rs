@@ -36,6 +36,8 @@ pub struct App {
     pub limiter: ratelimit::RateLimiter,
     /// API tokens that worked lately.
     pub known_tokens: ratelimit::Known,
+    /// Makes the sessions of browsers that are not logged in.
+    pub anonymous: session::AnonymousKey,
     pub http: reqwest::Client,
     /// The exact `Origin` header value that unsafe requests must carry.
     pub origin: String,
@@ -114,6 +116,7 @@ impl App {
             host_header: cfg.host_header(),
             limiter: ratelimit::RateLimiter::default(),
             known_tokens: ratelimit::Known::default(),
+            anonymous: session::AnonymousKey::default(),
             http,
             cfg,
             store,

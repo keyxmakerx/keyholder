@@ -2,14 +2,17 @@
 //!
 //! The cookie is `__Host-kh_session`: `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, no `Domain`. Its value
 //! is 32 random bytes; the database keeps only their SHA-256. Every browser gets an anonymous session on its
-//! first page, so that every form, including login, carries a CSRF token. Logging in or entering the setup
-//! code replaces the session with a new one, so a session id planted before login is worthless after it.
+//! first page, so that every form, including login, carries a CSRF token. An anonymous session has no row: its
+//! CSRF token is an HMAC of the cookie, so a visitor who never logs in writes nothing. Logging in or entering the
+//! setup code replaces the session with a new one, so a session id planted before login is worthless after it.
 
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::Sha256;
 use subtle::ConstantTimeEq as _;
 use time::{Duration, OffsetDateTime};
 
@@ -20,8 +23,47 @@ use crate::util::{b64url, b64url_decode, now, parse_rfc3339, random_bytes, rfc33
 
 pub const COOKIE: &str = "__Host-kh_session";
 
+/// Makes anonymous sessions out of their cookies. A new one at every start, so a page from before a restart must be
+/// reloaded.
+pub struct AnonymousKey([u8; 32]);
+
+impl std::fmt::Debug for AnonymousKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnonymousKey(redacted)")
+    }
+}
+
+impl Default for AnonymousKey {
+    fn default() -> Self {
+        Self(random_bytes())
+    }
+}
+
+impl AnonymousKey {
+    fn derive(&self, what: &[u8], cookie: &[u8; 32]) -> [u8; 32] {
+        // HMAC takes a key of any length.
+        #[allow(clippy::expect_used)]
+        let mut m = Hmac::<Sha256>::new_from_slice(&self.0).expect("HMAC takes any key length");
+        m.update(what);
+        m.update(cookie);
+        m.finalize().into_bytes().into()
+    }
+
+    /// The anonymous session of a cookie. Its id never equals one in the database, even when the cookie once was a
+    /// person's.
+    fn session(&self, cookie: &[u8; 32]) -> Session {
+        Session {
+            id_hash: self.derive(b"id", cookie),
+            kind: Kind::Anonymous,
+            person: None,
+            csrf: b64url(&self.derive(b"csrf", cookie)),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// Not logged in. Has no row in the database.
     Anonymous,
     /// Holds a valid setup code but no owner yet.
     Setup,
@@ -258,14 +300,17 @@ async fn load(app: &AppState, raw: &[u8; 32]) -> sqlx::Result<Option<Session>> {
     }))
 }
 
+const EXPIRED: &str = "Your session expired. Reload the page and try again.";
+
 /// Loads the session, or starts an anonymous one, and checks the CSRF token on anything that changes state.
 pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if path.starts_with("/static/") || path == "/healthz" || path.starts_with("/api/") {
         return next.run(req).await;
     }
-    let existing = match read_cookie(&req) {
-        Some(raw) => match load(&app, &raw).await {
+    let raw = read_cookie(&req);
+    let existing = match &raw {
+        Some(raw) => match load(&app, raw).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(error = %e, "session lookup failed");
@@ -278,25 +323,17 @@ pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Res
         None => None,
     };
     let unsafe_method = is_unsafe(req.method());
-    let (session, new_cookie) = match existing {
-        Some(s) => (s, None),
-        None if unsafe_method => {
-            // A form posted without a live session can't carry a valid token.
-            return refuse(
-                StatusCode::FORBIDDEN,
-                "Your session expired. Reload the page and try again.",
-            );
+    let (session, new_cookie) = match (existing, raw) {
+        (Some(s), _) => (s, None),
+        (None, Some(raw)) => (app.anonymous.session(&raw), None),
+        (None, None) if unsafe_method => return refuse(StatusCode::FORBIDDEN, EXPIRED),
+        (None, None) => {
+            let raw = random_bytes();
+            (
+                app.anonymous.session(&raw),
+                Some(cookie(&raw, Kind::Anonymous)),
+            )
         }
-        None => match create(app.store.pool(), Kind::Anonymous, None).await {
-            Ok((s, raw)) => (s, Some(cookie(&raw, Kind::Anonymous))),
-            Err(e) => {
-                tracing::error!(error = %e, "session create failed");
-                return refuse(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Session store unavailable.",
-                );
-            }
-        },
     };
 
     let mut req = req;
@@ -324,10 +361,13 @@ pub async fn layer(State(app): State<AppState>, req: Request, next: Next) -> Res
         };
         let ok = token.is_some_and(|t| bool::from(t.as_bytes().ct_eq(session.csrf.as_bytes())));
         if !ok {
-            return refuse(
-                StatusCode::FORBIDDEN,
-                "Missing or wrong CSRF token. Reload the page and try again.",
-            );
+            // A page from a session that has ended carries that session's token.
+            let why = if session.kind == Kind::Anonymous {
+                EXPIRED
+            } else {
+                "Missing or wrong CSRF token. Reload the page and try again."
+            };
+            return refuse(StatusCode::FORBIDDEN, why);
         }
     }
 
