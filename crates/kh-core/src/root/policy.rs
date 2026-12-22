@@ -1,0 +1,472 @@
+//! The policy for one machine: who may ask for what.
+//!
+//! The owner signs the hash of every machine's section with a passkey. A section that allows more than the one in
+//! force waits for the machine's console; see [`Section::in_force`].
+
+use super::command::{Alarm, CommandRefusal, alarm, check_command, clean_path};
+use super::shown::{ShownError, check_line};
+use crate::id::{HostId, IdentityId};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// The most bytes a section may have.
+pub const MAX_SECTION_BYTES: usize = 256 * 1024;
+/// The longest a task may run.
+pub const MAX_TIMEOUT_SECS: u32 = 3600;
+/// How long a one-off command may run.
+pub const ONE_OFF_TIMEOUT_SECS: u32 = 300;
+/// The name that stands for a one-off command, so no task may have it.
+pub const ONE_OFF: &str = "one-off";
+
+const MAX_TASKS: usize = 200;
+const MAX_GRANTS: usize = 50;
+const MAX_ITEMS: usize = 64;
+
+/// One value an agent may fill in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Input {
+    /// One of these.
+    Choice {
+        /// The allowed values.
+        values: Vec<String>,
+    },
+    /// A whole number in this range.
+    Int {
+        /// The smallest allowed.
+        min: i64,
+        /// The largest allowed.
+        max: i64,
+    },
+    /// A plain name: letters, digits, `.`, `_`, `@` and `-`, not starting with `-` or `.`.
+    Name {},
+    /// A file the agent sends. The command gets the path of the helper's own copy.
+    File {},
+}
+
+impl Input {
+    /// Whether an agent may give this value. A file has no value here.
+    #[must_use]
+    pub fn accepts(&self, value: &str) -> bool {
+        match self {
+            Self::Choice { values } => values.iter().any(|v| v == value),
+            // Only the plain form of a number, so `+5`, `05` and `-0` are refused.
+            Self::Int { min, max } => value
+                .parse::<i64>()
+                .is_ok_and(|n| n.to_string() == value && (*min..=*max).contains(&n)),
+            Self::Name {} => {
+                (1..=64).contains(&value.len())
+                    && !value.starts_with(['-', '.'])
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b))
+            }
+            Self::File {} => false,
+        }
+    }
+}
+
+/// A named task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    /// What the card calls it.
+    pub title: String,
+    /// The program's absolute path.
+    pub program: String,
+    /// Its arguments. `{name}` at the end of one stands for an input.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// What the agent may fill in.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, Input>,
+    /// More environment variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// The folder it runs in.
+    #[serde(default = "root_dir")]
+    pub dir: String,
+    /// How long it may run.
+    pub timeout_secs: u32,
+}
+
+fn root_dir() -> String {
+    "/".to_owned()
+}
+
+/// What one account may ask for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    /// The AI identity the account belongs to.
+    pub identity: IdentityId,
+    /// The tasks it may ask for.
+    #[serde(default)]
+    pub tasks: BTreeSet<String>,
+    /// Whether it may ask for one-off commands.
+    #[serde(default)]
+    pub one_off: bool,
+}
+
+/// The policy for one machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    /// The machine.
+    pub host: HostId,
+    /// The policy's serial number, which only goes up.
+    pub serial: u64,
+    /// What each account may ask for.
+    pub accounts: BTreeMap<String, Grant>,
+    /// The tasks.
+    pub tasks: BTreeMap<String, Task>,
+    /// The owner's additions to the alarm list.
+    #[serde(default)]
+    pub alarms: BTreeSet<String>,
+}
+
+/// Why a section is not valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyError {
+    /// It is too big, or has too many of something.
+    TooBig,
+    /// It is not JSON in the exact form Keyholder writes.
+    Form,
+    /// An account or alarm entry is not valid.
+    Entry(String),
+    /// A task is not valid.
+    Task {
+        /// Which one.
+        task: String,
+        /// What is wrong.
+        problem: TaskProblem,
+    },
+}
+
+/// What is wrong with a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskProblem {
+    /// Its name is not lower-case letters, digits and dashes, or is reserved.
+    Name,
+    /// The program or folder is not a plain absolute path.
+    Path,
+    /// Something in it can't be shown.
+    Shown(ShownError),
+    /// `{…}` is used other than once, at the end of an argument, for an input that exists.
+    Placeholder,
+    /// An input is not used, or its definition makes no sense.
+    Input(String),
+    /// A number that fills a whole argument could be negative, and so read as an option.
+    NegativeInt(String),
+    /// This environment variable may not be set.
+    Env(String),
+    /// The timeout is 0 or over an hour.
+    Timeout,
+    /// The command may never run.
+    Command(CommandRefusal),
+    /// The command sets off the alarm.
+    Alarm(Alarm),
+}
+
+impl fmt::Display for PolicyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooBig => f.write_str("the policy is too big"),
+            Self::Form => f.write_str("the policy is not in the expected form"),
+            Self::Entry(e) => write!(f, "{e:?} is not valid"),
+            Self::Task { task, problem } => {
+                write!(f, "task {task:?}: ")?;
+                match problem {
+                    TaskProblem::Name => {
+                        f.write_str("a name is lower-case letters, digits and dashes")
+                    }
+                    TaskProblem::Path => {
+                        f.write_str("the program and folder must be plain absolute paths")
+                    }
+                    TaskProblem::Shown(e) => e.fmt(f),
+                    TaskProblem::Placeholder => {
+                        f.write_str("{input} may stand once in an argument, at its end")
+                    }
+                    TaskProblem::Input(i) => write!(f, "the input {i:?} is unused or not valid"),
+                    TaskProblem::NegativeInt(i) => {
+                        write!(
+                            f,
+                            "the number {i:?} fills a whole argument, so it can't be negative"
+                        )
+                    }
+                    TaskProblem::Env(v) => write!(f, "the variable {v:?} may not be set"),
+                    TaskProblem::Timeout => f.write_str("the time limit is 1 second to 1 hour"),
+                    TaskProblem::Command(e) => e.fmt(f),
+                    TaskProblem::Alarm(_) => f.write_str("it does something on the alarm list"),
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for PolicyError {}
+
+/// Whether a name fits a task or an input.
+#[must_use]
+pub fn is_slug(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether a name fits a Unix account, by the strict common rule.
+#[must_use]
+pub fn is_account(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        && s != "root"
+}
+
+/// Whether a task may set this variable. Refuses those that load code or change how a program reads its input, and
+/// those the helper sets itself.
+#[must_use]
+pub fn env_allowed(name: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "PATH",
+        "HOME",
+        "LANG",
+        "ENV",
+        "IFS",
+        "GCONV_PATH",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PS4",
+        "GLIBC_TUNABLES",
+        "LOCPATH",
+        "NLSPATH",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "PAGER",
+        "EDITOR",
+        "VISUAL",
+        "MAKEFLAGS",
+        "TAR_OPTIONS",
+    ];
+    const PREFIX: &[&str] = &["LD_", "PYTHON", "PERL", "RUBY", "BASH_", "GIT_", "DYLD_"];
+    (1..=64).contains(&name.len())
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !EXACT.contains(&name)
+        && !PREFIX.iter().any(|p| name.starts_with(p))
+}
+
+/// Splits an argument into its fixed text and the input at its end, if any. `None` if braces stand anywhere else.
+pub(crate) fn template(arg: &str) -> Option<(&str, Option<&str>)> {
+    let Some(open) = arg.find('{') else {
+        return (!arg.contains('}')).then_some((arg, None));
+    };
+    let name = arg[open + 1..].strip_suffix('}')?;
+    is_slug(name).then_some((&arg[..open], Some(name)))
+}
+
+fn plain_path(p: &str) -> bool {
+    p.starts_with('/') && p.len() <= 1024 && check_line(p).is_ok() && clean_path(p) == p
+}
+
+impl Task {
+    fn check(&self, alarms: &BTreeSet<String>) -> Result<(), TaskProblem> {
+        if self.title.is_empty() || self.title.chars().count() > 120 {
+            return Err(TaskProblem::Shown(ShownError::TooLong));
+        }
+        check_line(&self.title).map_err(TaskProblem::Shown)?;
+        super::shown::check_args(&self.args).map_err(TaskProblem::Shown)?;
+        if !plain_path(&self.program) || self.program == "/" || !plain_path(&self.dir) {
+            return Err(TaskProblem::Path);
+        }
+        if !(1..=MAX_TIMEOUT_SECS).contains(&self.timeout_secs) {
+            return Err(TaskProblem::Timeout);
+        }
+        let mut used = BTreeSet::new();
+        for a in &self.args {
+            let (fixed, input) = template(a).ok_or(TaskProblem::Placeholder)?;
+            let Some(name) = input else { continue };
+            let input = self.inputs.get(name).ok_or(TaskProblem::Placeholder)?;
+            if fixed.is_empty() && matches!(input, Input::Int { min, .. } if *min < 0) {
+                return Err(TaskProblem::NegativeInt(name.to_owned()));
+            }
+            used.insert(name);
+        }
+        for (name, input) in &self.inputs {
+            let sound = match input {
+                Input::Choice { values } => {
+                    (1..=MAX_ITEMS).contains(&values.len())
+                        && values.iter().all(|v| {
+                            !v.is_empty() && v.chars().count() <= 200 && check_line(v).is_ok()
+                        })
+                }
+                Input::Int { min, max } => min <= max,
+                Input::Name {} | Input::File {} => true,
+            };
+            if !sound || !is_slug(name) || !used.contains(name.as_str()) {
+                return Err(TaskProblem::Input(name.clone()));
+            }
+        }
+        for (k, v) in &self.env {
+            if !env_allowed(k) || v.chars().count() > 1000 || check_line(v).is_err() {
+                return Err(TaskProblem::Env(k.clone()));
+            }
+        }
+        // With every choice filled in by its own values, so an option hidden in a list is caught here too.
+        let mut tries: Vec<Vec<String>> = vec![self.args.clone()];
+        for (name, input) in &self.inputs {
+            if let Input::Choice { values } = input {
+                let hole = format!("{{{name}}}");
+                for v in values {
+                    tries.push(self.args.iter().map(|a| a.replace(&hole, v)).collect());
+                }
+            }
+        }
+        for args in &tries {
+            check_command(&self.program, args).map_err(TaskProblem::Command)?;
+            if let Some(a) = alarm(&self.program, args, alarms) {
+                return Err(TaskProblem::Alarm(a));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Section {
+    /// Reads a section. It must be byte for byte what [`Section::text`] writes, so nothing in it can be read two
+    /// ways, and must pass [`Section::check`].
+    ///
+    /// # Errors
+    ///
+    /// Returns why it is refused.
+    pub fn parse(text: &str) -> Result<Self, PolicyError> {
+        if text.len() > MAX_SECTION_BYTES {
+            return Err(PolicyError::TooBig);
+        }
+        let s: Self = serde_json::from_str(text).map_err(|_| PolicyError::Form)?;
+        if s.text() != text {
+            return Err(PolicyError::Form);
+        }
+        s.check()?;
+        Ok(s)
+    }
+
+    /// The exact text that is hashed and signed.
+    #[must_use]
+    pub fn text(&self) -> String {
+        // Maps with string keys and plain values always serialise.
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// The hash that the owner's signature covers.
+    #[must_use]
+    pub fn hash(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"keyholder.root_policy.v1\0");
+        h.update(self.text().as_bytes());
+        h.finalize().into()
+    }
+
+    /// Checks every rule for a policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first problem.
+    pub fn check(&self) -> Result<(), PolicyError> {
+        if self.tasks.len() > MAX_TASKS
+            || self.accounts.len() > MAX_GRANTS
+            || self.alarms.len() > MAX_TASKS
+            || self.text().len() > MAX_SECTION_BYTES
+        {
+            return Err(PolicyError::TooBig);
+        }
+        for a in &self.alarms {
+            let ok = if a.starts_with('/') {
+                plain_path(a) && a != "/"
+            } else {
+                (1..=64).contains(&a.len()) && !a.contains('/') && check_line(a).is_ok()
+            };
+            if !ok {
+                return Err(PolicyError::Entry(a.clone()));
+            }
+        }
+        for (name, t) in &self.tasks {
+            let err = |problem| PolicyError::Task {
+                task: name.clone(),
+                problem,
+            };
+            if !is_slug(name) || name == ONE_OFF {
+                return Err(err(TaskProblem::Name));
+            }
+            t.check(&self.alarms).map_err(err)?;
+        }
+        for (account, g) in &self.accounts {
+            if !is_account(account) || g.tasks.iter().any(|t| !self.tasks.contains_key(t)) {
+                return Err(PolicyError::Entry(account.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// What applies at once when `new` arrives while `self` is accepted at the console: everything `new` takes away,
+    /// and nothing it adds. `new` waits for the console if the result differs from it.
+    #[must_use]
+    pub fn in_force(&self, new: &Self) -> Self {
+        let mut tasks = BTreeMap::new();
+        for (name, old) in &self.tasks {
+            let Some(t) = new.tasks.get(name) else {
+                continue;
+            };
+            let mut kept = old.clone();
+            if t.timeout_secs < old.timeout_secs {
+                kept.timeout_secs = t.timeout_secs;
+            }
+            tasks.insert(name.clone(), kept);
+        }
+        let mut accounts = BTreeMap::new();
+        for (account, old) in &self.accounts {
+            // An account that now belongs to another identity loses what it had.
+            let Some(g) = new
+                .accounts
+                .get(account)
+                .filter(|g| g.identity == old.identity)
+            else {
+                continue;
+            };
+            accounts.insert(
+                account.clone(),
+                Grant {
+                    identity: old.identity,
+                    tasks: old.tasks.intersection(&g.tasks).cloned().collect(),
+                    one_off: old.one_off && g.one_off,
+                },
+            );
+        }
+        Self {
+            host: self.host,
+            serial: new.serial,
+            accounts,
+            tasks,
+            alarms: self.alarms.union(&new.alarms).cloned().collect(),
+        }
+    }
+
+    /// The section before anything was accepted: it allows nothing.
+    #[must_use]
+    pub fn empty(host: HostId) -> Self {
+        Self {
+            host,
+            serial: 0,
+            accounts: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            alarms: BTreeSet::new(),
+        }
+    }
+}
