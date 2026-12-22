@@ -176,6 +176,20 @@ pub async fn record_use<'e, E: SqliteExecutor<'e>>(
     Ok(())
 }
 
+/// Whether a passkey is still registered to a person.
+pub async fn has_passkey<'e, E: SqliteExecutor<'e>>(
+    db: E,
+    person: &PersonId,
+    id: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM passkeys WHERE id = ? AND person_id = ?")
+        .bind(id)
+        .bind(person.to_string())
+        .fetch_one(db)
+        .await
+        .map(|n| n > 0)
+}
+
 /// Deletes one of a person's passkeys. Returns whether it existed and was theirs.
 pub async fn delete_passkey<'e, E: SqliteExecutor<'e>>(
     db: E,

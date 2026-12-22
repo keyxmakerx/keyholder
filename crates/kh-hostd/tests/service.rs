@@ -38,7 +38,9 @@ enum Mood {
     /// Says "approved" with no signature.
     JustSaysSo,
     Declines,
+    Expires,
     RefusesStart,
+    Halted,
     /// Changes the program between the approval and the start.
     Swaps,
     LosesResults,
@@ -84,6 +86,7 @@ impl Net for Fake {
                 let mut doc = RunDoc::parse(self.run.lock().unwrap().as_ref().unwrap()).unwrap();
                 match mood {
                     Mood::Declines => state("declined", None),
+                    Mood::Expires => state("expired", None),
                     Mood::JustSaysSo => state("approved", None),
                     _ => {
                         if mood == Mood::Forges {
@@ -99,6 +102,9 @@ impl Net for Fake {
             }
             Call::Start { .. } if mood == Mood::RefusesStart => Reply::No {
                 code: "identity_paused".to_owned(),
+            },
+            Call::Start { .. } if mood == Mood::Halted => Reply::No {
+                code: "lending_halted".to_owned(),
             },
             Call::Result { .. } if mood == Mood::LosesResults => Reply::Unreachable,
             Call::Result { report, .. } => {
@@ -396,6 +402,15 @@ fn nothing_keyholder_says_replaces_the_owners_signature() {
     assert_eq!(w.ask(&job()), Say::Declined);
     w.mood(Mood::RefusesStart);
     assert_eq!(rule(&w.ask(&job())), "identity_paused");
+    w.mood(Mood::Halted);
+    let halted = w.ask(&job());
+    assert!(
+        matches!(&halted, Say::Failed { started: false, message, .. } if message.contains("stopped everything")),
+        "{halted:?}"
+    );
+    w.mood(Mood::Expires);
+    assert_eq!(w.ask(&job()), Say::Expired);
+    assert!(!w.called("cancel"));
     w.mood(Mood::Swaps);
     assert_eq!(rule(&w.ask(&job())), "program_changed");
     assert!(!w.called("start"));

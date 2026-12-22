@@ -797,8 +797,8 @@ document.addEventListener("DOMContentLoaded", () => {
       btn.addEventListener("click", async () => {
         KH.clearError();
         try {
-          await stepUp("passkey.remove", btn.dataset.id);
-          window.location.reload();
+          const r = await stepUp("passkey.remove", btn.dataset.id);
+          window.location.assign(r.next);
         } catch (e) {
           KH.showError(e);
         }

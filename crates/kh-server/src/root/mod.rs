@@ -141,17 +141,7 @@ pub async fn sweep_codes(store: &Store) -> AppResult<()> {
 
 /// Alerts the owner, without holding up the caller.
 pub(crate) fn alert(app: &AppState, title: &'static str, message: &'static str) {
-    let app = app.clone();
-    tokio::spawn(async move {
-        crate::alerts::notify_all(
-            app.store.pool(),
-            app.alert_key.as_ref(),
-            &app.http,
-            title,
-            message,
-        )
-        .await;
-    });
+    crate::alerts::notify_soon(app, title, message);
 }
 
 /// How often [`watch`] looks.

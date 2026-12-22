@@ -208,6 +208,15 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await page2.getByRole("button", { name: "Create a new passkey" }).click();
   await expect(page2).toHaveURL(`${ORIGIN}/settings`);
   await expect(page2.locator("#passkeys")).toContainText("Added by recovery");
+  // The passkey from before is named, the old browser is logged out, and removing the passkey clears the notice.
+  await expect(page2.locator("#before-recovery")).toContainText("First passkey");
+  if (process.env.KH_E2E_SHOTS) await page2.screenshot({ path: `${process.env.KH_E2E_SHOTS}/settings-recovered.png`, fullPage: true });
+  await page.goto(`${ORIGIN}/settings`);
+  await expect(page).toHaveURL(`${ORIGIN}/login`);
+  await page2.getByRole("row", { name: /First passkey/ }).getByRole("button", { name: "Remove" }).click();
+  await expect(page2.locator("#before-recovery")).toHaveCount(0);
+  await page2.getByRole("button", { name: "Log out everywhere" }).click();
+  await expect(page2).toHaveURL(`${ORIGIN}/login`);
   // The link worked once.
   await page2.goto(link);
   await expect(page2.getByRole("alert")).toContainText("used or has expired");
@@ -219,7 +228,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   // The chain is intact and the step-up signature re-verifies from the database alone.
   const verify = cli(["verify"]);
   expect(verify).toContain("all links intact");
-  expect(verify).toContain("Step-ups: 2 checked, 0 failed.");
+  expect(verify).toContain("Step-ups: 3 checked, 0 failed.");
 
   // Nothing secret reached the server log.
   const log = readFileSync(LOG, "utf8");

@@ -31,6 +31,17 @@ reads it and serves `{server_version, enforce, clients}` from `GET /api/v1/clien
 A server therefore accepts exactly the `kh` builds of its own release. A newer `kh` against an older server needs
 the owner to upgrade the server first, or to leave enforcement off.
 
+## The owner's approval in GitHub
+
+The `image` job runs in the GitHub environment `release`, which needs the owner's approval. Builds and checks run
+first; then the run waits, and nothing is pushed or published until the owner approves it on the run's page
+(Actions, the run, "Review deployments"). `publish` needs `image`, so it waits too.
+
+The environment is set in the repository's settings, under Environments: `release`, with the owner as required
+reviewer, "Allow administrators to bypass configured protection rules" turned off, and deployments limited to the
+`main` branch. "Prevent self-review" stays off, because merges run under the owner's own account. No session working
+for the project approves a waiting release, even where its access would allow it.
+
 ## Cutting a release
 
 The release decision is the merge of a version bump, and it is made only after the owner has approved publishing.

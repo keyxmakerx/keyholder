@@ -154,16 +154,54 @@ pub async fn delete<'e, E: sqlx::SqliteExecutor<'e>>(
         .map(|_| ())
 }
 
-/// Ends every session of a person, for example after a passkey is removed.
-pub async fn delete_for_person<'e, E: sqlx::SqliteExecutor<'e>>(
+/// Ends every session of a person except `keep`, and every step any of their sessions had started, so
+/// that nothing begun before this can be finished after it. Returns how many sessions ended.
+///
+/// Call it in the transaction that makes the change it belongs to. A handler that already passed the
+/// session check may still be running: one that writes something lasting checks [`is_live`] in its own
+/// write transaction.
+pub async fn end_for_person(
+    conn: &mut sqlx::SqliteConnection,
+    person: &PersonId,
+    keep: Option<&[u8; 32]>,
+) -> sqlx::Result<u64> {
+    let person = person.to_string();
+    sqlx::query(
+        "DELETE FROM ceremonies WHERE session_hash IN (SELECT id_hash FROM sessions WHERE person_id = ?)",
+    )
+    .bind(&person)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM sessions WHERE person_id = ? AND id_hash IS NOT ?")
+        .bind(&person)
+        .bind(keep.map(<[u8; 32]>::as_slice))
+        .execute(&mut *conn)
+        .await
+        .map(|r| r.rows_affected())
+}
+
+/// Whether a session still exists.
+pub async fn is_live<'e, E: sqlx::SqliteExecutor<'e>>(
+    db: E,
+    id_hash: &[u8; 32],
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE id_hash = ?")
+        .bind(id_hash.as_slice())
+        .fetch_one(db)
+        .await
+        .map(|n| n > 0)
+}
+
+/// How many live sessions a person has.
+pub async fn count_for_person<'e, E: sqlx::SqliteExecutor<'e>>(
     db: E,
     person: &PersonId,
-) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM sessions WHERE person_id = ?")
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM sessions WHERE person_id = ? AND expires_at > ?")
         .bind(person.to_string())
-        .execute(db)
+        .bind(rfc3339(now()))
+        .fetch_one(db)
         .await
-        .map(|_| ())
 }
 
 fn read_cookie(req: &Request) -> Option<[u8; 32]> {

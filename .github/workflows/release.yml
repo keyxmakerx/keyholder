@@ -147,6 +147,8 @@ jobs:
     name: image
     needs: [verify-tag, assemble]
     runs-on: ubuntu-24.04
+    # Waits for the owner's approval in GitHub. Nothing is pushed or published before it, and `publish` needs this job.
+    environment: release
     permissions:
       contents: read
       packages: write

@@ -9,6 +9,7 @@ use super::stepup::{BoxFut, StepUpAction, StepUpCtx};
 use crate::events::{Actor, WriteTx, ev};
 use crate::util::clean_line;
 use crate::web::error::{AppError, AppResult};
+use crate::web::session;
 
 pub static ALL: &[&dyn StepUpAction] = &[
     &PasskeyAdd,
@@ -158,14 +159,28 @@ impl StepUpAction for PasskeyRemove {
             if !people::delete_passkey(tx.conn(), &ctx.person, &id).await? {
                 return Err(AppError::NotFound);
             }
+            // The passkey may be in someone else's hands, so nothing it opened may outlive it. This session
+            // stays only if a different passkey approved the removal.
+            let signer: String =
+                sqlx::query_scalar("SELECT passkey_id FROM step_up_proofs WHERE id = ?")
+                    .bind(proof_id)
+                    .fetch_one(tx.conn())
+                    .await?;
+            let keep = (signer != id).then_some(&ctx.session_hash);
+            let ended = session::end_for_person(tx.conn(), &ctx.person, keep).await?;
             tx.append_event(ev(
                 "auth.passkey_removed",
                 Actor::Person(ctx.person),
                 Some(id),
-                json!({ "proof": proof_id }),
+                json!({ "proof": proof_id, "sessions_ended": ended }),
             ))
             .await?;
-            Ok(json!({ "next": "/settings" }))
+            let next = if keep.is_some() {
+                "/settings"
+            } else {
+                "/login"
+            };
+            Ok(json!({ "next": next }))
         })
     }
 }

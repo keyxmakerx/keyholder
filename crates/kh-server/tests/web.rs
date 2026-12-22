@@ -612,8 +612,8 @@ async fn setup_login_and_bound_step_up() {
     assert_eq!(still, 2);
 
     // 4. The real thing: removed, with a proof that re-verifies, and does not verify for other terms.
-    // Two removals are started while there are two passkeys; only the first may finish,
-    // because the second would leave the person with none.
+    // Two removals are started while there are two passkeys; only the first may finish: it ends every other
+    // unfinished step, and the second would leave the person with none.
     let phone_id: String =
         sqlx::query_scalar("SELECT id FROM passkeys WHERE nickname <> 'Renamed'")
             .fetch_one(&pool)
@@ -648,7 +648,7 @@ async fn setup_login_and_bound_step_up() {
     let resp = b
         .post_json("/auth/step-up/finish", remove(&su_other["ceremony"], a))
         .await;
-    assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
+    assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys")
         .fetch_one(&pool)
         .await
@@ -944,4 +944,305 @@ async fn wizard_steps_four_to_six() {
         .unwrap();
     assert!(kinds.iter().any(|k| k == "recovery.owner_reset"));
     app.store.verify(&[]).await.unwrap();
+}
+
+/// Logs in with a passkey in a new browser.
+async fn log_in(r: &Router, k: &mut SoftKey) -> Browser {
+    let mut b = Browser::new(r.clone());
+    b.get("/login").await;
+    let start = b.post_json("/auth/login/start", json!({})).await.json();
+    let a = k.assert(&start["options"], None);
+    let fin = b
+        .post_json(
+            "/auth/login/finish",
+            json!({ "ceremony": start["ceremony"], "credential": a }),
+        )
+        .await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    b.get("/settings").await;
+    b
+}
+
+/// Approves one action with a passkey, start to finish.
+async fn step_up(
+    b: &mut Browser,
+    k: &mut SoftKey,
+    action: &str,
+    subject: Option<&str>,
+    input: Value,
+) -> Resp {
+    let start = b
+        .post_json(
+            "/auth/step-up/start",
+            json!({ "action": action, "subject": subject, "input": input }),
+        )
+        .await
+        .json();
+    let a = k.assert(&start["options"], None);
+    b.post_json(
+        "/auth/step-up/finish",
+        json!({ "action": action, "ceremony": start["ceremony"], "credential": a }),
+    )
+    .await
+}
+
+/// Approves another passkey and starts registering it, but does not finish.
+async fn start_adding(b: &mut Browser, k: &mut SoftKey, nickname: &str) -> Value {
+    let fin = step_up(b, k, "passkey.add", None, json!({ "nickname": nickname })).await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    b.post_json(
+        "/settings/passkeys/register/start",
+        json!({ "grant": fin.json()["grant"] }),
+    )
+    .await
+    .json()
+}
+
+async fn finish_adding(b: &mut Browser, reg: &Value) -> (SoftKey, Resp) {
+    let mut k = SoftKey::new();
+    let cred = k.register(&reg["options"]);
+    let fin = b
+        .post_json(
+            "/settings/passkeys/register/finish",
+            json!({ "ceremony": reg["ceremony"], "credential": cred }),
+        )
+        .await;
+    (k, fin)
+}
+
+/// An owner with two passkeys, `First passkey` and `Laptop`, logged in with the first.
+struct TwoKeys {
+    browser: Browser,
+    phone: SoftKey,
+    laptop: SoftKey,
+    laptop_id: String,
+}
+
+async fn owner_with_two_passkeys(app: &AppState, r: &Router) -> TwoKeys {
+    let pool = app.store.pool();
+    let mut b = Browser::new(r.clone());
+    b.get("/setup").await;
+    let code = kh_server::setup::issue_code(pool).await.unwrap();
+    b.post_form("/setup/code", &[("code", &code)]).await;
+    b.get("/setup/owner").await;
+    let start = b
+        .post_json("/setup/owner/start", json!({ "name": "Sam" }))
+        .await
+        .json();
+    let mut phone = SoftKey::new();
+    let cred = phone.register(&start["options"]);
+    b.post_json(
+        "/setup/owner/finish",
+        json!({ "ceremony": start["ceremony"], "credential": cred }),
+    )
+    .await;
+    b.get("/settings").await;
+    let reg = start_adding(&mut b, &mut phone, "Laptop").await;
+    let (laptop, fin) = finish_adding(&mut b, &reg).await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let laptop_id = sqlx::query_scalar("SELECT id FROM passkeys WHERE nickname = 'Laptop'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    TwoKeys {
+        browser: b,
+        phone,
+        laptop,
+        laptop_id,
+    }
+}
+
+async fn nicknames(app: &AppState) -> Vec<String> {
+    sqlx::query_scalar("SELECT nickname FROM passkeys ORDER BY created_at")
+        .fetch_all(app.store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn removing_a_passkey_ends_every_other_session_and_unfinished_step() {
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let mut other = log_in(&r, &mut o.laptop).await;
+    let reg = start_adding(&mut other, &mut o.laptop, "Another").await;
+    let half_done = other
+        .post_json(
+            "/auth/step-up/start",
+            json!({ "action": "recovery.rotate" }),
+        )
+        .await
+        .json();
+
+    let fin = step_up(
+        &mut o.browser,
+        &mut o.phone,
+        "passkey.remove",
+        Some(&o.laptop_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert_eq!(fin.json()["next"], "/settings");
+
+    // Nothing started with the removed passkey can be finished.
+    let (_, fin) = finish_adding(&mut other, &reg).await;
+    assert_eq!(fin.status, StatusCode::FORBIDDEN, "{}", fin.body);
+    let a = o.laptop.assert(&half_done["options"], None);
+    let fin = other
+        .post_json(
+            "/auth/step-up/finish",
+            json!({ "action": "recovery.rotate", "ceremony": half_done["ceremony"], "credential": a }),
+        )
+        .await;
+    assert_eq!(fin.status, StatusCode::FORBIDDEN, "{}", fin.body);
+    assert_eq!(other.get("/settings").await.location(), "/login");
+    assert_eq!(nicknames(&app).await, ["First passkey"]);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM ceremonies")
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    // The browser that removed it stays logged in.
+    let page = o.browser.get("/settings").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Only on this browser."), "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_passkey_that_removes_itself_is_logged_out_too() {
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let mut laptop = log_in(&r, &mut o.laptop).await;
+    let fin = step_up(
+        &mut laptop,
+        &mut o.laptop,
+        "passkey.remove",
+        Some(&o.laptop_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(fin.json()["next"], "/login");
+    assert_eq!(laptop.get("/settings").await.location(), "/login");
+}
+
+#[tokio::test]
+async fn logging_out_everywhere_ends_every_session() {
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let mut other = log_in(&r, &mut o.laptop).await;
+    let reg = start_adding(&mut other, &mut o.laptop, "Another").await;
+    let page = o.browser.get("/settings").await;
+    assert!(page.body.contains("On 2 browsers"), "{}", page.body);
+
+    let out = o.browser.post_form("/logout/everywhere", &[]).await;
+    assert_eq!(out.location(), "/login");
+    assert!(o.browser.cookie.is_none());
+    let (_, fin) = finish_adding(&mut other, &reg).await;
+    assert_eq!(fin.status, StatusCode::FORBIDDEN, "{}", fin.body);
+    assert_eq!(other.get("/settings").await.location(), "/login");
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE kind = 'person'")
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(sessions, 0);
+
+    // Without a login there is nothing to end.
+    let mut stranger = Browser::new(r.clone());
+    stranger.get("/login").await;
+    let refused = stranger.post_form("/logout/everywhere", &[]).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    // The passkeys still work.
+    log_in(&r, &mut o.phone).await;
+}
+
+#[tokio::test]
+async fn recovery_ends_old_sessions_and_names_the_old_passkeys() {
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let mut other = log_in(&r, &mut o.laptop).await;
+    let reg = start_adding(&mut other, &mut o.laptop, "Another").await;
+    assert!(
+        !o.browser
+            .get("/settings")
+            .await
+            .body
+            .contains("before-recovery")
+    );
+
+    let person = kh_server::auth::people::all(app.store.pool())
+        .await
+        .unwrap()[0]
+        .id;
+    let token = kh_server::recovery::issue_link(app.store.pool(), &person)
+        .await
+        .unwrap();
+    let mut b = Browser::new(r.clone());
+    b.get(&format!("/recover/{token}")).await;
+    let start = b
+        .post_json("/recover/start", json!({ "token": token }))
+        .await
+        .json();
+    let cred = SoftKey::new().register(&start["options"]);
+    let fin = b
+        .post_json(
+            "/recover/finish",
+            json!({ "ceremony": start["ceremony"], "credential": cred }),
+        )
+        .await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+
+    let (_, fin) = finish_adding(&mut other, &reg).await;
+    assert_eq!(fin.status, StatusCode::FORBIDDEN, "{}", fin.body);
+    assert_eq!(other.get("/settings").await.location(), "/login");
+    assert_eq!(o.browser.get("/settings").await.location(), "/login");
+
+    let page = b.get("/settings").await;
+    assert!(page.body.contains("Only on this browser."), "{}", page.body);
+    assert!(
+        page.body.contains("still log in: First passkey, Laptop."),
+        "{}",
+        page.body
+    );
+}
+
+#[tokio::test]
+async fn every_new_passkey_sends_an_alert() {
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let hook = Router::new().route(
+        "/hook",
+        axum::routing::post(move |body: String| {
+            let _ = tx.send(body);
+            async { "ok" }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, hook).await });
+    kh_server::alerts::add(
+        app.store.pool(),
+        app.alert_key.as_ref().unwrap(),
+        kh_server::alerts::ChannelKind::Webhook,
+        "Hook",
+        &url.parse().unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let reg = start_adding(&mut o.browser, &mut o.phone, "Tablet").await;
+    let (_, fin) = finish_adding(&mut o.browser, &reg).await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    // The alert for the second passkey is sent in the background, so it can still arrive here first.
+    loop {
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(sent.contains("passkey added"), "{sent}");
+        if sent.contains("Tablet") {
+            break;
+        }
+    }
 }

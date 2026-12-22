@@ -290,6 +290,22 @@ pub async fn notify_all(
     (ok, failed)
 }
 
+/// Sends to every channel without holding up the caller.
+pub fn notify_soon(app: &crate::web::AppState, title: &'static str, message: impl Into<String>) {
+    let app = app.clone();
+    let message = message.into();
+    tokio::spawn(async move {
+        notify_all(
+            app.store.pool(),
+            app.alert_key.as_ref(),
+            &app.http,
+            title,
+            &message,
+        )
+        .await;
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

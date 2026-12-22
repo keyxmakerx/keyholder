@@ -129,6 +129,9 @@ impl AuditMatch {
         b.started
             || b.gap.is_some()
             || !b.entries.is_empty()
+            // What shows that the vault's log can be checked at all may come only once on a quiet vault.
+            || b.plain
+            || b.hidden
             || self.unreadable
             || self.matched.is_none_or(|t| t.elapsed() >= IDLE)
     }

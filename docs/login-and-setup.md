@@ -31,6 +31,11 @@ Each request goes through these checks, in order:
 5. **Session.** The cookie is `__Host-kh_session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Its value
    is 32 random bytes and only their SHA-256 is stored. Person sessions end after 30 idle minutes or 12 hours.
    Logging in, entering the setup code and finishing recovery each replace the session with a new one.
+   Removing a passkey ends every other session of that person and every step they had started, such as a passkey
+   being added, in the same transaction as the removal. The session that removed it stays only if a different passkey
+   approved it. Recovery ends all of the person's old sessions the same way, and Settings then names the passkeys that
+   were there before it. **Log out everywhere** in Settings ends them all, the current one included. Adding a passkey
+   sends an alert.
 6. **CSRF.** Every session has a token. A changing request must send it as `X-CSRF-Token` (from scripts) or as
    the `_csrf` form field, and it is compared in constant time.
 
