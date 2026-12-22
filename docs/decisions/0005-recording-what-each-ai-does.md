@@ -1,6 +1,6 @@
 # 0005: A record of what each AI does on a machine
 
-- Status: proposed
+- Status: accepted (2026-12-22)
 - Date: 2026-12-22
 - Asked for by the owner, 2026-12-22: Keyholder must record what an AI did, and this is in 0.2.0-beta.3.
 
@@ -37,7 +37,7 @@ An audit daemon (`auditd`) must be installed and running. The helper doesn't rep
 | the same by its **login uid** | what a login of the account starts after it became another user |
 | the same by the account's ranges in `/etc/subuid` | containers without root, which run under other uids |
 | any access under a lent folder, by the same three | reads, writes, renames, deletes, changes of mode |
-| file calls made through `io_uring`, by uid | the same calls by a route that ordinary rules don't see |
+| file calls made through `io_uring`, by uid | a second layer only. `io_uring` has to be off for the account; see "When recording stops" |
 
 **Root runs too.** The helper sets the login uid of a run it starts to the account that asked. The programs that an
 approved command starts are then recorded under that AI. The kernel keeps a login uid across `setuid`.
@@ -97,8 +97,13 @@ reports a change of rules, and right before each root run and each folder loan:
   argument, and sees the record of it within 5 seconds. This tests the whole path, whatever turned it off;
 - nothing was lost: neither the kernel's own count of lost records nor the helper's socket reports a loss;
 - the records can be written, and none has waited for Keyholder for more than an hour;
-- the account has no process from before auditing was first turned on. The kernel never records what such a process does
-  itself. The owner ends them or restarts the machine.
+- **`io_uring` is off for the account**, because it reaches files by a route that the ordinary rules don't see. Either
+  `kernel.io_uring_disabled` is 2, or it is 1 and the account, its processes and its `/etc/subgid` ranges are outside
+  `kernel.io_uring_group`. `kh-hostd doctor` prints the file to put in `/etc/sysctl.d`. A kernel without this setting,
+  which came with Linux 6.6, counts as "not off", and `doctor` says so;
+- the account has no process from before auditing was first turned on, or from before `io_uring` was turned off. The
+  kernel never records what the first kind does itself, and the second may still hold a ring that works. The owner ends
+  them or restarts the machine.
 
 If one fails, the helper at once:
 
@@ -182,6 +187,8 @@ need to read every file in lent folders, so it would add a boundary with little 
 - **Between two looks.** A file that is changed twice within two seconds shows as one change. A stop is noticed within
   30 seconds at most, and what was done in a lent folder in that time shows in the next walk, but reads may not.
 - **Secrets of an unknown shape in arguments** reach Keyholder's database and its backups.
+- **`auditd`'s own copy.** `/var/log/audit` holds every argument with nothing removed, and its permissions are the
+  owner's. It must stay readable by root only. `kh-hostd doctor` warns if the account can read it.
 - **Root on the machine** can change or stop all of it. So can an approved root command. What was already sent to
   Keyholder stays.
 - **A break-in at the helper's network process, or at Keyholder**, can drop or invent summaries. The machine's record
@@ -200,7 +207,8 @@ Tested on Ubuntu 24.04 with auditd 3.1.2 and Linux 6.18 on 2026-12-22:
 | Rename, delete, change of mode, and a refused hard link, in a watched folder | one record each, with the paths and the program |
 | Run a program in a user namespace | recorded under the real uid |
 | Set the login uid to the account in a root process, then start a program | recorded by the login uid rule, uid 0 |
-| `io_uring` rule limited to a folder | refused by `auditctl`. Without the folder it is accepted, so the helper picks out the paths. What an `io_uring` call then records was not tried |
+| `io_uring` rule limited to a folder | refused by `auditctl`. Without the folder it is accepted, so the helper picks out the paths. What an `io_uring` call then records was not tried, and nothing relies on it |
+| `io_uring_setup` by the account, with `kernel.io_uring_disabled` at 0, 1 and 2 | 0: works. 1: refused, also as root in a user namespace, but works for a member of `kernel.io_uring_group`. 2: refused for everyone, root too |
 | `-a never,task` | nothing was recorded, while auditing was on, the daemon connected and the rules in place. Only the probe finds this |
 | Restart `auditd` | not tried with its service. Ubuntu's rules file starts with `-D`, which deletes every rule |
 | Stop `auditd` | the rules stay, and the kernel shows no daemon connected |
@@ -224,9 +232,9 @@ Tested on Ubuntu 24.04 with auditd 3.1.2 and Linux 6.18 on 2026-12-22:
 
 Each step is its own pull request, with its part of the threat model:
 
-1. `kh-hostd`: the audit socket, rules, parser with its fuzz target, probe and state, and the stop for root runs.
+1. `kh-hostd`: the audit socket, rules, parser with its fuzz target, probe, state, and the stop for root runs.
    Tested as root on Ubuntu and Alpine, as the helper's other tests are.
 2. The server's two routes, migrations, events and alerts, and the batches from the helper.
 3. Folder watching and copies, together with folder access.
 4. The timeline page, then "Show what changed", with hostile file names and arguments in its tests.
-5. `doctor`, the installer's check for `auditd`, and the documentation.
+5. The installer's check for `auditd`, and the documentation. `doctor` grows with each step.
