@@ -27,8 +27,9 @@ info:
     - No route ever returns a stored secret value, in an answer or in an error. The no-leak suite plants
       marker values and calls every route in this contract to prove it. `POST /api/v1/read`, which used to
       return one, answers `410 values_not_given`.
-    - Rate limits: 60 calls a minute per identity, and 10 unknown tokens per 5 minutes per address. Past either,
-      the answer is `429` with `Retry-After`. Repeated refusals raise an `api.slowed` event for the owner.
+    - Rate limits: 600 calls a minute per token. In 10 minutes, a refused token gets 20 tries and an address 20
+      different refused tokens. Past any of these, the answer is `429` with `Retry-After`. A token that worked from
+      the same address in the last day isn't held up by refused ones.
 
     ## What the agent is told, and what it is not
 
