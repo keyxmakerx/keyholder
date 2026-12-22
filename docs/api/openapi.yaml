@@ -701,6 +701,14 @@ components:
           type: boolean
         allow_admin:
           type: boolean
+        max_requests_per_hour:
+          type: [integer, "null"]
+          minimum: 1
+          description: The most broker requests one loan may make in an hour, when set for this identity.
+        max_refusals_per_hour:
+          type: [integer, "null"]
+          minimum: 1
+          description: The most refused broker requests in an hour before a loan pauses, when set for this identity.
         hours:
           description: When it may ask. `null` means any time.
           oneOf:
@@ -746,7 +754,7 @@ components:
 
     WhoAmI:
       type: object
-      required: [identity, ceiling, paused, lending, read_limit_per_hour, token]
+      required: [identity, ceiling, paused, lending, requests_per_hour, token]
       properties:
         identity:
           type: object
@@ -765,10 +773,17 @@ components:
             - type: "null"
         lending:
           $ref: "#/components/schemas/Lending"
-        read_limit_per_hour:
+        requests_per_hour:
           type: integer
           minimum: 1
-          description: Reads one loan may make in an hour before it pauses.
+          description: Requests one loan may make through the broker in an hour before it pauses.
+        broker:
+          type: [string, "null"]
+          description: |
+            The broker's origin. A loan is used by sending a request to
+            `{broker}/broker/{loan id}/{host}/{path}` with this `kh_` token as a bearer token, or as the password
+            of basic auth. The broker adds the key and answers with what the service said. `null` when this
+            Keyholder has no broker.
         token:
           description: The token this call used. `null` only if it was ended while the call ran.
           oneOf:
@@ -972,6 +987,28 @@ components:
                   oneOf:
                     - $ref: "#/components/schemas/RequestId"
                     - type: "null"
+            - type: "null"
+        destination:
+          description: |
+            Where the broker may send the key on this loan, and for what. A rule is one or more actions and a path,
+            such as `GET HEAD /**` or `git-push /me/app`. A deny rule wins. `null` for a loan the broker does not
+            serve.
+          oneOf:
+            - type: object
+              required: [hosts, allow, deny]
+              properties:
+                hosts:
+                  type: array
+                  items:
+                    type: string
+                allow:
+                  type: array
+                  items:
+                    type: string
+                deny:
+                  type: array
+                  items:
+                    type: string
             - type: "null"
 
     Status:

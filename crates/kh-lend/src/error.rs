@@ -1,6 +1,7 @@
 //! The lending core's errors, each with the stable API code from `docs/api/openapi.yaml`.
 
 use crate::backend::VaultFailure;
+use kh_core::broker::{Denied, Invalid};
 use kh_core::ceiling::{ApprovalError, Refusal};
 use kh_core::id::RequestId;
 use kh_core::text::TextError;
@@ -108,6 +109,15 @@ pub enum LendError {
         /// Why.
         reason: String,
     },
+    /// A loan with no destination, which the broker cannot use.
+    #[error("this key has no destination yet, so it cannot be used through the broker")]
+    NoDestination,
+    /// The key's destination refuses a brokered request.
+    #[error("{0}")]
+    RequestNotAllowed(Denied),
+    /// A destination that does not fit the key.
+    #[error("{0}")]
+    Destination(Invalid),
     /// Lending is stopped.
     #[error("{}", .0.message())]
     Halted(Halt),
@@ -137,7 +147,9 @@ impl LendError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::InvalidText { .. } => "invalid_text",
-            Self::BadInput(_) | Self::Approval(_) | Self::TermsChanged => "bad_request",
+            Self::BadInput(_) | Self::Destination(_) | Self::Approval(_) | Self::TermsChanged => {
+                "bad_request"
+            }
             Self::Refused { .. } => "refused",
             Self::IdentityPaused { .. } => "identity_paused",
             Self::NotFound => "not_found",
@@ -148,6 +160,8 @@ impl LendError {
             Self::NoUsableLoan => "no_usable_loan",
             Self::LoanNotUsable => "loan_not_usable",
             Self::LoanPaused { .. } => "loan_paused",
+            Self::NoDestination => "no_destination",
+            Self::RequestNotAllowed(d) => d.rule(),
             Self::Halted(_) => "lending_halted",
             Self::Vault(_) => "vault_failed",
             Self::Store(_) => "internal",
@@ -158,14 +172,17 @@ impl LendError {
     #[must_use]
     pub const fn status(&self) -> u16 {
         match self {
-            Self::BadInput(_) | Self::Approval(_) | Self::TermsChanged => 400,
-            Self::Refused { .. } | Self::IdentityPaused { .. } => 403,
+            Self::BadInput(_) | Self::Destination(_) | Self::Approval(_) | Self::TermsChanged => {
+                400
+            }
+            Self::Refused { .. } | Self::IdentityPaused { .. } | Self::RequestNotAllowed(_) => 403,
             Self::NotFound => 404,
             Self::RequestDecided
             | Self::LoanEnded
             | Self::AlreadyReported
             | Self::RetryNotInvited
             | Self::NoUsableLoan
+            | Self::NoDestination
             | Self::LoanNotUsable
             | Self::LoanPaused { .. } => 409,
             Self::InvalidText { .. } => 422,

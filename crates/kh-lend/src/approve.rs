@@ -9,10 +9,11 @@
 //! by accessor, encrypted into its file, and only then is the loan active. Any failure after a
 //! token exists ends the loan as `lost` and queues its revocation.
 
+use kh_core::broker::{Destination, Host};
 use kh_core::ceiling::{self, ApprovalError, Ask, Asked};
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, KeyId, LoanId, PersonId, RequestId};
-use kh_core::model::{ExposureTier, LoanEnd, LoanState, RequestState, Terms};
+use kh_core::model::{ExposureTier, KeyKind, LoanEnd, LoanState, RequestState, Terms};
 use kh_store::WriteTx;
 use kh_store::rows::{self, NewKey, NewLoan};
 use sha2::{Digest, Sha256};
@@ -62,6 +63,8 @@ pub struct NewKeyInput {
     pub admin: bool,
     /// Where its value comes from.
     pub value_source: ValueSource,
+    /// Where it may be sent, for a brokered key.
+    pub destination: Option<Destination>,
 }
 
 /// What the approver chose: the terms, which may be lower than asked, and for a new key, the
@@ -93,8 +96,9 @@ struct Facts {
     asked: Asked,
     key_name: String,
     key_id: Option<KeyId>,
-    kind: kh_core::model::KeyKind,
+    kind: KeyKind,
     tier: ExposureTier,
+    destination: Destination,
     open: u32,
 }
 
@@ -125,6 +129,17 @@ impl<B: Backend> Lender<B> {
                 if nk.name.is_empty() || nk.name.chars().count() > 120 {
                     return Err(LendError::BadInput("a key name is 1 to 120 characters"));
                 }
+                if nk.tier != ExposureTier::Brokered {
+                    return Err(LendError::BadInput(
+                        "a key can only be lent through the broker, so say where it may be sent",
+                    ));
+                }
+                check_destination(
+                    &self.config().own_hosts,
+                    n.kind,
+                    nk.tier,
+                    nk.destination.as_ref(),
+                )?;
                 (Asked::New(n.kind), nk.name.clone(), None, n.kind, nk.tier)
             }
             (None, Some(k)) => {
@@ -151,6 +166,16 @@ impl<B: Backend> Lender<B> {
             }
             (None, None) => return Err(LendError::RequestDecided),
         };
+        let destination = match (&input.new_key, key_id) {
+            // `check_destination` refused a new key without one.
+            (Some(nk), _) => nk.destination.clone(),
+            // Without a destination there is nothing an agent could do with the loan.
+            (None, Some(k)) => rows::current_destination(conn, k)
+                .await?
+                .map(|d| d.destination),
+            (None, None) => None,
+        }
+        .ok_or(LendError::NoDestination)?;
         Ok(Facts {
             request,
             identity_name: who.name,
@@ -160,6 +185,7 @@ impl<B: Backend> Lender<B> {
             key_id,
             kind,
             tier,
+            destination,
             open,
         })
     }
@@ -202,6 +228,7 @@ impl<B: Backend> Lender<B> {
             ("max_open_loans", c.max_open_loans.to_string()),
             ("open_loans", f.open.to_string()),
         ];
+        out.extend(destination_fields(&f.destination)?);
         if let Some(nk) = &input.new_key {
             out.push(("new_key_name", nk.name.clone()));
             out.push((
@@ -314,6 +341,15 @@ impl<B: Backend> Lender<B> {
             }
             (None, None) => return Err(LendError::BadInput("a new key needs its details")),
         };
+        // The version the signed fields describe: they were rebuilt in this transaction.
+        let destination = if input.new_key.is_some() {
+            add_destination(tx, key, &f.destination, by, None, now).await?
+        } else {
+            rows::current_destination(tx.conn(), key)
+                .await?
+                .ok_or(LendError::NoDestination)?
+                .id
+        };
         let new_key = input.new_key.as_ref().map(|_| key);
         rows::approve_request(tx.conn(), id, by, terms, new_key, now).await?;
         let mut ev = event("request.approved", Actor::Person(by))
@@ -336,7 +372,7 @@ impl<B: Backend> Lender<B> {
                 key,
                 tier: f.tier,
                 terms,
-                destination: None,
+                destination: Some(destination),
             },
             now,
         )
@@ -628,6 +664,75 @@ impl<B: Backend> Lender<B> {
         }
         let _ = self.drain_revocations().await;
     }
+}
+
+/// Checks that a key of `kind` and `tier` has a destination exactly when it is brokered, and one
+/// that fits it and is none of `own_hosts`.
+pub(crate) fn check_destination(
+    own_hosts: &[String],
+    kind: KeyKind,
+    tier: ExposureTier,
+    destination: Option<&Destination>,
+) -> Result<(), LendError> {
+    match (tier, destination) {
+        (ExposureTier::Brokered, Some(d)) => {
+            if d.hosts().iter().any(|h| is_own(own_hosts, h)) {
+                return Err(LendError::BadInput(
+                    "a key may not be sent to Keyholder, its broker or its vault",
+                ));
+            }
+            d.attach().check_kind(kind).map_err(LendError::Destination)
+        }
+        (ExposureTier::Brokered, None) => Err(LendError::BadInput(
+            "a brokered key needs the hosts it may be sent to",
+        )),
+        (_, Some(_)) => Err(LendError::BadInput("only a brokered key has a destination")),
+        (_, None) => Ok(()),
+    }
+}
+
+/// Whether `host` names Keyholder itself, its broker or its vault, at any port.
+pub(crate) fn is_own(own_hosts: &[String], host: &Host) -> bool {
+    own_hosts
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(host.name()))
+}
+
+/// What a passkey signs about a destination: each part in words, and the hash of all of it.
+pub(crate) fn destination_fields(
+    d: &Destination,
+) -> Result<Vec<(&'static str, String)>, LendError> {
+    let mut out = d.describe();
+    out.push(("one_use", "one request, which is one vault read".to_owned()));
+    let json = serde_json::to_string(d).map_err(kh_store::StoreError::from)?;
+    let hash = Sha256::digest(json.as_bytes());
+    out.push(("destination_sha256", crate::hex(&hash)));
+    Ok(out)
+}
+
+/// Adds the next version of a key's destination, with its event. Returns its row id.
+pub(crate) async fn add_destination(
+    tx: &mut WriteTx,
+    key: KeyId,
+    d: &Destination,
+    by: PersonId,
+    proof: Option<&ProofId>,
+    now: i64,
+) -> Result<i64, LendError> {
+    let row = rows::insert_destination(tx.conn(), key, d, by, now).await?;
+    let mut ev = event("key.destination_set", Actor::Person(by))
+        .subject(key)
+        .with("version", row.version)
+        .with("sha256", crate::hex(&row.sha256));
+    for (k, v) in d.describe() {
+        // An event's data is bounded; the whole destination is in its own row.
+        ev = ev.with(k, v.chars().take(1000).collect::<String>());
+    }
+    if let Some(p) = proof {
+        ev = ev.with("step_up", p.as_str());
+    }
+    tx.append_event(ev).await?;
+    Ok(row.id)
 }
 
 /// The step-up action that approves a request.
