@@ -6,7 +6,7 @@ everything for it:
 
 | Path | What it is |
 | --- | --- |
-| `compose.yaml` | OpenBao 2.7.1, pinned by digest, on Raft storage with TLS; the Keyholder service (not published yet) |
+| `compose.yaml` | OpenBao 2.7.1, pinned by digest, on Raft storage with TLS; the Keyholder service and its broker (not published yet) |
 | `openbao/config.hcl` | the server configuration, with the two audit devices Keyholder's drift check expects |
 | `openbao/policies/*.hcl`, `openbao/roles/kh-loan.json` | the vault layout from decision 0001; Keyholder compiles these same files in and compares the vault with them |
 | `openbao/setup.sh` | the owner's one-time layout script, run with an admin token Keyholder never sees |
