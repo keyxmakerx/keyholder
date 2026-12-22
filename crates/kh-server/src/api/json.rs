@@ -1,5 +1,6 @@
 //! The lending core's views as the JSON in `docs/api/openapi.yaml`.
 
+use kh_core::broker::Destination;
 use kh_core::ceiling::Ceiling;
 use kh_core::model::Terms;
 use kh_lend::{CeilingView, Halt, LoanView, Paused, RequestView, Status, WhoAmI};
@@ -60,6 +61,18 @@ pub fn loan(l: &LoanView) -> Value {
             "expires_at": time(r.expires_ms),
             "request_id": r.used_by.map(|u| u.to_string()),
         })),
+        "destination": l.destination.as_ref().map_or(Value::Null, destination),
+    })
+}
+
+/// What an agent needs to use the loan. How the key is attached is the broker's business.
+fn destination(d: &Destination) -> Value {
+    let text =
+        |rules: &[kh_core::broker::Rule]| rules.iter().map(ToString::to_string).collect::<Vec<_>>();
+    json!({
+        "hosts": d.hosts().iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "allow": text(&d.access().allow),
+        "deny": text(&d.access().deny),
     })
 }
 
@@ -116,17 +129,21 @@ pub fn ceiling(c: &CeilingView) -> Value {
         "new_key_kinds": x.new_key_kinds.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
         "allow_ssh": x.allow_ssh,
         "allow_admin": x.allow_admin,
+        "max_requests_per_hour": x.max_requests_per_hour,
+        "max_refusals_per_hour": x.max_refusals_per_hour,
         "hours": x.hours.map_or(Value::Null, |h| json!({ "start": h.start, "end": h.end })),
     })
 }
 
-pub fn whoami(w: &WhoAmI) -> Value {
+/// `broker` is the broker's origin, when there is one.
+pub fn whoami(w: &WhoAmI, broker: Option<&str>) -> Value {
     json!({
         "identity": { "id": w.identity.id.to_string(), "name": w.identity.name },
         "ceiling": ceiling(&w.ceiling),
         "paused": paused(w.paused.as_ref()),
         "lending": lending(w.halted),
-        "read_limit_per_hour": w.read_limit_per_hour,
+        "requests_per_hour": w.requests_per_hour,
+        "broker": broker,
         "token": w.token.as_ref().map_or(Value::Null, |t| json!({
             "expires_at": time(t.expires_ms),
             "bound_to": t.bound_to,

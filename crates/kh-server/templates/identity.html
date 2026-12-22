@@ -91,13 +91,24 @@
       <p class="kh-hint">1 minute to 24 hours.</p>
     </div>
     <div class="kh-field">
-      <label for="c-uses">Most reads per loan</label>
-      <span class="kh-inline"><input id="c-uses" type="number" min="1" max="1000" value="{{ uses }}" required> <span>reads</span></span>
+      <label for="c-uses">Most uses per loan</label>
+      <span class="kh-inline"><input id="c-uses" type="number" min="1" max="1000" value="{{ uses }}" required> <span>uses</span></span>
+      <p class="kh-hint">One use is one request.</p>
     </div>
     <div class="kh-field">
       <label for="c-open">Most open loans</label>
       <span class="kh-inline"><input id="c-open" type="number" min="0" max="100" value="{{ max_open }}" required> <span>at once</span></span>
       <p class="kh-hint">0 lends nothing.</p>
+    </div>
+    <div class="kh-field">
+      <label for="c-rate">Most requests an hour</label>
+      <span class="kh-inline"><input id="c-rate" type="number" min="1" max="{{ rate_all }}" value="{{ rate }}" placeholder="{{ rate_all }}"> <span>per loan</span></span>
+      <p class="kh-hint">Past it the loan pauses until you let it go on. Empty means {{ rate_all }}.</p>
+    </div>
+    <div class="kh-field">
+      <label for="c-refused">Most refused requests an hour</label>
+      <span class="kh-inline"><input id="c-refused" type="number" min="1" max="{{ refusals_all }}" value="{{ refusals }}" placeholder="{{ refusals_all }}"> <span>per loan</span></span>
+      <p class="kh-hint">At this many the loan pauses. Empty means {{ refusals_all }}.</p>
     </div>
     <div class="kh-field kh-field--wide">
       <label class="kh-check"><input id="c-any" type="checkbox"{% if any_time %} checked{% endif %}><span>May ask at any time</span></label>

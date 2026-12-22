@@ -29,6 +29,8 @@ pub fn no_looser(
         allow_ssh: was_ssh,
         allow_admin: was_admin,
         hours: was_hours,
+        max_requests_per_hour: was_requests,
+        max_refusals_per_hour: was_refusals,
     } = was;
     let Ceiling {
         max_terms: to_terms,
@@ -42,6 +44,8 @@ pub fn no_looser(
         allow_ssh: to_ssh,
         allow_admin: to_admin,
         hours: to_hours,
+        max_requests_per_hour: to_requests,
+        max_refusals_per_hour: to_refusals,
     } = to;
     let Terms {
         duration_secs: was_secs,
@@ -69,6 +73,18 @@ pub fn no_looser(
         && (!*to_ssh || *was_ssh)
         && (!*to_admin || *was_admin)
         && hours_within(*was_hours, *to_hours)
+        && rate_within(*was_requests, *to_requests)
+        && rate_within(*was_refusals, *to_refusals)
+}
+
+/// An hourly limit is the same or tighter. `None` leaves only the server's own limit, so clearing
+/// one is looser.
+fn rate_within(was: Option<u32>, to: Option<u32>) -> bool {
+    match (was, to) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(was), Some(to)) => to <= was,
+    }
 }
 
 /// Every minute `to` allows, `was` allowed. `None` and an all-day window both allow every minute.
@@ -97,6 +113,8 @@ mod tests {
         c.max_tier = ExposureTier::Minted;
         c.new_key_kinds.insert(KeyKind::ApiKey);
         c.hours = Hours::new(8 * 60, 23 * 60);
+        c.max_requests_per_hour = Some(100);
+        c.max_refusals_per_hour = Some(10);
         c
     }
 
@@ -128,6 +146,10 @@ mod tests {
             Box::new(|c| c.allow_ssh = true),
             Box::new(|c| c.allow_admin = true),
             Box::new(|c| c.hours = None),
+            Box::new(|c| c.max_requests_per_hour = Some(101)),
+            Box::new(|c| c.max_requests_per_hour = None),
+            Box::new(|c| c.max_refusals_per_hour = Some(11)),
+            Box::new(|c| c.max_refusals_per_hour = None),
             Box::new(|c| c.hours = Hours::new(7 * 60, 23 * 60)),
             Box::new(|c| c.hours = Hours::new(9 * 60, 9 * 60)),
             Box::new(|c| {
@@ -161,6 +183,8 @@ mod tests {
             Box::new(|c| c.max_tier = ExposureTier::Brokered),
             Box::new(|c| c.new_key_kinds.clear()),
             Box::new(|c| c.allow_ssh = false),
+            Box::new(|c| c.max_requests_per_hour = Some(1)),
+            Box::new(|c| c.max_refusals_per_hour = Some(0)),
             Box::new(|c| c.hours = Hours::new(9 * 60, 17 * 60)),
             Box::new(|c| {
                 c.scope.folders.clear();

@@ -50,7 +50,7 @@
 
 <div class="kh-req-side">
 {% if pending %}
-<form id="approve" class="kh-stack-l" data-request="{{ id }}" aria-labelledby="terms-h">
+<form id="approve" class="kh-stack-l" data-request="{{ id }}"{% if let Some(n) = new_key %} data-kind="{{ n.kind_value }}"{% endif %} aria-labelledby="terms-h">
   <section class="kh-stack" aria-labelledby="terms-h">
     <h2 id="terms-h" class="kh-eyebrow">Terms</h2>
     <div class="kh-terms">
@@ -87,17 +87,24 @@
         <span class="kh-choice__top"><input type="radio" name="value_source" value="entered" checked> I give the value</span>
         <small>Paste the {{ n.kind|lower }} from the service. It goes to the vault and is never shown again.</small>
       </label>
+      {% if !n.login %}
       <label class="kh-choice">
         <span class="kh-choice__top"><input type="radio" name="value_source" value="generated"> Generate one</span>
         <small>Keyholder makes a random value, for a service where the agent sets it.</small>
       </label>
+      {% endif %}
+    </div>
+    <div class="kh-field" id="nk-user-field"{% if !n.login %} hidden{% endif %}>
+      <label for="nk-user">Username</label>
+      <input id="nk-user" type="text" maxlength="200" autocapitalize="off" spellcheck="false">
     </div>
     <div class="kh-field" id="nk-value-field">
-      <label for="nk-value">Value</label>
+      <label for="nk-value">{% if n.login %}Password{% else %}Value{% endif %}</label>
       <input id="nk-value" name="value" type="password" autocomplete="off" spellcheck="false">
     </div>
     <label class="kh-check"><input id="nk-admin" name="admin" type="checkbox"><span>This is admin access<small>Only identities allowed admin keys can be lent it.</small></span></label>
   </fieldset>
+  {% if n.brokerable %}{% include "destination_fields.html" %}{% endif %}
   {% endif %}
 
   <section class="kh-claim" aria-labelledby="claim-h">
@@ -123,10 +130,13 @@
   </section>
   <div class="kh-flag" role="alert" id="error" hidden></div>
 
+  {% if let Some(b) = blocked %}
+  <div class="kh-flag" id="blocked"><p>{{ b.text }}{% if let Some(h) = b.href %} <a href="{{ h }}">Say where it may be sent</a>{% endif %}</p></div>
+  {% endif %}
   <div class="kh-decide">
     <div class="kh-decide__row">
       <a class="kh-btn kh-btn--big" href="#decline">Decline</a>
-      <button class="kh-btn kh-btn--big kh-btn--solid" type="submit" id="approve-btn">
+      <button class="kh-btn kh-btn--big kh-btn--solid" type="submit" id="approve-btn"{% if blocked.is_some() %} disabled{% endif %}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8 11a4 4 0 1 1 8 0v1.5M12 11v6M6.5 14.5a6 6 0 0 0 11 0"/></svg>
         Approve with passkey
       </button>

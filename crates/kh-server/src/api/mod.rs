@@ -20,7 +20,7 @@ use axum::routing::{get, post};
 use kh_core::id::{IdentityId, LoanId, RequestId};
 use kh_core::model::KeyKind;
 use kh_core::text::{TextError, TextField};
-use kh_lend::{AuthOutcome, Halt, KeyRequest, LendError, NewKeyRequest};
+use kh_lend::{AuthOutcome, Caller, Halt, KeyRequest, LendError, NewKeyRequest};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -74,6 +74,12 @@ impl ApiError {
         }
     }
 
+    /// The status, the code and the message, for the broker's channel.
+    pub(crate) fn parts(&self) -> (StatusCode, &str, &str) {
+        let field = |k| self.body["error"][k].as_str().unwrap_or_default();
+        (self.status, field("code"), field("message"))
+    }
+
     fn with(mut self, k: &'static str, v: Value) -> Self {
         self.body["error"][k] = v;
         self
@@ -97,11 +103,11 @@ impl ApiError {
         e
     }
 
-    fn bad(message: impl Into<String>) -> Self {
+    pub(crate) fn bad(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
     }
 
-    fn halted(h: Halt) -> Self {
+    pub(crate) fn halted(h: Halt) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "lending_halted",
@@ -162,7 +168,7 @@ fn text_problem(e: &TextError, argv_index: Option<usize>) -> Value {
 }
 
 /// The lending core's error as the API's. Database details are logged, never sent.
-fn lend_error(e: LendError) -> ApiError {
+pub(crate) fn lend_error(e: LendError) -> ApiError {
     let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     match e {
         LendError::Store(err) => {
@@ -218,16 +224,9 @@ impl FromRequestParts<AppState> for Agent {
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
         let Ok(From(caller)) = From::from_request_parts(parts, app).await;
-        let ip = caller.ip;
-        if app
-            .limiter
-            .exhausted("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
-        {
-            return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
-        }
         if !app
             .limiter
-            .allow("api", ip, CALLS_PER_MINUTE, Duration::from_secs(60))
+            .allow("api", caller.ip, CALLS_PER_MINUTE, Duration::from_secs(60))
         {
             return Err(ApiError::rate_limited(60));
         }
@@ -237,44 +236,64 @@ impl FromRequestParts<AppState> for Agent {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim);
-        let bad = || {
-            app.limiter
-                .allow("api_bad_token", ip, usize::MAX, BAD_TOKEN_WINDOW);
-            ApiError::unauthorized()
-        };
-        let Some(token) = token else {
-            return Err(bad());
-        };
-        // Without a vault nothing can be lent, so no token is worth checking.
-        let Some(lending) = app.lending.clone() else {
-            return Err(ApiError::halted(Halt::VaultUnreachable));
-        };
-        // Every refusal answers the same, so a copied token teaches its holder nothing. The owner sees why.
-        match lending
-            .authenticate(token, caller)
-            .await
-            .map_err(lend_error)?
-        {
-            AuthOutcome::Agent(identity) => return Ok(Self { identity, lending }),
-            AuthOutcome::Unknown | AuthOutcome::Expired => {}
-            AuthOutcome::MachineUnknown => tracing::warn!(
-                address = %ip,
-                "an agent's first call came through a proxy Keyholder does not trust, so its token could not be \
-                 bound to a machine: set KEYHOLDER_TRUSTED_PROXIES to that proxy's address"
-            ),
-            AuthOutcome::WrongMachine {
-                identity,
-                name,
-                first,
-            } => {
-                tracing::warn!(%identity, address = %ip, "a live agent token was used from another machine");
-                if first {
-                    alert_wrong_machine(app.clone(), name, ip);
-                }
+        let identity = identify(app, caller, token).await?;
+        let lending = app
+            .lending
+            .clone()
+            .ok_or_else(|| ApiError::halted(Halt::VaultUnreachable))?;
+        Ok(Self { identity, lending })
+    }
+}
+
+/// The identity a token belongs to, whichever way it came in. Wrong tokens are counted for the
+/// address that sent them, and too many shut it out.
+pub(crate) async fn identify(
+    app: &AppState,
+    caller: Caller,
+    token: Option<&str>,
+) -> Result<IdentityId, ApiError> {
+    let ip = caller.ip;
+    if app
+        .limiter
+        .exhausted("api_bad_token", ip, BAD_TOKENS, BAD_TOKEN_WINDOW)
+    {
+        return Err(ApiError::rate_limited(BAD_TOKEN_WINDOW.as_secs()));
+    }
+    let bad = || {
+        app.limiter
+            .allow("api_bad_token", ip, usize::MAX, BAD_TOKEN_WINDOW);
+        ApiError::unauthorized()
+    };
+    let token = token.ok_or_else(bad)?;
+    // Without a vault nothing can be lent, so no token is worth checking.
+    let Some(lending) = &app.lending else {
+        return Err(ApiError::halted(Halt::VaultUnreachable));
+    };
+    // Every refusal answers the same, so a copied token teaches its holder nothing. The owner sees why.
+    match lending
+        .authenticate(token, caller)
+        .await
+        .map_err(lend_error)?
+    {
+        AuthOutcome::Agent(identity) => return Ok(identity),
+        AuthOutcome::Unknown | AuthOutcome::Expired => {}
+        AuthOutcome::MachineUnknown => tracing::warn!(
+            address = %ip,
+            "an agent's first call came through a proxy Keyholder does not trust, so its token could not be \
+             bound to a machine: set KEYHOLDER_TRUSTED_PROXIES to that proxy's address"
+        ),
+        AuthOutcome::WrongMachine {
+            identity,
+            name,
+            first,
+        } => {
+            tracing::warn!(%identity, address = %ip, "a live agent token was used from another machine");
+            if first {
+                alert_wrong_machine(app.clone(), name, ip);
             }
         }
-        Err(bad())
     }
+    Err(bad())
 }
 
 /// Tells the owner, without holding up the answer.
@@ -391,9 +410,11 @@ async fn request_json(a: &Agent, r: &kh_lend::RequestView) -> Value {
 
 type ApiResult = Result<Response, ApiError>;
 
-async fn whoami(a: Agent) -> ApiResult {
+async fn whoami(State(app): State<AppState>, a: Agent) -> ApiResult {
     let w = a.lending.whoami(a.identity).await.map_err(lend_error)?;
-    Ok(ok(json::whoami(&w)))
+    let broker = app.cfg.broker.as_ref();
+    let broker = broker.map(|b| b.origin.origin().ascii_serialization());
+    Ok(ok(json::whoami(&w, broker.as_deref())))
 }
 
 async fn status(a: Agent) -> ApiResult {

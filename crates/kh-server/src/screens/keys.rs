@@ -10,6 +10,7 @@ use kh_lend::{AddKey, LendError};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use super::destination::{self, DestinationForm};
 use super::lending;
 use super::query;
 use super::{Tier, chrome, fmt, person_or_redirect};
@@ -26,6 +27,8 @@ pub struct KeyView {
     /// last rotation.
     pub replace: bool,
     pub rotate_needed: bool,
+    /// Offer "Where it may be sent": a kind the broker can carry, and not a canary.
+    pub sendable: bool,
     pub name: String,
     pub description: String,
     pub tier: Tier,
@@ -91,6 +94,7 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
         let view = KeyView {
             id: k.id.clone(),
             replace: !k.out_now && !k.canary,
+            sendable: destination::brokerable(k.kind) && !k.canary,
             rotate_needed: k.tier == ExposureTier::Exposed && k.used_since_rotation,
             name: k.name.clone(),
             description: k.description.clone(),
@@ -168,6 +172,9 @@ struct NewKeyPage {
     generated: bool,
     folders: Vec<FolderOpt>,
     kinds: Vec<KindOpt>,
+    /// Keep the key without saying where it may be sent. No agent can use it until then.
+    store_only: bool,
+    dest: DestinationForm,
 }
 
 /// What the Add a key form sends. The value fields are only ever passed on to the vault.
@@ -191,6 +198,11 @@ pub struct NewKeyForm {
     username: String,
     #[serde(default)]
     password: String,
+    /// `store` to keep the key without a destination.
+    #[serde(default)]
+    lend: String,
+    #[serde(flatten)]
+    dest: DestinationForm,
 }
 
 impl std::fmt::Debug for NewKeyForm {
@@ -234,11 +246,13 @@ async fn new_key_page(
                 selected: k.as_str() == chosen_kind,
             })
             .collect(),
+        store_only: form.is_some_and(|f| f.lend == "store"),
+        dest: form.map_or_else(DestinationForm::read_only, |f| f.dest.clone()),
     })
 }
 
 /// "a key with that name already exists" as a sentence.
-fn sentence(m: &str) -> String {
+pub(crate) fn sentence(m: &str) -> String {
     let mut c = m.chars();
     match c.next() {
         Some(first) => format!("{}{}.", first.to_uppercase(), c.as_str()),
@@ -324,11 +338,24 @@ pub async fn add(
         Ok(v) => v,
         Err(m) => return new_key_page(&app, &s, Some(&f), Some(m.into())).await,
     };
+    let dest = if destination::brokerable(kind) && f.lend != "store" {
+        match f.dest.read(Some(kind)) {
+            Ok(d) => Some(d),
+            Err(m) => return new_key_page(&app, &s, Some(&f), Some(m)).await,
+        }
+    } else {
+        None
+    };
     let key = AddKey {
         name: f.name.trim().to_owned(),
         folder,
         kind,
-        tier: ExposureTier::Exposed,
+        tier: if dest.is_some() {
+            ExposureTier::Brokered
+        } else {
+            ExposureTier::Exposed
+        },
+        destination: dest,
         admin: f.admin.is_some(),
         description: f.description.trim().to_owned(),
         generated,

@@ -1,0 +1,61 @@
+<fieldset class="kh-stack" id="d-fields">
+  <legend class="kh-eyebrow">Where it may be sent</legend>
+  <div class="kh-field">
+    <label for="d-hosts">Hosts</label>
+    <textarea id="d-hosts" name="hosts" rows="2" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="forge.example">{{ dest.hosts }}</textarea>
+    <p class="kh-hint">One a line, by exact name, with a port if it is not 443. Always over https. The key is sent nowhere else.</p>
+  </div>
+  <div class="kh-field" id="d-as-field">
+    <label for="d-as">Sent as</label>
+    <select id="d-as" name="sent_as">
+      <option value="bearer"{% if dest.sent_as == "bearer" %} selected{% endif %}>Bearer token</option>
+      <option value="header"{% if dest.sent_as == "header" %} selected{% endif %}>A header of its own</option>
+      <option value="basic"{% if dest.sent_as == "basic" %} selected{% endif %}>Password of basic auth</option>
+      <option value="login"{% if dest.sent_as == "login" %} selected{% endif %}>Username and password, as basic auth</option>
+    </select>
+    <p class="kh-hint">For git over https, most services want basic auth with a username.</p>
+  </div>
+  <div class="kh-field" id="d-user-field">
+    <label for="d-user">Username sent with it</label>
+    <input id="d-user" name="basic_user" type="text" maxlength="200" autocapitalize="off" spellcheck="false" value="{{ dest.basic_user }}">
+  </div>
+  <div class="kh-field" id="d-header-field">
+    <label for="d-header">Header</label>
+    <input id="d-header" name="header_name" type="text" maxlength="64" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="x-api-key" value="{{ dest.header_name }}">
+  </div>
+  <div class="kh-field" id="d-prefix-field">
+    <label for="d-prefix">Text before the value <span class="kh-muted">(optional)</span></label>
+    <input id="d-prefix" name="header_prefix" type="text" maxlength="32" class="kh-mono" autocapitalize="off" spellcheck="false" value="{{ dest.header_prefix }}">
+    <p class="kh-hint">Kept exactly as you type it, with any space at the end.</p>
+  </div>
+  <div class="kh-field">
+    <label for="d-allow">It may</label>
+    <textarea id="d-allow" name="allow" rows="3" class="kh-mono" autocapitalize="off" spellcheck="false">{{ dest.allow }}</textarea>
+    <p class="kh-hint">One rule a line: actions, then a path. <code>GET HEAD /**</code> reads everything. <code>*</code> is one part of a path and <code>**</code> is the rest. Actions: GET, HEAD, POST, PUT, PATCH, DELETE, git-fetch, git-push. For git, the path is the repository, such as <code>git-push /owner/repo</code>.</p>
+  </div>
+  <div class="kh-field">
+    <label for="d-deny">It may never <span class="kh-muted">(optional)</span></label>
+    <textarea id="d-deny" name="deny" rows="2" class="kh-mono" autocapitalize="off" spellcheck="false">{{ dest.deny }}</textarea>
+    <p class="kh-hint">The same kind of rules. These win over the ones above. Refuse any route that signs in or gives out a token: its answer goes to the agent.</p>
+  </div>
+  <details class="kh-more"{% if !dest.ca_pem.is_empty() %} open{% endif %}>
+    <summary>The service has its own certificate authority</summary>
+    <div class="kh-field">
+      <label for="d-ca">Its certificate, in PEM</label>
+      <textarea id="d-ca" name="ca_pem" rows="4" class="kh-mono" autocapitalize="off" spellcheck="false">{{ dest.ca_pem }}</textarea>
+      <p class="kh-hint">Only this authority is then trusted for these hosts. Never paste a private key.</p>
+    </div>
+  </details>
+  <div class="kh-field">
+    <label for="d-try-url">Try a request <span class="kh-muted">(nothing is sent)</span></label>
+    <span class="kh-inline">
+      <select id="d-try-action" aria-label="Action">
+        {% for a in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "git-fetch", "git-push"] %}<option>{{ a }}</option>{% endfor %}
+      </select>
+      <input id="d-try-url" type="text" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="https://forge.example/user">
+      <button type="button" class="kh-btn" id="d-try">Try it</button>
+    </span>
+    <p class="kh-small" role="status" id="d-try-says" hidden></p>
+  </div>
+  <div class="kh-flag" role="status" id="d-warnings" hidden></div>
+</fieldset>

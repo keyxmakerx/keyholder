@@ -109,13 +109,13 @@ pub fn kind(k: KeyKind) -> &'static str {
     }
 }
 
-/// "1 read" or "3 reads".
+/// "1 use" or "3 uses". One use is one request through the broker.
 #[must_use]
-pub fn reads(n: i64) -> String {
+pub fn uses(n: i64) -> String {
     if n == 1 {
-        "1 read".into()
+        "1 use".into()
     } else {
-        format!("{n} reads")
+        format!("{n} uses")
     }
 }
 

@@ -390,28 +390,7 @@ impl VaultClient {
         key: &KeyId,
         use_id: UseId,
     ) -> Result<SecretValue, VaultError> {
-        let path = key_data_path(key);
-        let mut headers = HeaderMap::new();
-        let use_value =
-            HeaderValue::from_str(&use_id.to_string()).map_err(|_| VaultError::InvalidId("use"))?;
-        headers.insert(USE_HEADER, use_value);
-        let answer = send(
-            &self.once,
-            Method::GET,
-            self.url(&path)?,
-            &path,
-            Some(token.expose()),
-            None,
-            headers,
-        )
-        .await?;
-        let answer = ok(answer, &path)?;
-        let parsed: DataAnswer<KvData> =
-            serde_json::from_slice(&answer.body).map_err(|_| VaultError::Response {
-                path: path.clone(),
-                what: "no value in the key",
-            })?;
-        Ok(SecretValue::from_zeroizing(parsed.data.data.value))
+        read_key(&self.once, &self.url("")?, token, key, use_id).await
     }
 
     /// Looks a token up by accessor with Keyholder's token. Spends none of the token's uses.
@@ -547,6 +526,39 @@ fn check_lookup(terms: &LoanTerms, entity_id: &str, info: &TokenInfo) -> Result<
         return Err("entity");
     }
     Ok(())
+}
+
+/// One read of `key` with a loan token: exactly one request.
+pub(crate) async fn read_key(
+    client: &reqwest::Client,
+    base: &url::Url,
+    token: &LoanToken,
+    key: &KeyId,
+    use_id: UseId,
+) -> Result<SecretValue, VaultError> {
+    let path = key_data_path(key);
+    let mut headers = HeaderMap::new();
+    let use_value =
+        HeaderValue::from_str(&use_id.to_string()).map_err(|_| VaultError::InvalidId("use"))?;
+    headers.insert(USE_HEADER, use_value);
+    let answer = send(
+        client,
+        Method::GET,
+        base.join(&path)
+            .map_err(|_| VaultError::Config(format!("bad API path {path}")))?,
+        &path,
+        Some(token.expose()),
+        None,
+        headers,
+    )
+    .await?;
+    let answer = ok(answer, &path)?;
+    let parsed: DataAnswer<KvData> =
+        serde_json::from_slice(&answer.body).map_err(|_| VaultError::Response {
+            path: path.clone(),
+            what: "no value in the key",
+        })?;
+    Ok(SecretValue::from_zeroizing(parsed.data.data.value))
 }
 
 #[cfg(test)]

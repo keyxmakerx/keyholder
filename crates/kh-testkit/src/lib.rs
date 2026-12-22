@@ -533,7 +533,8 @@ impl Owner {
         r.ok_json()
     }
 
-    /// Approves a new-key request, saving the key as `name` at `tier` with `value`.
+    /// Approves a new-key request, saving the key as `name` with `value`, to be sent to
+    /// `host` for reading: as a bearer token, or as basic auth when it is a login's JSON.
     ///
     /// # Errors
     ///
@@ -544,13 +545,21 @@ impl Owner {
         duration_secs: u32,
         uses: u32,
         name: &str,
-        tier: &str,
+        host: &str,
         value: &str,
     ) -> anyhow::Result<Value> {
+        let sent_as = if value.starts_with('{') {
+            "login"
+        } else {
+            "bearer"
+        };
         let input = json!({
             "duration_secs": duration_secs,
             "uses": uses,
-            "new_key": { "name": name, "tier": tier, "admin": false, "value_source": "entered" },
+            "new_key": {
+                "name": name, "tier": "brokered", "admin": false, "value_source": "entered",
+                "destination": { "hosts": host, "sent_as": sent_as, "allow": "GET HEAD /**" },
+            },
         });
         let (_, r) = self
             .step_up("request.approve", Some(request), input, Some(value))

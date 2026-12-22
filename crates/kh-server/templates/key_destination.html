@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-ident-head">
+  <div class="kh-stack">
+    <p class="kh-eyebrow"><a href="/keys">Keys</a> / where it may be sent</p>
+    <h1>Where <code>{{ name }}</code> may be sent</h1>
+    <p class="kh-muted">Keyholder's broker adds the key to an agent's request and sends it on. The agent never sees the key. The broker sends it only where these rules allow.</p>
+  </div>
+</div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
+
+<section class="kh-panel" aria-labelledby="key-h">
+  <h2 id="key-h" class="kh-eyebrow">The key</h2>
+  <dl class="kh-facts">
+    <div><dt>Kind</dt><dd>{{ kind }}</dd></div>
+    <div><dt>Tier</dt><dd><span class="kh-tier kh-tier--{{ tier.class }}">{{ tier.word }}</span></dd></div>
+  </dl>
+</section>
+
+{% for w in warnings %}
+<div class="kh-flag" data-warning="address"><p>{{ w }}</p></div>
+{% endfor %}
+
+{% if !brokerable %}
+<p class="kh-flag">This kind of key cannot be sent with a web request, so no agent can use it.</p>
+{% else %}
+{% if !has_one %}
+<p class="kh-flag">No agent can use this key until you say where it may be sent.</p>
+{% endif %}
+{% if out_now %}
+<p class="kh-muted">This key is out on a loan. That loan keeps the rules it was approved with. Take it back if they are wrong.</p>
+{% endif %}
+<form class="kh-stack" id="destination" data-key="{{ id }}" data-kind="{{ kind_value }}" autocomplete="off">
+  {% include "destination_fields.html" %}
+  <div class="kh-row"><button class="kh-btn kh-btn--solid" type="submit" id="destination-btn">Save with passkey</button><a class="kh-btn kh-btn--quiet" href="/keys">Cancel</a></div>
+</form>
+<section class="kh-panel" id="destination-terms" aria-labelledby="destination-signs-h" hidden>
+  <h2 id="destination-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+  <dl class="kh-facts kh-small" id="destination-terms-list"></dl>
+</section>
+{% endif %}
+{% endblock %}

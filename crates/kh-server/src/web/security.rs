@@ -6,6 +6,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use kh_core::desk::MARKER_HEADER;
+
 use super::AppState;
 
 /// No inline script or style, nothing from another origin, no framing.
@@ -61,6 +63,14 @@ pub async fn origin_check(State(app): State<AppState>, mut req: Request, next: N
         return refuse(
             StatusCode::MISDIRECTED_REQUEST,
             "This is not the address Keyholder is configured for.",
+        );
+    }
+    // The broker marks what it sends. Through another name for this server, an agent could
+    // otherwise have it call here.
+    if req.headers().contains_key(MARKER_HEADER) {
+        return refuse(
+            StatusCode::LOOP_DETECTED,
+            "Keyholder does not answer its own broker.",
         );
     }
     let is_api = req.uri().path().starts_with("/api/");

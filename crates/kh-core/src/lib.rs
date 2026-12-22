@@ -10,6 +10,7 @@
 
 pub mod broker;
 pub mod ceiling;
+pub mod desk;
 pub mod event;
 pub mod id;
 pub mod model;

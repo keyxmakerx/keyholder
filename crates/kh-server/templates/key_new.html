@@ -34,10 +34,21 @@
     <input id="k-desc" name="description" type="text" maxlength="1000" value="{{ description }}">
     <p class="kh-hint">Shown on every request for it, so you know what you are lending.</p>
   </div>
-  <fieldset class="kh-stack">
-    <legend class="kh-eyebrow">Tier</legend>
-    <p><span class="kh-tier kh-tier--exposed">Exposed</span> <span class="kh-muted">The agent sees the value when it reads. Brokered and Minted keys come with brokering and issuers.</span></p>
+  <fieldset class="kh-stack" id="k-lend">
+    <legend class="kh-eyebrow">Use</legend>
+    <div class="kh-choices">
+      <label class="kh-choice">
+        <span class="kh-choice__top"><input type="radio" name="lend" value="broker"{% if !store_only %} checked{% endif %}> Agents may ask for it</span>
+        <small>Keyholder adds it to their requests. No agent ever sees the value.</small>
+      </label>
+      <label class="kh-choice">
+        <span class="kh-choice__top"><input type="radio" name="lend" value="store"{% if store_only %} checked{% endif %}> Only keep it</span>
+        <small>No agent can use it until you say where it may be sent.</small>
+      </label>
+    </div>
   </fieldset>
+  <p class="kh-flag" id="k-not-web" hidden>This kind of key cannot be sent with a web request. Keyholder keeps it, and no agent can use it.</p>
+  {% include "destination_fields.html" %}
   <fieldset class="kh-stack">
     <legend class="kh-eyebrow">Value</legend>
     <div class="kh-choices">

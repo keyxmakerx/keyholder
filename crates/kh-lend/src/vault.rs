@@ -1,6 +1,6 @@
 //! [`Backend`] over the real vault client and token files.
 
-use kh_core::id::{KeyId, LoanId, UseId};
+use kh_core::id::{KeyId, LoanId};
 use kh_vault::health::SealState;
 use kh_vault::tokenfile::TokenFiles;
 use kh_vault::{
@@ -36,9 +36,9 @@ impl VaultBackend {
     }
 }
 
-impl Expose for SecretValue {
+impl Expose for LoanToken {
     fn expose(&self) -> &str {
-        SecretValue::expose(self)
+        LoanToken::expose(self)
     }
 }
 
@@ -72,7 +72,6 @@ fn loan_terms(t: MintTerms) -> LoanTerms {
 impl Backend for VaultBackend {
     type Wrapped = WrappedLoan;
     type Token = LoanToken;
-    type Value = SecretValue;
 
     fn state(&self) -> VaultState {
         match *self.seal.borrow() {
@@ -120,18 +119,6 @@ impl Backend for VaultBackend {
             .await
             .map_err(|e| failure(&e))?;
         Ok(issued.token)
-    }
-
-    async fn read(
-        &self,
-        token: &LoanToken,
-        key: KeyId,
-        use_id: UseId,
-    ) -> Result<SecretValue, VaultFailure> {
-        self.client
-            .read_with_loan(token, &key, use_id)
-            .await
-            .map_err(|e| failure(&e))
     }
 
     async fn revoke(&self, a: &str) -> Result<(), VaultFailure> {

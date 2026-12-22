@@ -15,6 +15,7 @@ name = "keyholder"
 path = "src/main.rs"
 
 [dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 anyhow = "1.0.105"
 aes-gcm = "0.11.1"
 hkdf = "0.13.0"
@@ -52,6 +53,7 @@ webauthn-rs-proto = "=0.6.3"
 zeroize = "1.9.2"
 
 [dev-dependencies]
+tempfile = "3.27.0"
 http-body-util = "0.1.5"
 kh-testkit = { version = "0.2.0-beta.1", path = "../kh-testkit" }
 p256 = { version = "0.14", features = ["ecdsa"] }
