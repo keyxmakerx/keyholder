@@ -12,6 +12,7 @@ use crate::records::{Approval, RecordError, Records, Report};
 use crate::run::Runner;
 use crate::trust::{Trust, TrustFile};
 use crate::wire::{Call, Reply};
+use kh_core::activity::Recording;
 use kh_core::id::RootRunId;
 use kh_core::root::account::root_group;
 use kh_core::root::policy::{ONE_OFF, is_slug};
@@ -39,6 +40,8 @@ pub const RUN_TTL: Duration = Duration::from_secs(15 * 60);
 const EXPIRY_GRACE: Duration = Duration::from_secs(30);
 /// How long an agent may take to send its request.
 const ASK_TIME: Duration = Duration::from_secs(5);
+/// How many summaries of what was recorded are sent in one go.
+const BATCHES: usize = 20;
 /// How many requests one account may have under way.
 const PER_ACCOUNT: usize = 4;
 
@@ -155,6 +158,10 @@ fn keyholder_no(reply: &Reply) -> Stop {
         "refused" => refused("refused", "Keyholder refused this by the owner's rules"),
         "identity_paused" => refused("identity_paused", "the owner has paused this AI"),
         "lending_halted" => failed("keyholder", "Keyholder has stopped everything for now"),
+        "recording_stopped" => failed(
+            "machine",
+            "Keyholder doesn't hear that recording works on this machine, so nothing starts",
+        ),
         "rate_limited" => failed("keyholder", "too many requests; try again later"),
         "unauthorized" => failed("keyholder", "Keyholder doesn't know this machine any more"),
         _ => failed("keyholder", "Keyholder didn't take the request"),
@@ -294,7 +301,12 @@ struct Written {
 ///
 /// Keyholder can't be reached, or the machine's own file can't be used. A policy that isn't believed is left
 /// out, and what was in force stays.
-pub fn refresh(net: &impl Net, trust: &TrustFile, records: &Records) -> io::Result<()> {
+pub fn refresh(
+    net: &impl Net,
+    trust: &TrustFile,
+    records: &Records,
+    recording: Option<Recording>,
+) -> io::Result<()> {
     let Reply::Policy {
         policy,
         passkeys,
@@ -317,11 +329,17 @@ pub fn refresh(net: &impl Net, trust: &TrustFile, records: &Records) -> io::Resu
         t.keep_passkeys(&passkeys);
         t.accepted_serial()
     })?;
-    net.call(Call::Status {
+    net.call(status(accepted_serial, records, recording));
+    Ok(())
+}
+
+/// How things stand here.
+fn status(accepted_serial: u64, records: &Records, recording: Option<Recording>) -> Call {
+    Call::Status {
         accepted_serial,
         low_disk: records.low_disk().unwrap_or(true),
-    });
-    Ok(())
+        recording,
+    }
 }
 
 impl<N: Net> Service<N> {
@@ -331,14 +349,50 @@ impl<N: Net> Service<N> {
     ///
     /// As [`refresh`].
     pub fn refresh(&self) -> io::Result<()> {
-        refresh(&self.net, &self.trust, &self.records)
+        refresh(&self.net, &self.trust, &self.records, self.recorded())
     }
 
-    /// What the service does every so often: the newest policy, a result that is still here, and old output.
-    pub fn tick(&self) {
+    /// How recording stood at the last look, for Keyholder.
+    fn recorded(&self) -> Option<Recording> {
+        match self.recording.last() {
+            Ok(()) => Some(Recording::On),
+            Err(e) => e.code(),
+        }
+    }
+
+    /// Sends what was recorded, oldest first, up to a number of summaries. Returns whether none is left.
+    ///
+    /// # Errors
+    ///
+    /// Something can't be read here.
+    pub fn send_activity(&self) -> io::Result<bool> {
+        let host = self.trust.with(|t| t.host())?;
+        for _ in 0..BATCHES {
+            let Some(batch) = self.recording.unsent(host)? else {
+                return Ok(true);
+            };
+            let number = batch.number;
+            match self.net.call(Call::Activity { batch }) {
+                Reply::Done => self.recording.delivered(host, number)?,
+                Reply::No { code } => {
+                    eprintln!(
+                        "kh-hostd: Keyholder refused summary {number} of what was recorded: {code}"
+                    );
+                    return Ok(true);
+                }
+                // It goes on once Keyholder can be reached.
+                _ => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
+
+    /// What the service does every so often: the newest policy, how things stand here, what was recorded, a result
+    /// that is still here, and old output. Returns whether it can rest until the next time.
+    pub fn tick(&self) -> bool {
         // Nothing to look after until the machine is added.
         if matches!(self.trust.exists(), Ok(false)) {
-            return;
+            return true;
         }
         let told = |what: &str, r: io::Result<()>| {
             if let Err(e) = r
@@ -348,11 +402,14 @@ impl<N: Net> Service<N> {
             }
         };
         told("the policy could not be fetched", self.refresh());
+        let sent = self.send_activity();
+        let done = !matches!(sent, Ok(false));
+        told("what was recorded could not be sent", sent.map(|_| ()));
         // Never beside a run, which delivers its own result.
         let one = match self.running.try_lock() {
             Ok(g) => g,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::WouldBlock) => return done,
         };
         told(
             "a result could not be delivered",
@@ -360,6 +417,7 @@ impl<N: Net> Service<N> {
         );
         told("old output could not be removed", self.records.prune());
         drop(one);
+        done
     }
 
     /// Delivers a result that Keyholder may not have. Returns whether nothing is left to deliver.
@@ -638,6 +696,10 @@ impl<N: Net> Service<N> {
         self.recording
             .ready(&doc.account)
             .map_err(|e| not_recording(&e))?;
+        // Keyholder starts nothing for a machine that it hasn't heard this from lately.
+        let accepted = self.trust.with(|t| t.accepted_serial()).map_err(machine)?;
+        self.net
+            .call(status(accepted, &self.records, Some(Recording::On)));
         match self.net.call(Call::Start { id }) {
             Reply::Done => {}
             no => return Err(keyholder_no(&no)),

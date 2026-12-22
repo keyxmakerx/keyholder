@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use kh_core::activity::{Batch, Ran};
 use kh_core::id::IdentityId;
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::Terms;
@@ -223,6 +224,20 @@ async fn a_run_is_signed_by_the_owner_and_checked_by_the_machine() {
     // Another machine can't see it or start it.
     let r = other.api.get(&path).await.unwrap();
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // It hasn't said whether it records, and then it says that it doesn't.
+    for state in [None, Some("no_daemon")] {
+        if let Some(s) = state {
+            m.report(s).await.unwrap().ok_json().unwrap();
+        }
+        let r = m
+            .api
+            .post(&format!("{path}/start"), &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(r.status, StatusCode::CONFLICT);
+        assert!(r.body.contains("recording_stopped"), "{}", r.body);
+    }
+    m.report("on").await.unwrap().ok_json().unwrap();
     m.api
         .post(&format!("{path}/start"), &json!({}))
         .await
@@ -539,6 +554,133 @@ async fn a_nearly_full_disk_is_noted_once() {
     assert_eq!(w.events("host.low_disk").await, 2);
 }
 
+#[tokio::test]
+async fn a_stop_of_the_recording_shows_and_so_does_silence() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let page = format!("/machines/{}", m.answer.host);
+    let unknown = "Whether recording works there isn't known.";
+    let unknown = unknown.replace('\'', "&#39;");
+    at(&w.page(&page).await, &unknown);
+    m.report("on").await.unwrap().ok_json().unwrap();
+    assert!(!w.page(&page).await.contains("ecording"));
+    assert_eq!(w.events("activity.resumed").await, 0);
+    // The same again is no news, another reason is.
+    for s in ["no_daemon", "no_daemon", "lost"] {
+        m.report(s).await.unwrap().ok_json().unwrap();
+    }
+    assert_eq!(w.events("activity.stopped").await, 2);
+    for p in [&page, "/machines"] {
+        at(&w.page(p).await, "Records were lost there.");
+    }
+    m.report("on").await.unwrap().ok_json().unwrap();
+    assert_eq!(w.events("activity.resumed").await, 1);
+    // Older helpers and the console leave it out, and that changes nothing.
+    let old = json!({ "accepted_serial": 1, "low_disk": false });
+    m.api
+        .post("/api/v1/root/report", &old)
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert!(!w.page(&page).await.contains("ecording"));
+    let r = m.report("fine").await.unwrap();
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    sqlx::query("UPDATE host_recording SET reported_at = reported_at - 301000")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    at(&w.page(&page).await, &unknown);
+}
+
+fn batch(number: u64, ran: &[Ran]) -> Batch {
+    Batch {
+        number,
+        from: 1_000,
+        to: 2_000,
+        ran: ran.to_vec(),
+        more: 3,
+        record_sha256: "0a".repeat(32),
+    }
+}
+
+#[tokio::test]
+async fn summaries_are_taken_once_and_in_order() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    w.sign_policy(&m, false).await;
+    let ran = |account: &str, a: &str| {
+        Ran::new(
+            1_500,
+            account,
+            "/bin/echo",
+            &["echo".into(), a.into()],
+            false,
+            false,
+        )
+    };
+    let send = async |b: &Batch| {
+        let r = m
+            .api
+            .post("/api/v1/root/activity", &serde_json::to_value(b).unwrap())
+            .await
+            .unwrap();
+        r.status
+    };
+    let one = batch(1, &[ran("agent", "one"), ran("someone", "two")]);
+    assert_eq!(send(&batch(2, &[])).await, StatusCode::CONFLICT);
+    assert_eq!(send(&one).await, StatusCode::OK);
+    // Its answer was lost, so it comes again.
+    assert_eq!(send(&one).await, StatusCode::OK);
+    assert_eq!(send(&batch(1, &[])).await, StatusCode::CONFLICT);
+    assert_eq!(send(&batch(3, &[])).await, StatusCode::CONFLICT);
+    assert_eq!(send(&batch(2, &[ran("agent", "x")])).await, StatusCode::OK);
+    let mut bad = batch(3, &[ran("agent", "x")]);
+    bad.ran[0].line = "a\u{202e}b".into();
+    assert_eq!(send(&bad).await, StatusCode::BAD_REQUEST);
+    // One event for several refusals in a row, and one for each batch, with no word of what was run.
+    assert_eq!(w.events("activity.refused").await, 1);
+    let events: Vec<String> =
+        sqlx::query_scalar("SELECT data FROM events WHERE kind = 'activity.recorded' ORDER BY seq")
+            .fetch_all(w.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events[0].contains(&one.record_sha256) && !events[0].contains("echo"));
+    // The account's identity comes from the policy.
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT line, identity_id FROM activity_programs WHERE batch = 1 ORDER BY id",
+    )
+    .fetch_all(w.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("echo one".to_owned(), Some(w.bot.to_string())),
+            ("echo two".to_owned(), None)
+        ]
+    );
+    // An agent can't send any, and what is there can't be changed or removed early.
+    let r = w
+        .agent
+        .post(
+            "/api/v1/root/activity",
+            &serde_json::to_value(&one).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    for sql in [
+        "DELETE FROM activity_programs",
+        "UPDATE activity_programs SET line = ''",
+        "DELETE FROM activity_batches",
+        "UPDATE activity_batches SET more = 0",
+    ] {
+        sqlx::query(sql).execute(w.store.pool()).await.unwrap_err();
+    }
+}
+
 impl World {
     async fn page(&mut self, path: &str) -> String {
         let r = self.owner.browser.get(path).await.unwrap();
@@ -688,6 +830,7 @@ async fn a_task_card_says_what_the_ai_chose_and_how_the_run_went() {
         &w.page(&format!("/runs/{id}")).await,
         "Approved, not started yet.",
     );
+    m.report("on").await.unwrap().ok_json().unwrap();
     m.api
         .post(&format!("/api/v1/root/requests/{id}/start"), &json!({}))
         .await

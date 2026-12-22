@@ -1,0 +1,267 @@
+//! What machines say about their recording, and the summaries they send. Decision 0005.
+
+use kh_core::activity::{Batch, Recording};
+use kh_core::id::HostId;
+use kh_core::root::policy::Section;
+use kh_store::{Store, WriteTx};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+use super::alert;
+use crate::events::{Actor, ev};
+use crate::web::AppState;
+use crate::web::error::AppResult;
+
+/// How long the rows stay. Their batch and its event stay for good.
+const KEEP_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+/// The least time between two alerts of one kind about one machine.
+const QUIET_MS: i64 = 15 * 60 * 1000;
+
+/// Notes how recording stands on a machine. Returns whether the owner should hear of it.
+///
+/// # Errors
+///
+/// A database error.
+pub(super) async fn note(
+    tx: &mut WriteTx,
+    host: HostId,
+    state: Recording,
+    now: i64,
+) -> AppResult<bool> {
+    let id = host.to_string();
+    let before: Option<(String, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT state, since, stop_alerted_at FROM host_recording WHERE host_id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(tx.conn())
+    .await?;
+    let on = state == Recording::On;
+    let was = before.as_ref().map(|(s, ..)| s.as_str());
+    let was_on = was.map(|s| s == Recording::On.as_str());
+    let since = match &before {
+        Some((_, since, _)) if was_on == Some(on) => *since,
+        _ => now,
+    };
+    let last_alert = before.as_ref().and_then(|(_, _, a)| *a);
+    let stops = !on && was_on != Some(false);
+    let tell = stops && last_alert.is_none_or(|a| now - a > QUIET_MS);
+    sqlx::query(
+        "INSERT INTO host_recording (host_id, state, since, reported_at, stop_alerted_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (host_id) DO UPDATE SET state = ?2, since = ?3, reported_at = ?4, stop_alerted_at = ?5",
+    )
+    .bind(&id)
+    .bind(state.as_str())
+    .bind(since)
+    .bind(now)
+    .bind(if tell { Some(now) } else { last_alert })
+    .execute(tx.conn())
+    .await?;
+    if !on && was != Some(state.as_str()) {
+        tx.append_event(ev(
+            "activity.stopped",
+            Actor::System,
+            Some(id),
+            json!({ "why": state.as_str() }),
+        ))
+        .await?;
+    } else if on && was_on == Some(false) {
+        tx.append_event(ev(
+            "activity.resumed",
+            Actor::System,
+            Some(id),
+            json!({ "stopped_since": before.map(|(_, since, _)| since) }),
+        ))
+        .await?;
+    }
+    Ok(tell)
+}
+
+/// Tells the owner that recording has stopped somewhere.
+pub(super) fn tell_stopped(app: &AppState) {
+    alert(
+        app,
+        "Keyholder: a machine stopped recording",
+        "What the AI accounts on one of your machines do is no longer recorded, so nothing starts as root there. Open \
+         Machines in Keyholder to see which one and why.",
+    );
+}
+
+/// What became of a batch.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Taken {
+    /// It is stored, now or since before.
+    Yes,
+    /// Its number doesn't follow, or belongs to another batch.
+    No {
+        /// Whether the owner should hear of it.
+        tell: bool,
+    },
+}
+
+/// Which identity each account of a machine belongs to, by the newest policy.
+async fn identities(tx: &mut WriteTx, host: &str) -> AppResult<BTreeMap<String, String>> {
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT section FROM root_policy_sections WHERE host_id = ? ORDER BY serial DESC LIMIT 1",
+    )
+    .bind(host)
+    .fetch_optional(tx.conn())
+    .await?;
+    let section = text.and_then(|t| Section::parse(&t).ok());
+    Ok(section
+        .map(|s| {
+            s.accounts
+                .into_iter()
+                .map(|(a, g)| (a, g.identity.to_string()))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Stores a batch that passed its own check.
+///
+/// # Errors
+///
+/// A database error.
+pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> AppResult<Taken> {
+    let id = host.to_string();
+    let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let (number, sha256) = (int(b.number), b.sha256());
+    let mut tx = store.begin_write().await?;
+    let last: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(number), 0) FROM activity_batches WHERE host_id = ?",
+    )
+    .bind(&id)
+    .fetch_one(tx.conn())
+    .await?;
+    if number != last + 1 {
+        let known: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT sha256 FROM activity_batches WHERE host_id = ? AND number = ?",
+        )
+        .bind(&id)
+        .bind(number)
+        .fetch_optional(tx.conn())
+        .await?;
+        if known.is_some_and(|k| k == sha256) {
+            return Ok(Taken::Yes);
+        }
+        let told: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT refused_alerted_at FROM host_recording WHERE host_id = ?")
+                .bind(&id)
+                .fetch_optional(tx.conn())
+                .await?;
+        // The machine tries again every minute, and one event says enough.
+        let tell = told.flatten().is_none_or(|t| now - t > QUIET_MS);
+        if tell {
+            sqlx::query(
+                "INSERT INTO host_recording (host_id, state, since, reported_at, refused_alerted_at)
+                 VALUES (?1, 'unclear', ?2, 0, ?2)
+                 ON CONFLICT (host_id) DO UPDATE SET refused_alerted_at = ?2",
+            )
+            .bind(&id)
+            .bind(now)
+            .execute(tx.conn())
+            .await?;
+            tx.append_event(ev(
+                "activity.refused",
+                Actor::System,
+                Some(id),
+                json!({ "batch": number, "expected": last + 1 }),
+            ))
+            .await?;
+            tx.commit().await?;
+        }
+        return Ok(Taken::No { tell });
+    }
+    let listed: u64 = b.ran.iter().map(|r| u64::from(r.times)).sum();
+    let record = hex::decode(&b.record_sha256).unwrap_or_default();
+    sqlx::query(
+        "INSERT INTO activity_batches
+             (host_id, number, received_at, from_at, to_at, starts, more, sha256, record_sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(number)
+    .bind(now)
+    .bind(int(b.from))
+    .bind(int(b.to))
+    .bind(int(listed))
+    .bind(int(b.more))
+    .bind(&sha256[..])
+    .bind(record)
+    .execute(tx.conn())
+    .await?;
+    let whose = identities(&mut tx, &id).await?;
+    for r in &b.ran {
+        sqlx::query(
+            "INSERT INTO activity_programs
+                 (host_id, batch, at, times, account, identity_id, program, line, cut, as_root, ring, until)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(number)
+        .bind(int(r.at))
+        .bind(i64::from(r.times))
+        .bind(&r.account)
+        .bind(whose.get(&r.account))
+        .bind(&r.program)
+        .bind(&r.line)
+        .bind(r.cut)
+        .bind(r.root)
+        .bind(r.ring)
+        .bind(now + KEEP_MS)
+        .execute(tx.conn())
+        .await?;
+    }
+    // Numbers and hashes alone, since events stay for good.
+    tx.append_event(ev(
+        "activity.recorded",
+        Actor::System,
+        Some(id),
+        json!({
+            "batch": number,
+            "starts": listed,
+            "more": b.more,
+            "sha256": hex::encode(sha256),
+            "record_sha256": b.record_sha256,
+        }),
+    ))
+    .await?;
+    tx.commit().await?;
+    Ok(Taken::Yes)
+}
+
+/// Tells the owner that a machine's summaries don't fit together.
+pub(super) fn tell_refused(app: &AppState) {
+    alert(
+        app,
+        "Keyholder: a machine's record doesn't fit",
+        "One of your machines sent a summary of what its AI accounts did whose number doesn't follow the last one. \
+         Something was left out, sent twice or made up, or one of the two was restored from a backup. Open Machines in \
+         Keyholder to see which one.",
+    );
+}
+
+/// Removes rows whose time is over.
+///
+/// # Errors
+///
+/// A database error.
+pub(super) async fn prune(store: &Store) -> AppResult<()> {
+    // The database checks the time again, in whole seconds, so this one is a little behind.
+    let now = kh_store::now_ms() - 1000;
+    let due: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM activity_programs WHERE until <= ?)")
+            .bind(now)
+            .fetch_one(store.pool())
+            .await?;
+    if !due {
+        return Ok(());
+    }
+    let mut tx = store.begin_write().await?;
+    sqlx::query("DELETE FROM activity_programs WHERE until <= ?")
+        .bind(now)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}

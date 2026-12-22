@@ -1,6 +1,7 @@
 //! Passkeys: registration, usernameless login, and step-up bound to the exact terms.
 
 pub mod actions;
+pub mod alert_actions;
 pub mod lend_actions;
 pub mod people;
 pub mod routes;

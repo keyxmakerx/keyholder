@@ -270,7 +270,7 @@ impl Console<'_> {
     }
 
     fn fetch(&mut self, place: &Place) -> io::Result<()> {
-        if refresh(&place.net(), &place.trust(), &place.records()?).is_err() {
+        if refresh(&place.net(), &place.trust(), &place.records()?, None).is_err() {
             self.say("Keyholder can't be reached. This is the newest that this machine has seen.")?;
         }
         Ok(())
@@ -344,7 +344,7 @@ impl Console<'_> {
             .with(|t| t.accept_policy(&mark))?
             .map_err(|e| Stopped(e.to_string()))?;
         // So that the machine's page shows it. The service does the same within a minute.
-        let _ = refresh(&place.net(), &place.trust(), &place.records()?);
+        let _ = refresh(&place.net(), &place.trust(), &place.records()?, None);
         self.say("Done.")?;
         Ok(())
     }
@@ -441,7 +441,7 @@ impl Console<'_> {
             Err(e) => bad(self, e.to_string())?,
         }
         let records = place.records()?;
-        match refresh(&place.net(), &place.trust(), &records) {
+        match refresh(&place.net(), &place.trust(), &records, None) {
             Ok(()) => self.say("ok       Keyholder answers")?,
             Err(_) => bad(
                 self,

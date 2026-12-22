@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use kh_core::id::HostId;
 use kh_core::root::command::{Warning, base_name, check_command};
 use kh_core::root::policy::{Grant, Input, Section, Task};
+use kh_lend::Recorded;
 use kh_proof::enrol::fingerprint;
 use serde::Deserialize;
 use serde_json::json;
@@ -36,6 +37,33 @@ pub struct MachineView {
     pub needs: bool,
     pub enrolled: bool,
     pub low_disk: Option<String>,
+    /// Why what the AIs do there isn't known to be recorded, once the machine is added.
+    pub unrecorded: Option<String>,
+}
+
+/// Whether the owner has to do something about recording, and in words what is wrong.
+fn unrecorded(m: &MachineRow, now: i64) -> (bool, Option<String>) {
+    let stored = match (&m.recording, m.recording_since, m.recording_said) {
+        (Some(state), Some(since), Some(said)) => Some((state.as_str(), since, said)),
+        _ => None,
+    };
+    match Recorded::of(stored, now) {
+        _ if m.enrolled_at.is_none() => (false, None),
+        Recorded::Yes { .. } => (false, None),
+        Recorded::No { why, since } => (
+            true,
+            Some(format!(
+                "Recording stopped {}. {}",
+                fmt::ago(since, now),
+                why.words()
+            )),
+        ),
+        // A machine that is turned off needs nobody, and says so in its status.
+        Recorded::Unknown { .. } => (
+            false,
+            Some("Whether recording works there isn't known.".into()),
+        ),
+    }
 }
 
 impl MachineView {
@@ -58,14 +86,16 @@ impl MachineView {
             (Some(s), Some(a)) if a >= s => format!("Version {s}, in force"),
             (Some(s), _) => format!("Version {s}, not accepted at the machine yet"),
         };
+        let (stopped, unrecorded) = unrecorded(m, now);
         Self {
             id: m.id.clone(),
             name: m.name.clone(),
             status,
             rules,
-            needs: waits || m.low_disk_at.is_some(),
+            needs: waits || m.low_disk_at.is_some() || stopped,
             enrolled: m.enrolled_at.is_some(),
             low_disk: m.low_disk_at.map(|t| fmt::ago(t, now)),
+            unrecorded,
         }
     }
 }

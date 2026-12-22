@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use kh_core::activity::{Batch, Ran};
 use kh_noleak::{Harness, Shape};
 use kh_server::config::Config;
 use kh_server::web::{App, router};
@@ -411,6 +412,20 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     let run = doc.id.to_string();
     let ask = json!({ "run": doc.text(), "reason": REASON, "files": files });
     let one = format!("/api/v1/root/requests/{run}");
+    // As a careless agent would type it. The helper takes it out before anything leaves the machine.
+    let args = [
+        "mysql".to_owned(),
+        format!("-p{}", input.value()),
+        format!("--password={}", input.value()),
+    ];
+    let did = Batch {
+        number: 1,
+        from: 1,
+        to: 1,
+        ran: vec![Ran::new(1, "agent", "/usr/bin/mysql", &args, false, false)],
+        more: 0,
+        record_sha256: "0a".repeat(32),
+    };
     let sha = "ab".repeat(32);
     for (op, method, path, body) in [
         (
@@ -423,7 +438,13 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
             "POST /api/v1/root/report",
             Method::POST,
             "/api/v1/root/report".to_owned(),
-            Some(json!({ "accepted_serial": 1, "low_disk": true })),
+            Some(json!({ "accepted_serial": 1, "low_disk": true, "recording": "on" })),
+        ),
+        (
+            "POST /api/v1/root/activity",
+            Method::POST,
+            "/api/v1/root/activity".to_owned(),
+            Some(serde_json::to_value(&did).unwrap()),
         ),
         (
             "POST /api/v1/root/requests",

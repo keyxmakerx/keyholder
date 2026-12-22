@@ -72,8 +72,14 @@ approved command starts. The record is in `/var/lib/kh-hostd/activity/`, for roo
 at most. It holds arguments as they were typed, so a password in one is in the record too. `auditd` keeps a copy of its
 own in `/var/log/audit`. Keep that folder readable by root only.
 
+About once a minute the helper sends Keyholder a summary: the programs, their arguments up to 1,000 characters, and how
+often each ran. It first removes what looks like a password, a key or a token. **It can't recognise every secret**, so
+one of an unusual shape can end up in Keyholder's database and backups. Keyholder keeps summaries for 90 days, and
+their hashes for good.
+
 **If recording stops, no root command starts.** The helper tests it every 30 seconds and before each run, by starting
-a harmless program as the AI's account and looking for the record of it.
+a harmless program as the AI's account and looking for the record of it. Keyholder alerts you when a machine says that
+recording has stopped. It also starts nothing on a machine that it hasn't heard from for 5 minutes.
 
 The design and its limits are in [decision 0005](decisions/0005-recording-what-each-ai-does.md). A script shows as one
 line, for instance, with the programs that it starts.
@@ -152,6 +158,11 @@ and a program of the AI's that was running before everything was set up: end it,
 
 If records were lost, someone has to look first, because an AI can cause that on purpose by doing very much very fast.
 Look at the record around that time, then run `sudo kh-hostd recording resume`.
+
+If summaries don't reach Keyholder for an hour, recording counts as stopped too. It goes on by itself once they do. If
+`journalctl -u kh-hostd` says that Keyholder refused one, the two no longer agree on what was sent, for example because
+one of them was restored from a backup. If you know of no such reason, look into it first. Then add the machine again:
+`sudo kh-hostd enrol`.
 
 ### Nothing starts any more
 

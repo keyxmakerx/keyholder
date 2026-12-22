@@ -29,7 +29,8 @@ Each request goes through these checks, in order:
 4. **Body size.** At most 16 KiB. Two routes take 512 KiB, because a machine's root rules may be long: checking those
    rules, and starting a step-up. Both do nothing without a signed-in person.
 5. **Session.** The cookie is `__Host-kh_session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Its value
-   is 32 random bytes and only their SHA-256 is stored. Person sessions end after 30 idle minutes or 12 hours.
+   is 32 random bytes and only their SHA-256 is stored. A browser that isn't logged in gets a cookie but no row: its
+   CSRF token is an HMAC of the cookie with a key made at every start. Person sessions end after 30 idle minutes or 12 hours.
    Logging in, entering the setup code and finishing recovery each replace the session with a new one.
    Removing a passkey ends every other session of that person and every step they had started, such as a passkey
    being added, in the same transaction as the removal. The session that removed it stays only if a different passkey
@@ -64,7 +65,7 @@ checked by the library.
 
 ## Step-up: the signature covers the exact terms
 
-Adding or removing a passkey and replacing the recovery code each need a fresh passkey tap. Approving a request
+Adding or removing a passkey or an alert channel, and replacing the recovery code, each need a fresh passkey tap. Approving a request
 will too (wave 2). Taking access away never does.
 
 1. The server builds the **terms** from its own records, never from what the browser sends. They are a JSON
@@ -132,6 +133,11 @@ plain text, for display. If the vault token is replaced rather than renewed, sea
 alerts page marks those channels "Can't be read", alerts to them fail with that reason, and they must be added
 again. Without a vault configured, channels cannot be added.
 
+Channels are managed in **Settings** after setup. Adding (`alerts.add`) and removing one (`alerts.remove`) each need a
+passkey. The signed terms name the channel and its server, never the URL, which comes with the finish and must be on
+that server. Every channel is told about either change, a removed one included. `alert_deliveries` keeps how the last
+message to each went, and the Now page names every channel that can't be read or didn't take its last message.
+
 The tables are in `crates/kh-store/migrations/0100_people_and_passkeys.sql`. Every change that matters writes
 an event through `kh-store`'s `WriteTx` in the same transaction, with the `auth.*`, `setup.*`, `recovery.*`,
 `alerts.*` and `identity.*` kinds listed in `crates/kh-server/src/events.rs`. Step 6 creates a row in the
@@ -142,5 +148,6 @@ ceiling.
 
 - Without a vault configured, `keyholder reset-owner` ends loans in the database only; there are no tokens it can
   reach. With one, it revokes them (see `docs/lending.md`).
+- One address may start 30 logins and finish 10 in five minutes.
 - Rate limits key on the client's address. Behind a reverse proxy that is the proxy, unless
   `KEYHOLDER_TRUSTED_PROXIES` names it.

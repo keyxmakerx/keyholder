@@ -85,6 +85,14 @@ impl World {
                 .await
                 .unwrap();
         }
+        // The clock goes on for longer than a report counts, so this one is from the future.
+        sqlx::query("INSERT INTO host_recording (host_id, state, since, reported_at) VALUES (?, 'on', ?, ?)")
+            .bind(host.to_string())
+            .bind(T0)
+            .bind(T0 + 24 * 60 * MIN)
+            .execute(store.pool())
+            .await
+            .unwrap();
         common::proofs_table(&store).await;
         let mut section = Section::empty(host);
         let task = |program: &str, args: &[&str], input: (&str, Input)| Task {

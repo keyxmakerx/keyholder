@@ -23,7 +23,8 @@ mod broker;
 mod error;
 pub mod folder;
 mod keys;
-pub mod redact;
+pub use kh_core::redact;
+mod recording;
 mod requests;
 mod retry;
 pub mod root;
@@ -44,6 +45,7 @@ pub use folder::{
     FolderReport, FolderView,
 };
 pub use keys::{AddKey, DESTINATION_ACTION, REPLACE_ACTION};
+pub use recording::{Recorded, recorded};
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
 pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};
 pub use root::{
