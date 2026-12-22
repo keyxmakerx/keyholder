@@ -1,18 +1,21 @@
-//! The person's screens: Now, the request card, Keys and Identities.
+//! The person's screens: Now, the request cards, Keys, Identities and Machines.
 //!
 //! Reads are plain SQL in [`query`]. Every change goes through the lending core
-//! ([`crate::lending::Lending`]) or a passkey step-up, except three that give no access
-//! ([`identities`]): lowering a ceiling, revoking a token, and adding an identity, which starts with
-//! a closed ceiling and no token.
+//! ([`crate::lending::Lending`]) or a passkey step-up, except four that give no access: lowering a
+//! ceiling, revoking a token and adding an identity, which starts with a closed ceiling and no token
+//! ([`identities`]), and removing a machine ([`machines`]).
 
 pub mod ceiling;
 pub mod destination;
 pub mod fmt;
 pub mod identities;
 pub mod keys;
+pub mod machines;
 pub mod now;
 pub mod query;
 pub mod requests;
+pub mod root_query;
+pub mod runs;
 
 use std::sync::Arc;
 
@@ -34,6 +37,12 @@ pub fn routes() -> Router<AppState> {
         .route("/requests", get(requests::list))
         .route("/requests/{id}", get(requests::card))
         .route("/requests/{id}/decline", post(requests::decline))
+        .route("/runs/{id}", get(runs::card))
+        .route("/runs/{id}/decline", post(runs::decline))
+        .route("/machines", get(machines::list))
+        .route("/machines/{id}", get(machines::show))
+        .route("/machines/{id}/remove", post(machines::remove))
+        .route("/machines/{id}/rules", get(machines::rules_page))
         .route("/loans/{id}/take-back", post(now::take_back))
         .route("/loans/{id}/retry", post(now::invite_retry))
         .route("/keys/new", get(keys::new_form))
@@ -52,6 +61,11 @@ pub fn routes() -> Router<AppState> {
             "/identities/{id}/token/revoke",
             post(identities::revoke_token),
         )
+}
+
+/// Pages whose bodies may hold a machine's whole root rules, so they get a higher limit than [`crate::web::BODY_LIMIT`].
+pub fn big_routes() -> Router<AppState> {
+    Router::new().route("/machines/{id}/rules/check", post(machines::check))
 }
 
 /// The signed-in person for a page, or where to send the browser instead: setup, login, or the
@@ -80,9 +94,12 @@ pub async fn chrome(
     page: &'static str,
     s: &Session,
 ) -> AppResult<Chrome> {
-    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM requests WHERE state = 'pending'")
-        .fetch_one(app.store.pool())
-        .await?;
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM requests WHERE state = 'pending')
+              + (SELECT count(*) FROM root_requests WHERE state = 'pending')",
+    )
+    .fetch_one(app.store.pool())
+    .await?;
     let mut c = Chrome::new(title, page, s);
     c.waiting = waiting;
     Ok(c)

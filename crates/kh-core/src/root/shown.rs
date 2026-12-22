@@ -112,6 +112,16 @@ pub fn check_file(bytes: &[u8]) -> Result<&str, ShownError> {
     Ok(text)
 }
 
+/// Text from elsewhere, with anything that can't be shown written out.
+#[must_use]
+pub fn shown(text: &str) -> String {
+    if check_line(text).is_ok() {
+        text.to_owned()
+    } else {
+        text.escape_default().to_string()
+    }
+}
+
 /// Whether the card should point out letters from outside ASCII, which can pass for others.
 #[must_use]
 pub fn has_lookalike_risk(text: &str) -> bool {
@@ -121,6 +131,13 @@ pub fn has_lookalike_risk(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_from_elsewhere_can_hide_nothing() {
+        assert_eq!(shown("My key"), "My key");
+        assert_eq!(shown("a\u{1b}[2Kb"), "a\\u{1b}[2Kb");
+        assert_eq!(shown("a\nb\u{202e}"), "a\\nb\\u{202e}");
+    }
 
     #[test]
     fn hidden_characters_are_refused() {

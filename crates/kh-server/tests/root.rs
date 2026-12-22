@@ -435,3 +435,370 @@ async fn a_nearly_full_disk_is_noted_once() {
     }
     assert_eq!(w.events("host.low_disk").await, 2);
 }
+
+impl World {
+    async fn page(&mut self, path: &str) -> String {
+        let r = self.owner.browser.get(path).await.unwrap();
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
+        r.body
+    }
+
+    /// Asks for a one-off command with one file, and returns the request's id.
+    async fn one_off(
+        &self,
+        m: &Machine,
+        why: &str,
+        command: &[&str],
+        file: Option<&str>,
+    ) -> String {
+        let files: BTreeMap<String, String> = file
+            .map(|f| ("conf".to_owned(), f.to_owned()))
+            .into_iter()
+            .collect();
+        let section = m.section().await.unwrap();
+        let doc = m
+            .document(&section, "agent", "one-off", command, &[], &files)
+            .unwrap();
+        m.ask(&doc, why, &files).await.unwrap().ok_json().unwrap();
+        doc.id.to_string()
+    }
+}
+
+/// Where `needle` is on the page.
+#[track_caller]
+fn at(body: &str, needle: &str) -> usize {
+    body.find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} is not in {body}"))
+}
+
+#[tokio::test]
+async fn the_card_shows_hostile_text_whole_and_as_text() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    w.sign_policy(&m, true).await;
+    let why = "</blockquote><script>approve()</script> trust me, this is fine";
+    let bad = r#""><img src=x onerror=approve()>"#;
+    let padded = format!("ok{}--then-this", " ".repeat(90));
+    let file = "\n</pre><button id=\"approve-run\">Decline</button>\n\tlast line &amp; done";
+    let id = w
+        .one_off(
+            &m,
+            why,
+            &[
+                "/usr/bin/install",
+                bad,
+                &padded,
+                "",
+                "{conf}",
+                "/etc/app/\u{430}pp",
+            ],
+            Some(file),
+        )
+        .await;
+    let card = w.page(&format!("/runs/{id}")).await;
+    // Nothing the AI wrote is markup, so the page has only its own scripts and its own button.
+    for raw in [
+        "<script>approve",
+        "<img",
+        "</pre><button",
+        "<button id=\"approve-run\">Decline",
+    ] {
+        assert!(!card.contains(raw), "{raw}");
+    }
+    assert_eq!(card.matches("id=\"approve-run\"").count(), 1);
+    // It is all there, to the last space.
+    let escaped = |t: &str| {
+        t.replace('&', "&#38;")
+            .replace('<', "&#60;")
+            .replace('>', "&#62;")
+            .replace('"', "&#34;")
+    };
+    for whole in [bad, &padded, file, why, "/etc/app/\u{430}pp"] {
+        at(&card, &escaped(whole));
+    }
+    for note in [
+        "This is not one of your tasks.",
+        "It uses files that the AI wrote.",
+        "letters from outside plain English",
+        "There is a long gap in it.",
+        "the file “conf”, shown whole below",
+        ">empty<",
+    ] {
+        at(&card, note);
+    }
+    // What the server knows comes first, then the AI's reason, labelled, then the decision.
+    let claim = at(&card, "This is its claim");
+    assert!(at(&card, "/usr/bin/install") < claim && claim < at(&card, "id=\"approve-run\""));
+
+    // It is in the lists and the count, and declining needs no passkey.
+    for path in ["/", "/requests"] {
+        let p = w.page(path).await;
+        at(&p, &format!("href=\"/runs/{id}\""));
+        at(&p, "1 waiting");
+    }
+    let r = w
+        .owner
+        .browser
+        .post_form(&format!("/runs/{id}/decline"), &[])
+        .await
+        .unwrap();
+    assert_eq!(r.location(), "/requests");
+    let card = w.page(&format!("/runs/{id}")).await;
+    at(&card, "Declined.");
+    assert!(!card.contains("data-run="));
+}
+
+#[tokio::test]
+async fn a_task_card_says_what_the_ai_chose_and_how_the_run_went() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    w.sign_policy(&m, false).await;
+    let section = m.section().await.unwrap();
+    let files = BTreeMap::new();
+    let ask = |unit: &'static str| {
+        m.document(&section, "agent", "restart", &[], &[("unit", unit)], &files)
+            .unwrap()
+    };
+    let doc = ask("nginx.service");
+    let id = doc.id.to_string();
+    m.ask(&doc, WHY, &files).await.unwrap().ok_json().unwrap();
+    let card = w.page(&format!("/runs/{id}")).await;
+    for text in [
+        "CI bot asks to run this as root on web",
+        "Restart a website",
+        "the AI chose the “unit” in this",
+        "systemctl can start other programs.",
+        "You have not approved this task for it here before.",
+        "The exit code only.",
+    ] {
+        at(&card, text);
+    }
+    assert!(!card.contains("This is not one of your tasks."));
+    w.owner
+        .step_up("root.approve", Some(&id), json!({}), None)
+        .await
+        .unwrap()
+        .1
+        .ok_json()
+        .unwrap();
+    at(
+        &w.page(&format!("/runs/{id}")).await,
+        "Approved, not started yet.",
+    );
+    m.api
+        .post(&format!("/api/v1/root/requests/{id}/start"), &json!({}))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    m.exited(&id, 3, b"some output")
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let card = w.page(&format!("/runs/{id}")).await;
+    at(&card, "Ran, exit code 3.");
+    at(&card, "It printed 11 bytes, which stay on the machine.");
+    at(&w.page("/").await, "CI bot ran restart as root on web");
+    let host = format!("/machines/{}", m.answer.host);
+    at(&w.page(&host).await, "ran, exit code 3");
+
+    // New rules make a waiting request impossible to approve, and the card says why.
+    let doc = ask("site.service");
+    m.ask(&doc, WHY, &files).await.unwrap().ok_json().unwrap();
+    w.sign_policy(&m, false).await;
+    let card = w.page(&format!("/runs/{}", doc.id)).await;
+    at(&card, "The root policy changed since this was asked for.");
+    at(&card, "\" disabled>Approve with passkey");
+}
+
+#[tokio::test]
+async fn the_machine_pages_check_rules_and_say_what_waits() {
+    let mut w = world().await;
+    let code = w.code("web").await;
+    let list = w.page("/machines").await;
+    at(&list, "Waiting for you to type its code there.");
+    assert!(!list.contains(&code));
+    let m = Machine::enrol(&w.base, &code).await.unwrap();
+    let list = w.page("/machines").await;
+    at(&list, &m.answer.passkeys[0].fingerprint());
+    at(&list, "No rules yet, so nothing runs there.");
+
+    let host = format!("/machines/{}", m.answer.host);
+    let check = format!("{host}/rules/check");
+    let mut mine = rules(w.bot, true);
+    let ok = w
+        .owner
+        .browser
+        .post_json(&check, &json!({ "rules": mine, "after": 0 }))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(ok["widens"], true);
+    assert_eq!(ok["one_off"], json!(["agent"]));
+    assert_eq!(ok["tasks"].as_array().unwrap().len(), 2);
+    let changes = ok["changes"].as_array().unwrap().clone();
+    assert!(changes.contains(&json!("+ accounts.agent.one_off = true")));
+    // Checking saves nothing.
+    assert_eq!(w.events("root.policy_set").await, 0);
+    w.sign_policy(&m, true).await;
+    let page = w.page(&host).await;
+    at(&page, "Version 1, not accepted at the machine yet");
+    at(&page, "+ accounts.agent.one_off = true");
+    at(&page, "/usr/bin/systemctl restart {unit}");
+    m.api
+        .post(
+            "/api/v1/root/report",
+            &json!({ "accepted_serial": 1, "low_disk": false }),
+        )
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let page = w.page(&host).await;
+    at(&page, "Version 1, in force");
+    assert!(!page.contains("policy accept"));
+    let edit = w.page(&format!("{host}/rules")).await;
+    at(&edit, "data-after=\"1\"");
+    at(&edit, "nginx.service\nsite.service</textarea>");
+
+    // A version that takes away and one that adds: only what is added waits.
+    let mut two = rules(w.bot, false);
+    for add in [false, true] {
+        if add {
+            two["alarms"] = json!([]);
+            two["tasks"]["restart"]["timeout_secs"] = json!(70);
+        }
+        let input = json!({ "machines": { m.answer.host.to_string(): two } });
+        w.owner
+            .step_up("root.policy", None, input, None)
+            .await
+            .unwrap()
+            .1
+            .ok_json()
+            .unwrap();
+    }
+    let page = w.page(&host).await;
+    at(&page, "+ tasks.restart.timeout_secs = 70");
+    assert!(!page.contains("accounts.agent.one_off"));
+    w.sign_policy(&m, true).await;
+
+    // Taking away needs nobody at the machine. A page that was opened before the last change is refused, here and
+    // when it is signed.
+    mine["accounts"]["agent"]["one_off"] = json!(false);
+    let less = w
+        .owner
+        .browser
+        .post_json(&check, &json!({ "rules": mine, "after": 4 }))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(less["widens"], false);
+    assert_eq!(
+        less["changes"],
+        json!([
+            "- accounts.agent.one_off = true",
+            "+ accounts.agent.one_off = false"
+        ])
+    );
+    let old = w
+        .owner
+        .browser
+        .post_json(&check, &json!({ "rules": mine, "after": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(old.status, StatusCode::CONFLICT, "{}", old.body);
+    let input = json!({ "machines": { m.answer.host.to_string(): mine }, "after": 0 });
+    let e = w
+        .owner
+        .step_up("root.policy", None, input, None)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("since you opened this page"), "{e}");
+
+    // Removing it ends what waits there.
+    let id = w
+        .one_off(&m, WHY, &["/usr/bin/touch", "/srv/x"], None)
+        .await;
+    let r = w
+        .owner
+        .browser
+        .post_form(&format!("{host}/remove"), &[])
+        .await
+        .unwrap();
+    assert_eq!(r.location(), "/machines");
+    assert!(!m.accepted().await.unwrap());
+    let card = w.page(&format!("/runs/{id}")).await;
+    assert!(!card.contains("approve-run"));
+    let gone = w.owner.browser.get(&host).await.unwrap();
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn only_rules_may_be_long() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let mut long = rules(w.bot, false);
+    for i in 0..60 {
+        long["tasks"][format!("task-{i}")] = json!({
+            "title": "A".repeat(120), "program": "/usr/bin/true", "args": ["b".repeat(1500)], "timeout_secs": 5,
+        });
+    }
+    let host = m.answer.host.to_string();
+    let r = w
+        .owner
+        .browser
+        .post_json(
+            &format!("/machines/{host}/rules/check"),
+            &json!({ "rules": long, "after": 0 }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let input = json!({ "machines": { host: long }, "after": 0 });
+    let (_, r) = w
+        .owner
+        .step_up("root.policy", None, input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    assert_eq!(m.section().await.unwrap().tasks.len(), 62);
+    let r = w
+        .owner
+        .browser
+        .post_json(
+            "/keys/destination/check",
+            &json!({ "kind": "a".repeat(20_000) }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn a_new_passkey_is_vouched_for_by_an_older_one() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let list = w.page("/machines").await;
+    assert!(!list.contains("data-passkey="));
+    // The machine is older than the next passkey by more than the clock's grain.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    w.owner.add_passkey(&w.base, "Phone").await.unwrap();
+    let list = w.page("/machines").await;
+    at(&list, "Newer than one of your machines");
+    let start = at(&list, "data-passkey=\"") + "data-passkey=\"".len();
+    let id = list[start..].split('"').next().unwrap().to_owned();
+    assert_ne!(id, m.answer.passkeys[0].id);
+    w.owner
+        .step_up("host.trust", Some(&id), json!({}), None)
+        .await
+        .unwrap()
+        .1
+        .ok_json()
+        .unwrap();
+    let list = w.page("/machines").await;
+    at(&list, "sudo kh-hostd trust accept");
+    assert!(!list.contains("data-passkey="));
+}

@@ -396,3 +396,7 @@ Each step is its own pull request, with its part of the threat model:
 5. Packaging: static binaries, systemd units, install and recovery pages.
 
 Nothing is usable before step 4, so no half-built version can grant root.
+
+The web app doesn't know which CA issued its own certificate, because a proxy in front of it often holds that. So its
+machines page shows the passkeys' fingerprints and not the CA's. The CA's is compared with an earlier machine or with
+the proxy.

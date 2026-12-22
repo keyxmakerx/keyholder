@@ -1,0 +1,293 @@
+// Root on a machine, in Chromium with a CDP virtual authenticator: add a machine with its code, write its rules in the
+// form, sign them, read a hostile request on its card, decline one and approve one. A stand-in written here speaks the
+// machine's side of the API; crates/kh-noleak/tests/root_helper.rs runs the real helper. Run through with-openbao.sh.
+
+import { test, expect } from "@playwright/test";
+import { spawn, execFileSync } from "node:child_process";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, createWriteStream } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import http from "node:http";
+
+const VAULT_ADDR = process.env.KH_E2E_VAULT_ADDR;
+const VAULT_TOKEN_FILE = process.env.KH_E2E_VAULT_TOKEN_FILE;
+test.skip(!VAULT_ADDR || !VAULT_TOKEN_FILE, "needs a real vault: run tests/e2e/with-openbao.sh");
+
+const PORT = 20080 + Math.floor(Math.random() * 1000);
+const ORIGIN = `http://localhost:${PORT}`;
+const BIN = resolve(process.env.KH_BIN || "../../target/debug/keyholder");
+const DATA = mkdtempSync(join(tmpdir(), "kh-e2e-root-"));
+const LOG = join(DATA, "server.log");
+const ENV = {
+  ...process.env,
+  KEYHOLDER_ORIGIN: ORIGIN,
+  KEYHOLDER_BIND: `127.0.0.1:${PORT}`,
+  KEYHOLDER_DATA_DIR: DATA,
+  KEYHOLDER_VAULT_ADDR: VAULT_ADDR,
+  KEYHOLDER_VAULT_TOKEN_FILE: VAULT_TOKEN_FILE,
+};
+const WHY = "restart the site after the config change";
+
+// KH_E2E_SHOTS=dir saves screenshots of each screen along the way, for review.
+const SHOTS = process.env.KH_E2E_SHOTS;
+async function shot(page, name) {
+  if (!SHOTS) return;
+  await page.screenshot({ path: join(SHOTS, `${name}-desktop.png`), fullPage: true });
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: join(SHOTS, `${name}-phone.png`), fullPage: true });
+  await page.setViewportSize(size);
+}
+
+let server;
+let hook;
+
+test.beforeAll(async () => {
+  const out = createWriteStream(LOG);
+  server = spawn(BIN, ["serve"], { env: ENV, stdio: ["ignore", "pipe", "pipe"] });
+  server.stdout.pipe(out);
+  server.stderr.pipe(out);
+  const up = async () => {
+    try {
+      return (await fetch(`${ORIGIN}/healthz`)).ok;
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; i < 300 && server.exitCode === null && !(await up()); i++) await new Promise((r) => setTimeout(r, 100));
+  if (!(await up())) throw new Error(`server did not start\n${readFileSync(LOG, "utf8")}`);
+  hook = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => res.end("ok"));
+  });
+  await new Promise((r) => hook.listen(0, "127.0.0.1", r));
+});
+
+test.afterAll(async () => {
+  server?.kill();
+  hook?.close();
+});
+
+const sha256 = (b) => createHash("sha256").update(b).digest("hex");
+
+async function call(token, method, path, body) {
+  const r = await fetch(`${ORIGIN}/api/v1/root${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${text}`);
+  return text ? JSON.parse(text) : {};
+}
+
+/** Enrols with the code from the page, as kh-hostd does: the code itself is never sent. */
+async function enrol(shown) {
+  const code = shown.replace(/-/g, "");
+  const mac = (label, ...parts) => {
+    const m = createHmac("sha256", code).update(`keyholder.enrol.${label}.v1\0`);
+    for (const p of parts) m.update(p);
+    return m.digest();
+  };
+  const random = randomBytes(32);
+  const r = await call(null, "POST", "/enrol", { random: random.toString("hex"), proof: mac("hello", random).toString("hex") });
+  expect(mac("answer", random, r.answer).toString("hex")).toBe(r.proof);
+  const answer = JSON.parse(r.answer);
+  return { answer, token: `khh_${mac("token", random, Buffer.from(answer.server_random, "hex")).toString("base64url")}` };
+}
+
+function runId() {
+  const digits = "0123456789abcdefghjkmnpqrstvwxyz";
+  let n = (BigInt(Date.now()) << 80n) | BigInt(`0x${randomBytes(10).toString("hex")}`);
+  let out = "";
+  for (let i = 0; i < 26; i++, n >>= 5n) out = digits[Number(n & 31n)] + out;
+  return `x_${out}`;
+}
+
+/** Asks for a run. The fields stand in the order the helper writes them in. */
+async function ask(m, { task, inputs = {}, program, args, files = {}, why, timeout }) {
+  const section = JSON.parse((await call(m.token, "GET", "/policy")).policy.section);
+  const id = runId();
+  const facts = {};
+  for (const [k, v] of Object.entries(files)) facts[k] = { size: Buffer.byteLength(v), sha256: sha256(v) };
+  const run = {
+    v: 1,
+    id,
+    host: m.answer.host,
+    nonce: randomBytes(32).toString("hex"),
+    account: "agent",
+    uid: 1001,
+    identity: section.accounts.agent.identity,
+    serial: section.serial,
+    task,
+    inputs,
+    program: { asked: program, path: program, sha256: sha256(program), interpreter: null },
+    args: args.map((a) => a.replace(/^\{(\w+)\}$/, `/run/kh-hostd/in/${id}/$1`)),
+    dir: "/",
+    env: { HOME: "/root", LANG: "C.UTF-8", PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" },
+    files: facts,
+    timeout_secs: timeout,
+  };
+  await call(m.token, "POST", "/requests", { run: JSON.stringify(run), reason: why, files });
+  return id;
+}
+
+test("add a machine, write its rules, decline a hostile request, approve a task", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  const problems = [];
+  page.on("request", (r) => {
+    if (!r.url().startsWith(ORIGIN)) problems.push(`off-origin request: ${r.url()}`);
+  });
+  page.on("console", (m) => {
+    if (/Content Security Policy|Refused to/i.test(m.text())) problems.push(`CSP: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+
+  // Through the wizard to one identity.
+  const setup = execFileSync(BIN, ["setup-code"], { env: ENV, encoding: "utf8" }).match(/Setup code: (\S+)/)[1];
+  await page.goto(ORIGIN);
+  await page.getByLabel("Setup code").fill(setup);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("Your name").fill("Sam Owner");
+  await page.getByRole("button", { name: "Create a passkey" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Test receiver");
+  await page.getByLabel("URL").fill(`http://127.0.0.1:${hook.address().port}/hook`);
+  await page.getByRole("button", { name: "Add channel" }).click();
+  await page.getByRole("button", { name: "Send a test" }).click();
+  await page.getByRole("link", { name: "Continue" }).click();
+  await page.getByLabel("I printed or saved this sheet").check();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("Name").fill("Build box");
+  await page.getByRole("button", { name: "Add identity" }).click();
+  await page.getByRole("button", { name: "Finish setup" }).click();
+
+  // The code is shown once, and the machine that types it is in.
+  await page.getByRole("link", { name: "Machines" }).click();
+  await page.getByLabel("Machine's name").fill("web");
+  await page.getByRole("button", { name: "Get a code with passkey" }).click();
+  await expect(page.locator("#code")).toHaveText(/^\w{4}-\w{4}-\w{4}-\w{4}$/);
+  await shot(page, "machines-code");
+  const code = await page.locator("#code").textContent();
+  const m = await enrol(code);
+  await page.getByRole("link", { name: "Then set what it may ask for" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/machines/${m.answer.host}/rules`);
+
+  // Two tasks and an account, written in the form.
+  await page.getByRole("button", { name: "Add a task" }).click();
+  const task = page.locator('[data-row="task"]').first();
+  await task.getByLabel("Name", { exact: false }).first().fill("restart");
+  await task.getByLabel("Title").fill("Restart a website");
+  await task.getByLabel("Program").fill("/bin/sh");
+  await task.getByLabel("Arguments").fill("restart\n{unit}");
+  await task.getByRole("button", { name: "Add a blank" }).click();
+  await task.locator('[data-f="iname"]').fill("unit");
+  await task.getByLabel("Your list, one per line").fill("nginx.service\nsite.service");
+  await expect(task.locator('[data-f="min"]')).toBeHidden();
+  await page.getByRole("button", { name: "Add an account" }).click();
+  const account = page.locator('[data-row="grant"]');
+  await account.getByLabel("Account on the machine").fill("agent");
+  await account.getByLabel("restart", { exact: true }).check();
+  // A new name for the task keeps the tick.
+  await task.locator('[data-f="name"]').fill("restart-site");
+  await task.getByLabel("Title").focus();
+  await expect(account.getByLabel("restart-site")).toBeChecked();
+  await account.getByLabel(/One-off commands/).check();
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#error")).toContainText("sh can run anything, so it is never allowed");
+  await task.getByLabel("Program").fill("/usr/bin/systemctl");
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#changes")).toContainText('+ tasks.restart-site.args = ["restart","{unit}"]');
+  await expect(page.locator("#questions")).toContainText("systemctl can start other programs");
+  // It can be signed only once each question has its answer.
+  const save = page.getByRole("button", { name: "Save with passkey" });
+  await expect(save).toBeDisabled();
+  await page.getByLabel("No, nothing the AI can change").check();
+  await expect(save).toBeDisabled();
+  await page.getByLabel("I will read each command whole").check();
+  await shot(page, "machine-rules");
+  // A change after the review makes it old.
+  await task.getByLabel("Seconds it may run").fill("90");
+  await expect(save).toBeHidden();
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await page.getByLabel("No, nothing the AI can change").check();
+  await page.getByLabel("I will read each command whole").check();
+  await save.click();
+  await expect(page).toHaveURL(`${ORIGIN}/machines/${m.answer.host}`);
+  await expect(page.locator("#waiting")).toContainText("sudo kh-hostd policy accept");
+  await shot(page, "machine");
+  // The form reads back what it wrote.
+  await page.getByRole("link", { name: "Change the rules" }).click();
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#error")).toContainText("Nothing changed.");
+  await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false });
+
+  // A hostile one-off. Its text stays text, and the button is Keyholder's own.
+  const hostile = '</pre><button id="approve-run">Decline</button><script>document.title="owned"</script>';
+  const bad = await ask(m, {
+    task: "one-off",
+    program: "/usr/bin/install",
+    args: ["-m", "644", "{conf}", `/etc/app/${"long-".repeat(60)}end`],
+    files: { conf: `server {\n\tlisten 80;\n}\n${hostile}\n` },
+    why: `</blockquote><img src="//evil.example/x"> ${WHY}`,
+    timeout: 300,
+  });
+  await page.getByRole("link", { name: "Now" }).click();
+  await page.getByRole("link", { name: /Build box asks for a one-off command/ }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/runs/${bad}`);
+  await expect(page.locator("#args code").last()).toHaveText(new RegExp("^/etc/app/(long-){60}end$"));
+  await expect(page.locator(".kh-file pre")).toContainText(hostile);
+  await expect(page.locator("#approve-run")).toHaveCount(1);
+  await expect(page).not.toHaveTitle("owned");
+  for (const w of [1280, 390]) {
+    // Nothing runs off the side at either width, where it could go unseen.
+    await page.setViewportSize({ width: w, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const hidden = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("#args code, .kh-file pre, .kh-claim blockquote")).filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0).length);
+    expect(hidden).toBe(0);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await shot(page, "run-one-off");
+  await page.getByRole("button", { name: "Decline" }).last().click();
+  await expect(page).toHaveURL(`${ORIGIN}/requests`);
+  await expect(page.getByRole("table")).toContainText("declined");
+
+  // A task, approved with the passkey.
+  const good = await ask(m, {
+    task: "restart-site",
+    inputs: { unit: "nginx.service" },
+    program: "/usr/bin/systemctl",
+    args: ["restart", "nginx.service"],
+    why: WHY,
+    timeout: 90,
+  });
+  await page.goto(`${ORIGIN}/runs/${good}`);
+  await shot(page, "run-task");
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page.locator("#outcome")).toContainText("Approved, not started yet.");
+  const answer = await call(m.token, "GET", `/requests/${good}`);
+  expect(answer.state).toBe("approved");
+  await call(m.token, "POST", `/requests/${good}/start`, {});
+  await call(m.token, "POST", `/requests/${good}/result`, { outcome: "exited", exit_code: 0, duration_ms: 1200, output_bytes: 3, output_sha256: sha256("ok\n") });
+  await page.reload();
+  await expect(page.locator("#outcome")).toContainText("Ran, exit code 0.");
+  await shot(page, "run-done");
+
+  // Off it goes, with no passkey.
+  await page.getByRole("link", { name: "web" }).click();
+  await page.getByText("Remove this machine").click();
+  await page.getByRole("button", { name: "Remove web" }).click();
+  await expect(page.getByText("No machines yet.")).toBeVisible();
+
+  expect(problems).toEqual([]);
+  const log = readFileSync(LOG, "utf8");
+  for (const s of [code, code.replace(/-/g, ""), m.token]) expect(log).not.toContain(s);
+  await context.close();
+});

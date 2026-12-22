@@ -15,6 +15,7 @@ use serde::Deserialize;
 use super::destination::{DestinationForm, address_warnings, brokerable};
 use super::now::Ask;
 use super::query::{self, FolderRow, RequestCard};
+use super::root_query;
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
@@ -33,11 +34,11 @@ pub struct Decided {
     pub href: String,
     pub who: String,
     pub what: String,
-    pub state: &'static str,
+    pub state: String,
     pub when: String,
 }
 
-fn state_words(s: &str) -> &'static str {
+pub(super) fn state_words(s: &str) -> &'static str {
     match s {
         "approved" => "approved",
         "declined" => "declined",
@@ -64,29 +65,37 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
     }
     let pool = app.store.pool();
     let now = fmt::now_ms();
-    let asks = query::pending_requests(pool)
-        .await?
-        .iter()
-        .map(|r| Ask::new(r, now))
-        .collect();
-    let decided = query::decided_requests(pool, now - 7 * 86_400_000)
+    let asks = super::now::waiting(pool, now).await?;
+    let since = now - 7 * 86_400_000;
+    let keys = query::decided_requests(pool, since)
         .await?
         .into_iter()
         .map(|r| {
+            let at = r.decided_ms.unwrap_or(r.created_ms);
             let what = r
                 .key
                 .or(r.key_ref)
                 .or(r.service.map(|s| format!("a new key for {s}")))
                 .unwrap_or_default();
-            Decided {
+            let row = Decided {
                 href: format!("/requests/{}", r.id),
                 who: r.identity,
                 what,
-                state: state_words(&r.state),
-                when: fmt::ago(r.decided_ms.unwrap_or(r.created_ms), now),
-            }
-        })
-        .collect();
+                state: state_words(&r.state).into(),
+                when: fmt::ago(at, now),
+            };
+            (at, row)
+        });
+    let runs = root_query::decided(pool, since).await?;
+    let runs = runs.iter().map(|r| {
+        (
+            r.decided_ms.unwrap_or(r.created_ms),
+            Decided::for_run(r, now),
+        )
+    });
+    let mut decided: Vec<(i64, Decided)> = keys.chain(runs).collect();
+    decided.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let decided = decided.into_iter().map(|(_, d)| d).collect();
     page(&ListPage {
         c: chrome(&app, "Requests", "requests", &s).await?,
         halt: halt_note(&app).await,
@@ -200,7 +209,7 @@ fn lower_first(s: &str) -> String {
     }
 }
 
-fn times(n: i64) -> String {
+pub(super) fn times(n: i64) -> String {
     match n {
         1 => "once".into(),
         2 => "twice".into(),

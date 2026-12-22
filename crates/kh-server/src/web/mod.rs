@@ -21,8 +21,11 @@ use crate::auth::passkey::Passkeys;
 use crate::config::Config;
 use crate::events::Store;
 
-/// Every request body is at most 16 KiB (spec 6.2).
+/// Every request body is at most 16 KiB (spec 6.2), except where a machine's root rules are checked and signed.
 pub const BODY_LIMIT: usize = 16 * 1024;
+
+/// The limit where a body may hold a machine's whole root rules, with room for how JSON writes them.
+const RULES_BODY_LIMIT: usize = 2 * kh_core::root::policy::MAX_SECTION_BYTES;
 
 #[derive(Debug)]
 pub struct App {
@@ -129,12 +132,16 @@ pub fn router(app: AppState) -> Router {
         .merge(crate::recovery::routes())
         .merge(crate::screens::routes())
         .fallback(not_found);
-    let pages = pages
-        .layer(axum::middleware::from_fn_with_state(
-            app.clone(),
-            session::layer,
-        ))
-        .layer(RequestBodyLimitLayer::new(BODY_LIMIT));
+    let big = crate::auth::routes::big_routes().merge(crate::screens::big_routes());
+    let limited = |routes: Router<AppState>, bytes| {
+        routes
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                session::layer,
+            ))
+            .layer(RequestBodyLimitLayer::new(bytes))
+    };
+    let pages = limited(pages, BODY_LIMIT).merge(limited(big, RULES_BODY_LIMIT));
     // The agent API has no session and reads its own bodies, so its errors keep the contract's
     // shape; it shares the host check, the cookie stripping and the headers.
     pages

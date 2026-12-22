@@ -23,9 +23,10 @@
     {% if c.signed_in %}
     <nav class="kh-nav" aria-label="Main">
       <a href="/"{% if c.page == "home" %} aria-current="page"{% endif %}>Now</a>
-      <a href="/requests"{% if c.page == "requests" || c.page == "request" %} aria-current="page"{% endif %}>Requests{% if c.waiting > 0 %} <span class="kh-count" aria-label="{{ c.waiting }} waiting">{{ c.waiting }}</span>{% endif %}</a>
+      <a href="/requests"{% if c.page == "requests" || c.page == "request" || c.page == "run" %} aria-current="page"{% endif %}>Requests{% if c.waiting > 0 %} <span class="kh-count" aria-label="{{ c.waiting }} waiting">{{ c.waiting }}</span>{% endif %}</a>
       <a href="/keys"{% if c.page == "keys" || c.page == "key-new" || c.page == "key-replace" %} aria-current="page"{% endif %}>Keys</a>
       <a href="/identities"{% if c.page == "identities" || c.page == "identity" %} aria-current="page"{% endif %}>Identities</a>
+      <a href="/machines"{% if c.page == "machines" || c.page == "machine" || c.page == "machine-rules" %} aria-current="page"{% endif %}>Machines</a>
       <a href="/settings"{% if c.page == "settings" %} aria-current="page"{% endif %}>Settings</a>
     </nav>
     <button class="kh-halt" type="button" id="halt" aria-describedby="halt-hint"><span>Shut it all down</span></button>

@@ -11,6 +11,7 @@ use kh_core::model::ExposureTier;
 use serde_json::json;
 
 use super::query::{self, LoanRow, RequestRow};
+use super::root_query;
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::people;
@@ -54,6 +55,44 @@ impl Ask {
             line: bits.join(" · "),
         }
     }
+}
+
+/// Everything that waits for a person, oldest first: requests for keys and for root.
+pub async fn waiting(pool: &sqlx::SqlitePool, now: i64) -> AppResult<Vec<Ask>> {
+    let keys = query::pending_requests(pool).await?;
+    let runs = root_query::pending(pool).await?;
+    let mut all: Vec<(i64, Ask)> = keys
+        .iter()
+        .map(|r| (r.created_ms, Ask::new(r, now)))
+        .chain(runs.iter().map(|r| (r.created_ms, Ask::for_run(r, now))))
+        .collect();
+    all.sort_by_key(|(at, _)| *at);
+    Ok(all.into_iter().map(|(_, a)| a).collect())
+}
+
+/// What the AIs did last, newest first: keys used and commands run as root.
+async fn touched(pool: &sqlx::SqlitePool, limit: i64, offset: i32) -> AppResult<Vec<Feed>> {
+    let uses = query::recent_uses(pool, limit)
+        .await?
+        .into_iter()
+        .map(|u| (u.at_ms, format!("{} read {}", u.identity, u.key), u.reason));
+    let runs = root_query::started(pool, limit).await?.into_iter();
+    let runs = runs.filter_map(|r| {
+        let at = r.run.as_ref()?.started_ms;
+        let line = format!("{} ran {} as root on {}", r.identity, r.task, r.machine);
+        Some((at, line, r.reason))
+    });
+    let mut all: Vec<_> = uses.chain(runs).collect();
+    all.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+    all.truncate(usize::try_from(limit).unwrap_or(0));
+    Ok(all
+        .into_iter()
+        .map(|(at, line, claim)| Feed {
+            at: fmt::clock(at, offset),
+            line,
+            claim,
+        })
+        .collect())
 }
 
 /// A key out now.
@@ -258,11 +297,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
     let pool = app.store.pool();
     let now = fmt::now_ms();
     let offset = app.cfg.utc_offset_minutes;
-    let asks = query::pending_requests(pool)
-        .await?
-        .iter()
-        .map(|r| Ask::new(r, now))
-        .collect();
+    let asks = waiting(pool, now).await?;
     let loans = query::open_loans(pool).await?;
     let out: Vec<Out> = loans.iter().map(|l| Out::new(l, now)).collect();
     let hero_s = hero_line(&me.display_name, &loans, now);
@@ -271,15 +306,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         .iter()
         .map(|l| Back::new(l, now, offset))
         .collect();
-    let feed = query::recent_uses(pool, 12)
-        .await?
-        .into_iter()
-        .map(|u| Feed {
-            at: fmt::clock(u.at_ms, offset),
-            line: format!("{} read {}", u.identity, u.key),
-            claim: u.reason,
-        })
-        .collect();
+    let feed = touched(pool, 12, offset).await?;
     page(&NowPage {
         c: chrome(&app, "Now", "home", &s).await?,
         vault: app

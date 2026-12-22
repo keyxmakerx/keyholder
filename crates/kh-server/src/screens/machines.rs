@@ -1,0 +1,512 @@
+//! Machines with a root helper: adding and removing one, the passkeys they trust, and each machine's rules.
+//!
+//! Nothing on these pages can widen what a machine allows by itself. A machine takes on new rules or a new passkey
+//! only when the owner accepts them at its console. Decision 0003.
+
+use askama::Template;
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use kh_core::id::HostId;
+use kh_core::root::command::{Warning, base_name, check_command};
+use kh_core::root::policy::{Grant, Input, Section, Task};
+use kh_proof::enrol::fingerprint;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+use super::root_query::{self, MachineRow, RunRow};
+use super::{chrome, fmt, person_or_redirect, runs};
+use crate::auth::people;
+use crate::auth::routes::require_person;
+use crate::root::{Rules, check_newest, newest_serial, next_policy, remove_host};
+use crate::web::error::{AppError, AppResult};
+use crate::web::session::Session;
+use crate::web::{AppState, Chrome, page, see_other};
+
+/// A machine in words.
+#[derive(Debug)]
+pub struct MachineView {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    /// What its rules wait for, if anything.
+    pub rules: String,
+    /// The owner has something to do there.
+    pub needs: bool,
+    pub enrolled: bool,
+    pub low_disk: Option<String>,
+}
+
+impl MachineView {
+    fn new(m: &MachineRow, now: i64) -> Self {
+        let waits =
+            m.enrolled_at.is_some() && m.serial.is_some_and(|s| m.accepted_serial.unwrap_or(0) < s);
+        let status = match (m.enrolled_at, m.last_seen_at, m.code_until) {
+            (None, _, Some(until)) if until > now => format!(
+                "Waiting for you to type its code there. The code runs out {}.",
+                fmt::ahead(until, now)
+            ),
+            (None, _, _) => "Its code ran out. Add it again.".into(),
+            (Some(_), Some(t), _) => format!("Last heard from {}", fmt::ago(t, now)),
+            (Some(t), None, _) => {
+                format!("Added {}, not heard from since", fmt::ago(t, now))
+            }
+        };
+        let rules = match (m.serial, m.accepted_serial) {
+            (None, _) => "No rules yet, so nothing runs there.".into(),
+            (Some(s), Some(a)) if a >= s => format!("Version {s}, in force"),
+            (Some(s), _) => format!("Version {s}, not accepted at the machine yet"),
+        };
+        Self {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            status,
+            rules,
+            needs: waits || m.low_disk_at.is_some(),
+            enrolled: m.enrolled_at.is_some(),
+            low_disk: m.low_disk_at.map(|t| fmt::ago(t, now)),
+        }
+    }
+}
+
+/// An owner's passkey, as a machine's console names it.
+#[derive(Debug)]
+struct KeyView {
+    id: String,
+    owner: String,
+    nickname: String,
+    fingerprint: String,
+    state: String,
+    vouch: bool,
+}
+
+async fn keys(app: &AppState, machines: &[MachineRow]) -> AppResult<Vec<KeyView>> {
+    let pool = app.store.pool();
+    let vouched = root_query::vouched(pool).await?;
+    let mut out = Vec::new();
+    for p in people::owners(pool).await? {
+        let owner = people::get(pool, &p).await?.map(|p| p.display_name);
+        let theirs = people::passkeys_for(pool, &p).await?;
+        for k in theirs {
+            let made = time::OffsetDateTime::parse(
+                &k.created_at,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .map_or(0, |t| t.unix_timestamp() * 1000);
+            let without = machines
+                .iter()
+                .filter(|m| m.enrolled_at.is_some_and(|t| t < made))
+                .count();
+            let known = vouched.contains(&k.id);
+            let state = match (without, known) {
+                (0, _) => "Your machines learned it when you added them.".to_owned(),
+                (_, true) => "Vouched for. Run “sudo kh-hostd trust accept” on each machine that was there before it.".to_owned(),
+                (1, false) => "Newer than one of your machines, which doesn't trust it.".to_owned(),
+                (n, false) => format!("Newer than {n} of your machines, which don't trust it."),
+            };
+            out.push(KeyView {
+                fingerprint: fingerprint(&k.cred),
+                id: k.id,
+                owner: owner.clone().unwrap_or_default(),
+                nickname: k.nickname,
+                state,
+                vouch: without > 0 && !known,
+            });
+        }
+    }
+    if out.len() < 2 {
+        // A passkey can't vouch for itself.
+        out.iter_mut().for_each(|k| k.vouch = false);
+    }
+    Ok(out)
+}
+
+#[derive(Template)]
+#[template(path = "machines.html")]
+struct ListPage {
+    c: Chrome,
+    machines: Vec<MachineView>,
+    keys: Vec<KeyView>,
+    origin: String,
+}
+
+/// `GET /machines`.
+pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let now = fmt::now_ms();
+    let rows = root_query::machines(app.store.pool()).await?;
+    page(&ListPage {
+        c: chrome(&app, "Machines", "machines", &s).await?,
+        machines: rows.iter().map(|m| MachineView::new(m, now)).collect(),
+        keys: keys(&app, &rows).await?,
+        origin: app.origin.clone(),
+    })
+}
+
+/// A request on the machine's page.
+#[derive(Debug)]
+struct Asked {
+    href: String,
+    who: String,
+    task: String,
+    how: String,
+    when: String,
+}
+
+impl Asked {
+    fn new(r: &RunRow, now: i64) -> Self {
+        Self {
+            href: format!("/runs/{}", r.id),
+            who: r.identity.clone(),
+            task: r.task.clone(),
+            how: runs::how(r, now),
+            when: fmt::ago(r.created_ms, now),
+        }
+    }
+}
+
+/// Who may ask for what, in a line.
+#[derive(Debug)]
+struct MayAsk {
+    account: String,
+    identity: String,
+    tasks: String,
+    one_off: bool,
+}
+
+/// A task, in the lines the machine's page shows.
+#[derive(Debug)]
+struct TaskLine {
+    name: String,
+    title: String,
+    command: String,
+}
+
+fn command(t: &Task) -> String {
+    std::iter::once(t.program.as_str())
+        .chain(t.args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Template)]
+#[template(path = "machine.html")]
+struct ShowPage {
+    c: Chrome,
+    m: MachineView,
+    /// What the newest rules add to those in force there. The console prints the same lines, from the machine's own copy.
+    waiting: Vec<String>,
+    may_ask: Vec<MayAsk>,
+    tasks: Vec<TaskLine>,
+    alarms: Vec<String>,
+    asked: Vec<Asked>,
+    asked_line: String,
+}
+
+fn host_id(id: &str) -> AppResult<HostId> {
+    HostId::parse(id).map_err(|_| AppError::NotFound)
+}
+
+async fn section(app: &AppState, id: HostId) -> AppResult<Section> {
+    let mut conn = app.store.pool().acquire().await?;
+    kh_lend::root::newest_section(&mut conn, id)
+        .await
+        .map_err(crate::auth::lend_actions::app_error)
+}
+
+/// `GET /machines/{id}`.
+pub async fn show(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let host = host_id(&id)?;
+    let pool = app.store.pool();
+    let now = fmt::now_ms();
+    let row = root_query::machine(pool, &id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let newest = section(&app, host).await?;
+    let accepted = row.accepted_serial.unwrap_or(0);
+    let waiting = if row.enrolled_at.is_some() && row.serial.is_some_and(|s| accepted < s) {
+        // The machine drops what each newer version takes away as it hears of it, so only the rest waits.
+        let accepted_one = root_query::section(pool, &id, accepted)
+            .await?
+            .unwrap_or_else(|| Section::empty(host));
+        root_query::sections_after(pool, &id, accepted)
+            .await?
+            .iter()
+            .fold(accepted_one, |now, s| now.in_force(s))
+            .difference(&newest)
+    } else {
+        Vec::new()
+    };
+    let names: BTreeMap<String, String> = root_query::identity_names(pool)
+        .await?
+        .into_iter()
+        .collect();
+    let asked = root_query::on_machine(pool, &id).await?;
+    page(&ShowPage {
+        c: chrome(&app, row.name.clone(), "machine", &s).await?,
+        m: MachineView::new(&row, now),
+        waiting,
+        may_ask: newest
+            .accounts
+            .iter()
+            .map(|(account, g)| MayAsk {
+                account: account.clone(),
+                identity: names
+                    .get(&g.identity.to_string())
+                    .cloned()
+                    .unwrap_or_default(),
+                tasks: g.tasks.iter().cloned().collect::<Vec<_>>().join(", "),
+                one_off: g.one_off,
+            })
+            .collect(),
+        tasks: newest
+            .tasks
+            .iter()
+            .map(|(name, t)| TaskLine {
+                name: name.clone(),
+                title: t.title.clone(),
+                command: command(t),
+            })
+            .collect(),
+        alarms: newest.alarms.into_iter().collect(),
+        asked_line: runs::asked_line(asked.len()),
+        asked: asked.iter().map(|r| Asked::new(r, now)).collect(),
+    })
+}
+
+/// `POST /machines/{id}/remove`, a plain form. No passkey: it only takes access away.
+pub async fn remove(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    remove_host(&app.store, host_id(&id)?, person).await?;
+    // Agents that wait for an answer there hear that it is over.
+    if let Some(l) = &app.lending {
+        l.root_decided();
+    }
+    Ok(see_other("/machines"))
+}
+
+/// A task as the form shows it. Lists are one to a line.
+#[derive(Debug, Default)]
+struct TaskForm {
+    name: String,
+    title: String,
+    program: String,
+    args: String,
+    inputs: Vec<InputForm>,
+    env: String,
+    dir: String,
+    timeout: u32,
+}
+
+#[derive(Debug)]
+struct InputForm {
+    name: String,
+    kind: &'static str,
+    values: String,
+    min: i64,
+    max: i64,
+}
+
+impl InputForm {
+    fn new(name: &str, i: &Input) -> Self {
+        let mut f = Self {
+            name: name.to_owned(),
+            kind: "choice",
+            values: String::new(),
+            min: 0,
+            max: 100,
+        };
+        match i {
+            Input::Choice { values } => f.values = values.join("\n"),
+            Input::Int { min, max } => (f.kind, f.min, f.max) = ("int", *min, *max),
+            Input::Name {} => f.kind = "name",
+            Input::File {} => f.kind = "file",
+        }
+        f
+    }
+}
+
+impl TaskForm {
+    fn new(name: &str, t: &Task) -> Self {
+        let env: Vec<String> = t.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        Self {
+            name: name.to_owned(),
+            title: t.title.clone(),
+            program: t.program.clone(),
+            args: t.args.join("\n"),
+            inputs: t.inputs.iter().map(|(n, i)| InputForm::new(n, i)).collect(),
+            env: env.join("\n"),
+            dir: t.dir.clone(),
+            timeout: t.timeout_secs,
+        }
+    }
+}
+
+/// An account as the form shows it.
+#[derive(Debug, Default)]
+struct GrantForm {
+    account: String,
+    identity: String,
+    /// The tasks it may ask for, with a space between.
+    tasks: String,
+    one_off: bool,
+}
+
+impl GrantForm {
+    fn new(account: &str, g: &Grant) -> Self {
+        Self {
+            account: account.to_owned(),
+            identity: g.identity.to_string(),
+            tasks: g.tasks.iter().cloned().collect::<Vec<_>>().join(" "),
+            one_off: g.one_off,
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "machine_rules.html")]
+struct RulesPage {
+    c: Chrome,
+    id: String,
+    name: String,
+    serial: i64,
+    identities: Vec<(String, String)>,
+    grants: Vec<GrantForm>,
+    tasks: Vec<TaskForm>,
+    alarms: String,
+    /// One empty row of each kind, which the page copies.
+    blank_grant: [GrantForm; 1],
+    blank_task: [TaskForm; 1],
+    blank_input: [InputForm; 1],
+}
+
+/// `GET /machines/{id}/rules`.
+pub async fn rules_page(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let host = host_id(&id)?;
+    let pool = app.store.pool();
+    let row = root_query::machine(pool, &id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    // The serial first: if a policy lands in between, the check refuses this page's change.
+    let serial = newest_serial(&mut *pool.acquire().await?).await?;
+    let now = section(&app, host).await?;
+    page(&RulesPage {
+        c: chrome(&app, format!("Rules for {}", row.name), "machine-rules", &s).await?,
+        id,
+        name: row.name,
+        serial,
+        identities: root_query::identity_names(pool).await?,
+        grants: now
+            .accounts
+            .iter()
+            .map(|(a, g)| GrantForm::new(a, g))
+            .collect(),
+        tasks: now.tasks.iter().map(|(n, t)| TaskForm::new(n, t)).collect(),
+        alarms: now.alarms.into_iter().collect::<Vec<_>>().join("\n"),
+        blank_grant: [GrantForm::default()],
+        blank_task: [TaskForm {
+            dir: "/".into(),
+            timeout: 60,
+            ..TaskForm::default()
+        }],
+        blank_input: [InputForm::new("", &Input::Choice { values: Vec::new() })],
+    })
+}
+
+/// New rules for one machine, before they are signed.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    rules: Rules,
+    after: i64,
+}
+
+/// What the owner should think about for a new or changed task.
+fn task_warnings(t: &Task) -> Vec<String> {
+    let name = base_name(&t.program);
+    let found = check_command(&t.program, &t.args).unwrap_or_default();
+    let mut out = Vec::new();
+    if found.contains(&Warning::StartsPrograms) {
+        out.push(format!(
+            "{name} can start other programs, and those run as root too."
+        ));
+    }
+    if found.contains(&Warning::BringsThingsIn) {
+        out.push(format!(
+            "{name} can unpack, install or fetch things. What it brings in is not checked."
+        ));
+    }
+    if t.inputs.values().any(|i| matches!(i, Input::File {})) {
+        out.push(
+            "It uses a file that the AI writes. You read that file each time before you approve."
+                .into(),
+        );
+    }
+    out
+}
+
+/// `POST /machines/{id}/rules/check`: whether the rules are valid, and what they change. Saves nothing.
+pub async fn check(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+    Json(d): Json<Draft>,
+) -> AppResult<Response> {
+    require_person(&s)?;
+    let host = host_id(&id)?;
+    let mut conn = app.store.pool().acquire().await?;
+    check_newest(&mut conn, d.after).await?;
+    let sections = next_policy(&mut conn, &BTreeMap::from([(host, d.rules)])).await?;
+    drop(conn);
+    let (_, new) = sections
+        .into_iter()
+        .find(|(_, s)| s.host == host)
+        .ok_or(AppError::NotFound)?;
+    let old = section(&app, host).await?;
+    let lines = old.difference(&new);
+    let tasks: Vec<_> = new
+        .tasks
+        .iter()
+        .filter(|(n, t)| old.tasks.get(*n) != Some(*t))
+        .map(|(name, t)| {
+            json!({
+                "name": name, "title": t.title, "command": command(t), "warnings": task_warnings(t),
+            })
+        })
+        .collect();
+    let one_off: Vec<&String> = new
+        .accounts
+        .iter()
+        .filter(|(a, g)| g.one_off && !old.accounts.get(*a).is_some_and(|o| o.one_off))
+        .map(|(a, _)| a)
+        .collect();
+    let widens = !old.in_force(&new).difference(&new).is_empty();
+    Ok(Json(json!({
+        "changes": lines,
+        "widens": widens,
+        "tasks": tasks,
+        "one_off": one_off,
+    }))
+    .into_response())
+}

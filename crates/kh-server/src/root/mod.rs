@@ -361,14 +361,32 @@ pub struct Rules {
     pub alarms: std::collections::BTreeSet<String>,
 }
 
+/// The newest policy's serial, 0 before the first.
+pub(crate) async fn newest_serial(conn: &mut SqliteConnection) -> AppResult<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT coalesce(max(serial), 0) FROM root_policies")
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// Refuses a change that was made to an older policy than the newest.
+pub(crate) async fn check_newest(conn: &mut SqliteConnection, after: i64) -> AppResult<()> {
+    if newest_serial(conn).await? != after {
+        return Err(AppError::Conflict(
+            "The rules changed since you opened this page. Reload it and make your change again."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The whole next policy: a section for every machine in use, with `changes` in place of what those machines had.
 pub(crate) async fn next_policy(
     conn: &mut SqliteConnection,
     changes: &BTreeMap<HostId, Rules>,
 ) -> AppResult<Vec<(String, Section)>> {
-    let last: i64 = sqlx::query_scalar("SELECT coalesce(max(serial), 0) FROM root_policies")
-        .fetch_one(&mut *conn)
-        .await?;
+    let last = newest_serial(conn).await?;
     let serial = u64::try_from(last + 1).unwrap_or(1);
     let hosts: Vec<(String, String)> =
         sqlx::query_as("SELECT id, name FROM hosts WHERE removed_at IS NULL ORDER BY id")

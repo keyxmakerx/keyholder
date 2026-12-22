@@ -1,0 +1,21 @@
+<fieldset class="kh-rule" data-row="task">
+  <div class="kh-form-grid">
+    <label class="kh-field"><span class="kh-legend">Name</span><input data-f="name" type="text" class="kh-mono" maxlength="48" autocapitalize="off" spellcheck="false" value="{{ t.name }}" placeholder="restart-site"><span class="kh-hint">What the AI asks for: lower-case letters, digits and dashes.</span></label>
+    <label class="kh-field"><span class="kh-legend">Title</span><input data-f="title" type="text" maxlength="120" value="{{ t.title }}" placeholder="Restart a website"><span class="kh-hint">What your approval card calls it.</span></label>
+    <label class="kh-field kh-field--wide"><span class="kh-legend">Program</span><input data-f="program" type="text" class="kh-mono" maxlength="1024" autocapitalize="off" spellcheck="false" value="{{ t.program }}" placeholder="/usr/bin/systemctl"><span class="kh-hint">Its whole path. There is no shell, so nothing like | or &gt; works.</span></label>
+    <label class="kh-field kh-field--wide"><span class="kh-legend">Arguments, one per line</span><textarea data-f="args" rows="3" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="restart&#10;{unit}">
+{{ t.args }}</textarea><span class="kh-hint">Each line is one argument, exactly as it stands. {unit} at the end of a line is a blank that the AI fills in.</span></label>
+  </div>
+  <div class="kh-stack">
+    <span class="kh-legend">Blanks the AI fills in</span>
+    <div class="kh-stack" data-f="inputs">{% for i in t.inputs %}{% include "rules_input.html" %}{% endfor %}</div>
+    <div class="kh-row"><button type="button" class="kh-btn kh-btn--small" data-add="input">Add a blank</button></div>
+  </div>
+  <div class="kh-form-grid">
+    <label class="kh-field"><span class="kh-legend">Seconds it may run</span><input data-f="timeout" type="number" min="1" max="3600" step="1" value="{{ t.timeout }}"></label>
+    <label class="kh-field"><span class="kh-legend">Folder it runs in</span><input data-f="dir" type="text" class="kh-mono" maxlength="1024" autocapitalize="off" spellcheck="false" value="{{ t.dir }}"></label>
+    <label class="kh-field kh-field--wide"><span class="kh-legend">Variables, one per line</span><textarea data-f="env" rows="1" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="NAME=value">
+{{ t.env }}</textarea></label>
+  </div>
+  <div class="kh-row"><button type="button" class="kh-btn kh-btn--small kh-btn--quiet" data-drop>Remove this task</button></div>
+</fieldset>

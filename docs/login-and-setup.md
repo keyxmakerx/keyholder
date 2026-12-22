@@ -26,7 +26,8 @@ Each request goes through these checks, in order:
    `Origin: <KEYHOLDER_ORIGIN>`, and `Sec-Fetch-Site: same-origin` when the browser sends that header.
 3. **Credentials apart.** `/api/` requests lose their `Cookie` header; every other request loses
    `Authorization`. The API ignores cookies and the UI ignores bearer tokens.
-4. **Body size.** At most 16 KiB.
+4. **Body size.** At most 16 KiB. Two routes take 512 KiB, because a machine's root rules may be long: checking those
+   rules, and starting a step-up. Both do nothing without a signed-in person.
 5. **Session.** The cookie is `__Host-kh_session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Its value
    is 32 random bytes and only their SHA-256 is stored. Person sessions end after 30 idle minutes or 12 hours.
    Logging in, entering the setup code and finishing recovery each replace the session with a new one.
