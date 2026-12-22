@@ -244,15 +244,49 @@ pub async fn end_root_requests(
     Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
 }
 
-/// Refuses while everything is shut down. A sealed vault doesn't matter here.
-async fn not_shut_down(conn: &mut SqliteConnection) -> Result<(), LendError> {
+/// Ends every waiting root request of a machine that was removed.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn end_host_requests(
+    tx: &mut WriteTx,
+    host: HostId,
+    by: Actor,
+    now: i64,
+) -> Result<(), LendError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "UPDATE root_requests SET state = 'expired', decided_at = max(created_at, ?)
+         WHERE state = 'pending' AND host_id = ? RETURNING id",
+    )
+    .bind(now)
+    .bind(host.to_string())
+    .fetch_all(tx.conn())
+    .await?;
+    for id in &ids {
+        tx.append_event(
+            event("root.expired", by)
+                .subject(id)
+                .with("why", "the machine was removed"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Refuses while everything is shut down, or while the vault's log shows a use of Keyholder's keys that nobody
+/// approved: then someone may be inside Keyholder. A sealed vault doesn't matter here.
+async fn not_stopped(conn: &mut SqliteConnection) -> Result<(), LendError> {
     let shut: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM lending_state WHERE shut_down_at IS NOT NULL)",
     )
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
     if shut {
         return Err(LendError::Halted(Halt::ShutDown));
+    }
+    if crate::audit::halted_by_finding(conn).await? {
+        return Err(LendError::Halted(Halt::AuditMismatch));
     }
     Ok(())
 }
@@ -407,7 +441,7 @@ impl<B: Backend> Lender<B> {
                 reason: p.reason,
             });
         }
-        not_shut_down(tx.conn()).await?;
+        not_stopped(tx.conn()).await?;
         if root_request(tx.conn(), row.id).await?.is_some() {
             return Err(LendError::BadInput("that run was already asked for"));
         }
@@ -616,7 +650,7 @@ impl<B: Backend> Lender<B> {
                 reason: p.reason,
             });
         }
-        not_shut_down(conn).await?;
+        not_stopped(conn).await?;
         let doc = r
             .run_doc
             .as_deref()
@@ -689,7 +723,7 @@ impl<B: Backend> Lender<B> {
                 reason: p.reason,
             });
         }
-        not_shut_down(tx.conn()).await?;
+        not_stopped(tx.conn()).await?;
         let started: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM root_runs WHERE request_id = ?)")
                 .bind(id.to_string())

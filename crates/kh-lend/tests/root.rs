@@ -555,6 +555,26 @@ async fn pausing_and_shutting_down_stop_the_next_run() {
 }
 
 #[tokio::test]
+async fn a_use_of_the_vault_that_nobody_approved_stops_root_too() {
+    let w = World::new().await;
+    let approved = w.asked().await;
+    w.approve(approved).await.unwrap();
+    let waiting = w.asked().await;
+    let mut tx = w.lender.store().begin_write().await.unwrap();
+    sqlx::query("INSERT INTO audit_findings (at, kind, what) VALUES (1, 'read', 'a key')")
+        .execute(tx.conn())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let stopped = |r: Result<(), LendError>| {
+        assert!(matches!(r, Err(LendError::Halted(Halt::AuditMismatch))));
+    };
+    stopped(w.lender.root_start(w.host, approved).await);
+    stopped(w.approve(waiting).await.map(|_| ()));
+    stopped(w.send(&w.restart()).await.map(|_| ()));
+}
+
+#[tokio::test]
 async fn approvals_need_their_own_proof_and_run_out() {
     let w = World::new().await;
     let id = w.asked().await;

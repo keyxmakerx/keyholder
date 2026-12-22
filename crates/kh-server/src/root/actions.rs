@@ -1,0 +1,317 @@
+//! The four step-ups for root. A machine's helper checks each of these signatures itself, so they are for owners
+//! only, always need the passkey's PIN or fingerprint, and name nothing in their terms that a helper can't know.
+
+use std::collections::BTreeMap;
+
+use kh_core::id::{HostId, RootRunId};
+use kh_lend::LendError;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::SqliteConnection;
+
+use super::{Rules, add_host, check_name_free, next_policy, owner_keys, save_policy};
+use crate::auth::lend_actions::app_error;
+use crate::auth::stepup::{BoxFut, StepUpAction, StepUpCtx};
+use crate::events::{Actor, WriteTx, ev};
+use crate::util::clean_line;
+use crate::web::error::{AppError, AppResult};
+
+/// Name a machine and get its enrolment code.
+#[derive(Debug)]
+pub struct HostEnrol;
+
+fn host_name(input: &Value) -> AppResult<String> {
+    input
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_line(s, 120))
+        .ok_or_else(|| AppError::bad("Give the machine a name, up to 120 characters."))
+}
+
+impl StepUpAction for HostEnrol {
+    fn name(&self) -> &'static str {
+        "host.enrol"
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, _: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        Ok((None, json!({ "name": host_name(&input)? })))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let name = host_name(&ctx.input)?;
+            check_name_free(conn, &name).await?;
+            Ok(vec![("machine", name)])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let name = host_name(&ctx.input)?;
+            let (id, code) = add_host(tx, &name, ctx.person, proof_id).await?;
+            Ok(json!({ "host": id.to_string(), "code": code.shown().as_str() }))
+        })
+    }
+}
+
+/// Vouch for a passkey added after machines were enrolled.
+#[derive(Debug)]
+pub struct HostTrust;
+
+impl StepUpAction for HostTrust {
+    fn name(&self) -> &'static str {
+        "host.trust"
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, subject: Option<String>, _: Value) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .filter(|s| s.len() <= 64)
+            .ok_or_else(|| AppError::bad("Which passkey?"))?;
+        Ok((Some(id), json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = ctx.subject.as_deref().unwrap_or_default();
+            let key = owner_keys(conn)
+                .await?
+                .into_iter()
+                .find(|k| k.id == id)
+                .ok_or(AppError::NotFound)?;
+            Ok(vec![
+                ("passkey", key.id.clone()),
+                ("belongs_to", key.person.to_string()),
+                ("fingerprint", key.fingerprint()),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let id = ctx.subject.clone().unwrap_or_default();
+            let signer: String =
+                sqlx::query_scalar("SELECT passkey_id FROM step_up_proofs WHERE id = ?")
+                    .bind(proof_id)
+                    .fetch_one(tx.conn())
+                    .await?;
+            if signer == id {
+                return Err(AppError::Conflict(
+                    "A passkey can't vouch for itself. Use one that your machines already trust."
+                        .into(),
+                ));
+            }
+            sqlx::query(
+                "INSERT INTO host_trusts (proof_id, passkey_id, created_at) VALUES (?, ?, ?)",
+            )
+            .bind(proof_id)
+            .bind(&id)
+            .bind(kh_store::now_ms())
+            .execute(tx.conn())
+            .await?;
+            tx.append_event(ev(
+                "host.trusted",
+                Actor::Person(ctx.person),
+                Some(id),
+                json!({ "proof": proof_id, "vouched_by": signer }),
+            ))
+            .await?;
+            Ok(json!({ "next": "/settings" }))
+        })
+    }
+}
+
+/// Sign the root policy for every machine.
+#[derive(Debug)]
+pub struct RootPolicy;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyInput {
+    /// The new rules, for each machine that changes. The others keep theirs.
+    machines: BTreeMap<String, Rules>,
+}
+
+fn changes(input: &Value) -> AppResult<BTreeMap<HostId, Rules>> {
+    let i: PolicyInput = serde_json::from_value(input.clone())
+        .map_err(|_| AppError::bad("The root policy is not in the expected form."))?;
+    i.machines
+        .into_iter()
+        .map(|(id, r)| {
+            HostId::parse(&id)
+                .map(|h| (h, r))
+                .map_err(|_| AppError::NotFound)
+        })
+        .collect()
+}
+
+impl StepUpAction for RootPolicy {
+    fn name(&self) -> &'static str {
+        "root.policy"
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, _: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        changes(&input)?;
+        Ok((None, input))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let sections = next_policy(conn, &changes(&ctx.input)?).await?;
+            let Some((_, first)) = sections.first() else {
+                return Err(AppError::Conflict("Add a machine first.".into()));
+            };
+            let mut out = vec![("serial", first.serial.to_string())];
+            // One for each machine. A helper looks for its own id, and learns no other machine's name.
+            for (_, s) in &sections {
+                out.push(("section", format!("{} {}", s.host, hex::encode(s.hash()))));
+            }
+            Ok(out)
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let sections = next_policy(tx.conn(), &changes(&ctx.input)?).await?;
+            let serial = save_policy(tx, &sections, ctx.person, proof_id).await?;
+            Ok(json!({ "serial": serial }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            // Helpers waiting for news hear of the new policy.
+            if let Some(l) = &ctx.lending {
+                l.root_decided();
+            }
+            Ok(reply)
+        })
+    }
+}
+
+/// Approve one run.
+#[derive(Debug)]
+pub struct RootApprove;
+
+fn run_id(s: Option<&str>) -> AppResult<RootRunId> {
+    s.and_then(|s| RootRunId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+fn lending(ctx: &StepUpCtx) -> AppResult<&dyn crate::lending::Lending> {
+    ctx.lending
+        .as_deref()
+        .ok_or_else(|| AppError::Conflict("Keyholder isn't ready to approve this yet.".into()))
+}
+
+fn root_error(e: LendError) -> AppError {
+    match e {
+        LendError::TermsChanged => AppError::Conflict(
+            "The root policy changed since this was asked for. The AI has to ask again.".into(),
+        ),
+        LendError::RequestDecided => {
+            AppError::Conflict("This was already decided, or is over 15 minutes old.".into())
+        }
+        e => app_error(e),
+    }
+}
+
+impl StepUpAction for RootApprove {
+    fn name(&self) -> &'static str {
+        kh_lend::ROOT_APPROVE_ACTION
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, subject: Option<String>, _: Value) -> AppResult<(Option<String>, Value)> {
+        Ok((Some(run_id(subject.as_deref())?.to_string()), json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = run_id(ctx.subject.as_deref())?;
+            let (_, doc) = lending(ctx)?
+                .root_approvable(conn, id)
+                .await
+                .map_err(root_error)?;
+            Ok(vec![("run", doc.text())])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let id = run_id(ctx.subject.as_deref())?;
+            lending(ctx)?
+                .root_approve_in(tx, id, ctx.person, proof_id)
+                .await
+                .map_err(root_error)?;
+            Ok(json!({ "request": id.to_string(), "state": "approved" }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            lending(ctx)?.root_decided();
+            Ok(reply)
+        })
+    }
+}

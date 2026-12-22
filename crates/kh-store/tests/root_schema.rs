@@ -166,7 +166,7 @@ async fn enrolment_codes_are_wiped_and_used_once() {
     .await
     .unwrap();
     refused(
-        exec(&mut w.conn, "UPDATE host_codes SET failures = 0").await,
+        exec(&mut w.conn, "UPDATE host_codes SET ended_at = 1").await,
         "used once",
     );
 }

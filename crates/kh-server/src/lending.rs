@@ -11,11 +11,13 @@ use std::time::Duration;
 use kh_core::broker::Destination;
 use kh_core::desk::{Finish, Grant};
 use kh_core::event::Actor;
-use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId, UseId};
+use kh_core::id::{HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId, UseId};
+use kh_core::root::run::RunDoc;
 use kh_lend::{
     AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk, Caller,
     DrainReport, Halt, KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId,
-    RequestView, RetryInvitation, Revocation, ShutdownReport, Status, WhoAmI,
+    RequestView, RetryInvitation, Revocation, RootAsk, RootRefusal, RootResult, RootView,
+    ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use kh_vault::auditlog::{Batch, Cursor};
@@ -136,6 +138,36 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     fn broker_finish(&self, f: Finish) -> R<'_, ()>;
     /// Whether a running brokered request may go on.
     fn broker_alive(&self, use_id: UseId) -> R<'_, bool>;
+    /// A machine's helper passes on what an agent asked to run as root.
+    fn root_ask(&self, host: HostId, ask: RootAsk) -> R<'_, RootView>;
+    /// A machine's helper refused an agent itself. Always an error, for the agent.
+    fn root_refused(&self, host: HostId, refusal: RootRefusal) -> R<'_, RootView>;
+    /// Waits for a root request to be decided.
+    fn root_wait(&self, host: HostId, id: RootRunId, wait: Duration) -> R<'_, RootView>;
+    /// The agent gave up on a root request.
+    fn root_cancel(&self, host: HostId, id: RootRunId) -> R<'_, RootView>;
+    /// Records that a run is about to start.
+    fn root_start(&self, host: HostId, id: RootRunId) -> R<'_, ()>;
+    /// Records how a run ended.
+    fn root_finish(&self, host: HostId, id: RootRunId, result: RootResult) -> R<'_, ()>;
+    /// A person declines a root request.
+    fn root_decline(&self, id: RootRunId, by: PersonId) -> R<'_, ()>;
+    /// The root request a passkey is about to approve, if it can be.
+    fn root_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: RootRunId,
+    ) -> R<'a, (RootView, RunDoc)>;
+    /// The approval of a run, inside the step-up's finish transaction.
+    fn root_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: RootRunId,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()>;
+    /// Wakes the helpers that wait for news.
+    fn root_decided(&self);
     /// Expiry and the revocation queue.
     fn sweep(&self) -> R<'_, DrainReport>;
     /// Ends loans left issuing by a crash. Run once at start.
@@ -284,6 +316,46 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     }
     fn broker_alive(&self, use_id: UseId) -> R<'_, bool> {
         Box::pin(Lender::broker_alive(self, use_id))
+    }
+    fn root_ask(&self, host: HostId, ask: RootAsk) -> R<'_, RootView> {
+        Box::pin(Lender::root_ask(self, host, ask))
+    }
+    fn root_refused(&self, host: HostId, refusal: RootRefusal) -> R<'_, RootView> {
+        Box::pin(Lender::root_refused(self, host, refusal))
+    }
+    fn root_wait(&self, host: HostId, id: RootRunId, wait: Duration) -> R<'_, RootView> {
+        Box::pin(Lender::root_wait(self, host, id, wait))
+    }
+    fn root_cancel(&self, host: HostId, id: RootRunId) -> R<'_, RootView> {
+        Box::pin(Lender::root_cancel(self, host, id))
+    }
+    fn root_start(&self, host: HostId, id: RootRunId) -> R<'_, ()> {
+        Box::pin(Lender::root_start(self, host, id))
+    }
+    fn root_finish(&self, host: HostId, id: RootRunId, result: RootResult) -> R<'_, ()> {
+        Box::pin(Lender::root_finish(self, host, id, result))
+    }
+    fn root_decline(&self, id: RootRunId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::root_decline(self, id, by))
+    }
+    fn root_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: RootRunId,
+    ) -> R<'a, (RootView, RunDoc)> {
+        Box::pin(Lender::root_approvable(self, conn, id))
+    }
+    fn root_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: RootRunId,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()> {
+        Box::pin(Lender::root_approve_in(self, tx, id, by, proof_id))
+    }
+    fn root_decided(&self) {
+        Lender::root_decided(self);
     }
     fn sweep(&self) -> R<'_, DrainReport> {
         Box::pin(Lender::sweep(self))

@@ -11,13 +11,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use kh_noleak::{Harness, Shape};
 use kh_server::config::Config;
 use kh_server::web::{App, router};
+use kh_testkit::machine::{Machine, rules};
 use kh_testkit::{Agent, FakeVault, Owner, Resp, open_ceiling};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -43,6 +44,8 @@ fn contract_operations() -> BTreeSet<String> {
 struct Driver {
     h: Harness,
     called: BTreeSet<String>,
+    /// A machine's token, which no answer may hold either.
+    token: Option<String>,
 }
 
 impl Driver {
@@ -52,6 +55,10 @@ impl Driver {
             all.push_str(&format!("{k}: {}\n", String::from_utf8_lossy(v.as_bytes())));
         }
         all.push_str(&r.body);
+        assert!(
+            !self.token.as_ref().is_some_and(|t| all.contains(t)),
+            "{sink}: a machine's token"
+        );
         self.h.observe_str(sink, &all);
     }
 
@@ -117,7 +124,7 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
         .await
         .unwrap();
     let agent = Agent::new(base.clone(), &ids[0].token).unwrap();
-    let stranger = Agent::new(base, "kh_not-a-real-token-0000000000000000").unwrap();
+    let stranger = Agent::new(base.clone(), "kh_not-a-real-token-0000000000000000").unwrap();
     let id = agent.id().await.unwrap();
     owner
         .set_ceiling(&id, open_ceiling(&[], &["api_key", "login"]))
@@ -127,6 +134,7 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     let mut d = Driver {
         h,
         called: BTreeSet::new(),
+        token: None,
     };
 
     // Two new keys, stored with their approvals: an API key and a login.
@@ -373,6 +381,145 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
         d.see(&format!("{path} as a stranger"), &r);
     }
     assert_eq!(vault.reads(), 0, "the vault was read for an agent");
+
+    // A machine's root helper: every route, with a marker in an input file and in a command's output.
+    let input = d.h.plant("an input file for a root command", Shape::Secret);
+    let output = d.h.plant("a root command's output", Shape::Secret);
+    let bot = kh_core::id::IdentityId::parse(&id).unwrap();
+    let (_, r) = owner
+        .step_up("host.enrol", None, json!({ "name": "web" }), None)
+        .await
+        .unwrap();
+    let code = r.ok_json().unwrap()["code"].as_str().unwrap().to_owned();
+    let m = Machine::enrol(&base, &code).await.unwrap();
+    d.token = Some(m.token.clone());
+    let (_, _, again) = Machine::hello(&base, &code).await.unwrap();
+    d.see("POST /api/v1/root/enrol again", &again);
+    d.called.insert("POST /api/v1/root/enrol".to_owned());
+    let rules = json!({ "machines": { m.answer.host.to_string(): rules(bot, true) } });
+    let (_, r) = owner
+        .step_up("root.policy", None, rules, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let section = m.section().await.unwrap();
+    let files: BTreeMap<String, String> =
+        [("conf".to_owned(), format!("password = {}\n", input.value()))].into();
+    let doc = m
+        .document(&section, "agent", "install-conf", &[], &[], &files)
+        .unwrap();
+    let run = doc.id.to_string();
+    let ask = json!({ "run": doc.text(), "reason": REASON, "files": files });
+    let one = format!("/api/v1/root/requests/{run}");
+    let sha = "ab".repeat(32);
+    for (op, method, path, body) in [
+        (
+            "GET /api/v1/root/policy",
+            Method::GET,
+            "/api/v1/root/policy".to_owned(),
+            None,
+        ),
+        (
+            "POST /api/v1/root/report",
+            Method::POST,
+            "/api/v1/root/report".to_owned(),
+            Some(json!({ "accepted_serial": 1, "low_disk": true })),
+        ),
+        (
+            "POST /api/v1/root/requests",
+            Method::POST,
+            "/api/v1/root/requests".to_owned(),
+            Some(ask.clone()),
+        ),
+        (
+            "POST /api/v1/root/requests",
+            Method::POST,
+            "/api/v1/root/requests".to_owned(),
+            Some(ask),
+        ),
+        (
+            "GET /api/v1/root/requests/{id}",
+            Method::GET,
+            one.clone(),
+            None,
+        ),
+        (
+            "POST /api/v1/root/refusals",
+            Method::POST,
+            "/api/v1/root/refusals".to_owned(),
+            Some(json!({
+                "id": "x_01jfz3q8w2k7m4n6p8r0s2t4va", "account": "agent", "task": "one-off", "reason": REASON,
+                "rule": "path_ai_can_change",
+            })),
+        ),
+    ] {
+        d.call(&m.api, op, method, &path, body.as_ref()).await;
+    }
+    let (_, r) = owner
+        .step_up("root.approve", Some(&run), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    for (op, method, path, body) in [
+        (
+            "GET /api/v1/root/requests/{id}",
+            Method::GET,
+            one.clone(),
+            None,
+        ),
+        (
+            "POST /api/v1/root/requests/{id}/start",
+            Method::POST,
+            format!("{one}/start"),
+            Some(json!({})),
+        ),
+        (
+            "POST /api/v1/root/requests/{id}/result",
+            Method::POST,
+            format!("{one}/result"),
+            // A helper that wrongly sent the output itself: refused, and not echoed.
+            Some(json!({
+                "outcome": "exited", "exit_code": 0, "duration_ms": 1, "output_bytes": 1, "output_sha256": sha,
+                "output": output.value(),
+            })),
+        ),
+        (
+            "POST /api/v1/root/requests/{id}/result",
+            Method::POST,
+            format!("{one}/result"),
+            Some(json!({
+                "outcome": "exited", "exit_code": 0, "duration_ms": 1, "output_bytes": 1, "output_sha256": sha,
+            })),
+        ),
+        (
+            "DELETE /api/v1/root/requests/{id}",
+            Method::DELETE,
+            one.clone(),
+            None,
+        ),
+        (
+            "GET /api/v1/root/requests/{id}",
+            Method::GET,
+            one.clone(),
+            None,
+        ),
+    ] {
+        d.call(&m.api, op, method, &path, body.as_ref()).await;
+    }
+    // The agent, trying the machine's routes with its own token.
+    for path in ["/api/v1/root/policy", one.as_str()] {
+        let r = agent.call(Method::GET, path, None).await.unwrap();
+        assert_eq!(r.status, reqwest::StatusCode::UNAUTHORIZED, "{}", r.body);
+        d.see("a root route as an agent", &r);
+    }
+    d.call(
+        &agent,
+        "GET /api/v1/status",
+        Method::GET,
+        "/api/v1/status",
+        None,
+    )
+    .await;
 
     // Every operation in the contract was called.
     let ops = contract_operations();

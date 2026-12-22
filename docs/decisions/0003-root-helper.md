@@ -261,7 +261,7 @@ in the root process, and the agent's socket, gets a fuzz target.
 ## Running it
 
 1. The helper asks Keyholder to record the start. Keyholder refuses if the identity is paused, everything is shut
-   down, or the run isn't approved. No recorded start, no run.
+   down, the vault's log shows a use that nobody approved, or the run isn't approved. No recorded start, no run.
 2. It checks the account and the program again. The file, and every folder on its real path, must belong to root and be
    writable by nobody else, counting POSIX ACLs as well as mode bits. Programs on network or FUSE file systems, or on
    one the account can mount, are refused. The SHA-256 must match the run document.
@@ -324,10 +324,10 @@ Root requests get their own tables, since `requests` and `loans` need a key.
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0020 hosts and enrolment codes, 0021 policies and sections, 0022 root requests, input files and runs |
+| Migrations | 0020 hosts and enrolment codes, 0021 policies and sections, 0022 root requests, input files and runs, 0023 drops an unused column |
 | Ids | `h_` host, `x_` root request |
 | Step-ups | `host.enrol`, `host.trust`, `root.policy`, `root.approve` |
-| Events | `host.enrolled`, `host.removed`, `host.trusted`, `host.low_disk`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.cancelled`, `root.expired`, `root.started`, `root.ran` |
+| Events | `host.added`, `host.enrolled`, `host.removed`, `host.trusted`, `host.low_disk`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.cancelled`, `root.expired`, `root.started`, `root.ran` |
 | Host API | under `/api/v1/root/`, with the host's `khh_` token. An agent's `kh_` token gets a 401 there |
 
 - The helper only makes outgoing HTTPS calls, and waits on a long poll. No port is opened on the machine.

@@ -16,6 +16,14 @@
         "schema": {
           "$ref": "#/components/schemas/RequestId"
         }
+      },
+      "RootRunId": {
+        "in": "path",
+        "name": "id",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/RootRunId"
+        }
       }
     },
     "responses": {
@@ -397,6 +405,62 @@
         "required": [
           "reason",
           "message"
+        ],
+        "type": "object"
+      },
+      "Hex32": {
+        "description": "32 bytes in lower-case hex.",
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "HostEnrolled": {
+        "properties": {
+          "answer": {
+            "description": "JSON text with the machine's id and name, the origin, the passkey domain, the owners' passkeys and a random number.",
+            "type": "string"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/Hex32",
+            "description": "HMAC-SHA-256 over the helper's random number and `answer`. Check it before reading the answer."
+          }
+        },
+        "required": [
+          "answer",
+          "proof"
+        ],
+        "type": "object"
+      },
+      "HostHello": {
+        "additionalProperties": false,
+        "properties": {
+          "proof": {
+            "$ref": "#/components/schemas/Hex32",
+            "description": "HMAC-SHA-256 over `random`, with the one-time code as its key."
+          },
+          "random": {
+            "$ref": "#/components/schemas/Hex32"
+          }
+        },
+        "required": [
+          "random",
+          "proof"
+        ],
+        "type": "object"
+      },
+      "HostReport": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted_serial": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "low_disk": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted_serial",
+          "low_disk"
         ],
         "type": "object"
       },
@@ -992,6 +1056,219 @@
         ],
         "type": "object"
       },
+      "RootAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The input files by name, as text. At most 64 KiB each and 128 KiB together. No route returns them.",
+            "type": "object"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "run": {
+            "maxLength": 65536,
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "RootPolicy": {
+        "properties": {
+          "passkeys": {
+            "description": "The ids of the owners' passkeys that still exist.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "policy": {
+            "properties": {
+              "proof": {
+                "$ref": "#/components/schemas/SignedProof"
+              },
+              "section": {
+                "as the exact text that was hashed.": null,
+                "description": "This machine's own section",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "serial": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "serial",
+              "section",
+              "proof"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "trusts": {
+            "items": {
+              "properties": {
+                "passkey": {
+                  "description": "The public key an owner vouched for.",
+                  "type": "object"
+                },
+                "proof": {
+                  "$ref": "#/components/schemas/SignedProof"
+                }
+              },
+              "required": [
+                "passkey",
+                "proof"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy",
+          "passkeys",
+          "trusts"
+        ],
+        "type": "object"
+      },
+      "RootRefused": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/RootRunId"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "rule": {
+            "pattern": "^[a-z0-9_]{1,64}$",
+            "type": "string"
+          },
+          "task": {
+            "maxLength": 48,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account",
+          "task",
+          "reason",
+          "rule"
+        ],
+        "type": "object"
+      },
+      "RootRequest": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RootRunId"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/SignedProof"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "refused",
+              "cancelled",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RootResult": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exit_code": {
+            "description": "Only with `exited`.",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "exited",
+              "killed",
+              "timed_out",
+              "not_started"
+            ],
+            "type": "string"
+          },
+          "output_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_sha256": {
+            "$ref": "#/components/schemas/Hex32"
+          }
+        },
+        "required": [
+          "outcome",
+          "duration_ms",
+          "output_bytes",
+          "output_sha256"
+        ],
+        "type": "object"
+      },
+      "RootRunId": {
+        "pattern": "^x_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
+      "SignedProof": {
+        "description": "One passkey signature and what it covers.",
+        "properties": {
+          "assertion": {
+            "as JSON text.": null,
+            "description": "The browser's signed answer",
+            "type": "string"
+          },
+          "nonce": {
+            "$ref": "#/components/schemas/Hex32"
+          },
+          "passkey": {
+            "type": "string"
+          },
+          "terms": {
+            "description": "The exact text that was hashed and signed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "passkey",
+          "terms",
+          "nonce",
+          "assertion"
+        ],
+        "type": "object"
+      },
       "Status": {
         "properties": {
           "lending": {
@@ -1202,11 +1479,17 @@
         "description": "An identity's enrollment token, `kh_` followed by the token. Keyholder stores only its SHA-256. A token\nmay be bound to a source address or mesh peer; a call from elsewhere is `401`, exactly like an unknown\ntoken.\n",
         "scheme": "bearer",
         "type": "http"
+      },
+      "hostToken": {
+        "bearerFormat": "khh_",
+        "description": "The token of an enrolled machine, for its root helper only. It never crosses the network at enrolment. An\nagent's `kh_` token gets a 401 on the root routes, and this one gets a 401 on every other route.\n",
+        "scheme": "bearer",
+        "type": "http"
       }
     }
   },
   "info": {
-    "description": "This is the contract between Keyholder's server and its agents: the `kh` CLI, `kh mcp`, and anything\nelse that holds a `kh_` token. It covers spec section 7 and the v2 additions.\n\n## Rules that hold for every route\n\n- Every call except `GET /api/v1/openapi.json` takes `Authorization: Bearer kh_…`. Cookies are ignored.\n- A `kh_` token is only ever sent in that header. A token in a query string, a body or a cookie is never\n  read, and a request carrying one in the query string is refused with `400 bad_request` without being\n  logged. The server stores only a SHA-256 of each token, never the token itself.\n- Request bodies are JSON, at most 16 KiB. Unknown fields are refused with `400 bad_request`, so a client\n  typo never silently drops a limit.\n- Times are RFC 3339 in UTC with a `Z`, to the millisecond. Durations are whole seconds.\n- Ids are a type prefix plus a lower-case ULID (`k_`, `r_`, `l_`, `u_`, `i_`, `f_`). Upper case is refused.\n- Every piece of text the agent writes (key references, service names, access wanted, reasons, command\n  lines) is checked on the server. It must be one line, inside its length bounds, with no control,\n  zero-width, text-direction or private-use characters, no whitespace at either end, and no run of more than\n  three whitespace characters. A refusal names the field and the position, never the character itself.\n- Errors always have the `Error` shape, with a stable `code` to branch on and a `message` a person can read.\n- No route ever returns a stored secret value, in an answer or in an error. The no-leak suite plants\n  marker values and calls every route in this contract to prove it. `POST /api/v1/read`, which used to\n  return one, answers `410 values_not_given`.\n- Rate limits: 60 calls a minute per identity, and 10 unknown tokens per 5 minutes per address. Past either,\n  the answer is `429` with `Retry-After`. Repeated refusals raise an `api.slowed` event for the owner.\n\n## What the agent is told, and what it is not\n\nA key the identity may not ask for, a key that does not exist and a canary are indistinguishable on the\nwire. A request for any of them gets the same `403 refused` with the rule `key_not_allowed`, the same body\nshape (including the id of the refused request, which is stored in all three cases) and the same headers.\nA read naming any of them gets the same `409 no_usable_loan`. The answer never says whether a key exists.\n\nAsking for a canary, or naming one in a read, also pauses the identity, takes back every loan it holds and\ncancels its requests. The pause is written with the refusal; the take-backs are queued and run after the\nanswer is formed, so they do not change its timing. The agent learns of the trip only from its next call,\nwhich gets `403 identity_paused`.\n\n## Lending can stop\n\nWhile the vault is sealed or unreachable, after \"Shut it all down\", or while revocations are still queued,\nnothing is lent and nothing is read: those calls get `503 lending_halted`. `GET /api/v1/whoami` says\nwhether lending is open, so a client can explain itself before it asks.\n",
+    "description": "This is the contract between Keyholder's server and its agents: the `kh` CLI, `kh mcp`, and anything\nelse that holds a `kh_` token. It covers spec section 7 and the v2 additions.\n\n## Rules that hold for every route\n\n- Every call except `GET /api/v1/openapi.json` takes `Authorization: Bearer kh_…`. Cookies are ignored. The\n  routes under `/api/v1/root/` are for a machine's root helper and take that machine's `khh_…` token instead,\n  with bodies up to 512 KiB.\n- A `kh_` token is only ever sent in that header. A token in a query string, a body or a cookie is never\n  read, and a request carrying one in the query string is refused with `400 bad_request` without being\n  logged. The server stores only a SHA-256 of each token, never the token itself.\n- Request bodies are JSON, at most 16 KiB. Unknown fields are refused with `400 bad_request`, so a client\n  typo never silently drops a limit.\n- Times are RFC 3339 in UTC with a `Z`, to the millisecond. Durations are whole seconds.\n- Ids are a type prefix plus a lower-case ULID (`k_`, `r_`, `l_`, `u_`, `i_`, `f_`). Upper case is refused.\n- Every piece of text the agent writes (key references, service names, access wanted, reasons, command\n  lines) is checked on the server. It must be one line, inside its length bounds, with no control,\n  zero-width, text-direction or private-use characters, no whitespace at either end, and no run of more than\n  three whitespace characters. A refusal names the field and the position, never the character itself.\n- Errors always have the `Error` shape, with a stable `code` to branch on and a `message` a person can read.\n- No route ever returns a stored secret value, in an answer or in an error. The no-leak suite plants\n  marker values and calls every route in this contract to prove it. `POST /api/v1/read`, which used to\n  return one, answers `410 values_not_given`.\n- Rate limits: 60 calls a minute per identity, and 10 unknown tokens per 5 minutes per address. Past either,\n  the answer is `429` with `Retry-After`. Repeated refusals raise an `api.slowed` event for the owner.\n\n## What the agent is told, and what it is not\n\nA key the identity may not ask for, a key that does not exist and a canary are indistinguishable on the\nwire. A request for any of them gets the same `403 refused` with the rule `key_not_allowed`, the same body\nshape (including the id of the refused request, which is stored in all three cases) and the same headers.\nA read naming any of them gets the same `409 no_usable_loan`. The answer never says whether a key exists.\n\nAsking for a canary, or naming one in a read, also pauses the identity, takes back every loan it holds and\ncancels its requests. The pause is written with the refusal; the take-backs are queued and run after the\nanswer is formed, so they do not change its timing. The agent learns of the trip only from its next call,\nwhich gets `403 identity_paused`.\n\n## Lending can stop\n\nWhile the vault is sealed or unreachable, after \"Shut it all down\", or while revocations are still queued,\nnothing is lent and nothing is read: those calls get `503 lending_halted`. `GET /api/v1/whoami` says\nwhether lending is open, so a client can explain itself before it asks.\n",
     "license": {
       "identifier": "AGPL-3.0-only",
       "name": "AGPL-3.0-only"
@@ -1618,6 +1901,445 @@
         }
       ]
     },
+    "/api/v1/root/enrol": {
+      "post": {
+        "description": "The helper proves that it knows the code without sending it. The answer is proven by the same code, and\nboth sides work out the machine's token from it. A code works once and lasts 15 minutes.\n",
+        "operationId": "enrolHost",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostHello"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostEnrolled"
+                }
+              }
+            },
+            "description": "The machine's id, the passkey domain and the owners' public keys."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [],
+        "summary": "Enrol a machine with its one-time code",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/policy": {
+      "get": {
+        "description": "The signed list of section hashes, this machine's own section, which owner passkeys still exist, and who\nvouched for the ones added later. The helper checks every signature itself.\n",
+        "operationId": "rootPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RootPolicy"
+                }
+              }
+            },
+            "description": "The policy. `policy` is null until an owner signs one."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "The newest signed policy, for this machine",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/refusals": {
+      "post": {
+        "description": "The answer is always an error: `403 refused` once it is stored.\n",
+        "operationId": "refusedRoot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RootRefused"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RootRequest"
+                }
+              }
+            },
+            "description": "Never sent."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Record a request the helper refused itself",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/report": {
+      "post": {
+        "description": "For the machine's page. It changes nothing about what may run.\n",
+        "operationId": "hostReport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Noted."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "What the machine accepted, and whether its disk is nearly full",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/requests": {
+      "post": {
+        "description": "`run` is the run document, exactly as the helper wrote it. Keyholder checks it against the newest policy\nbefore a person sees it. A refusal is stored, and counts towards the same brakes as a key request.\n",
+        "operationId": "askRoot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RootAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RootRequest"
+                }
+              }
+            },
+            "description": "The request, now `pending`."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Pass on what an agent asked to run as root",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/requests/{id}": {
+      "delete": {
+        "description": "Works while the identity is paused.\n",
+        "operationId": "cancelRoot",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RootRequest"
+                }
+              }
+            },
+            "description": "The request, now `cancelled`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "The agent gave up waiting",
+        "tags": [
+          "root"
+        ]
+      },
+      "get": {
+        "description": "Once approved, the answer carries the owner's signature. The helper builds the signed terms from its own run\ndocument and never from this answer.\n",
+        "operationId": "getRoot",
+        "parameters": [
+          {
+            "description": "Seconds to wait for the request to be decided. 0 answers at once.",
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 30,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RootRequest"
+                }
+              }
+            },
+            "description": "The request."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Wait for a root request to be decided",
+        "tags": [
+          "root"
+        ]
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RootRunId"
+        }
+      ]
+    },
+    "/api/v1/root/requests/{id}/result": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RootRunId"
+        }
+      ],
+      "post": {
+        "description": "The output stays on the machine; only its length and SHA-256 come here. Sending the same result again is fine.\n",
+        "operationId": "finishRoot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RootResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Recorded."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Record how a run ended",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/requests/{id}/start": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RootRunId"
+        }
+      ],
+      "post": {
+        "description": "The helper starts nothing unless this succeeds. A run starts once, at most 15 minutes after it was asked for.\n",
+        "operationId": "startRoot",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Recorded."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "Record that a run is about to start",
+        "tags": [
+          "root"
+        ]
+      }
+    },
     "/api/v1/status": {
       "get": {
         "description": "Pending requests, and loans that are issuing, active or paused. Requests decided and loans ended in the\nlast hour are listed too, so `kh status` can say what just happened.\n",
@@ -1697,6 +2419,10 @@
     {
       "description": "Using a loan and giving it back.",
       "name": "loans"
+    },
+    {
+      "description": "What a machine's root helper calls, with the machine's own token. Agents never call these.",
+      "name": "root"
     },
     {
       "description": "The API document and the client hashes.",
