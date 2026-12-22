@@ -15,6 +15,7 @@ workspace = true
 sha2 = "0.11.3"
 
 [dev-dependencies]
+kh-broker = { version = "0.2.0-beta.1", path = "../kh-broker" }
 kh-cli = { version = "0.2.0-beta.1", path = "../kh-cli" }
 kh-core = { version = "0.2.0-beta.1", path = "../kh-core" }
 kh-lend = { version = "0.2.0-beta.1", path = "../kh-lend" }
@@ -30,3 +31,8 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "net"] }
 tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
 url = "2.5.9"
+base64 = "0.22.1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

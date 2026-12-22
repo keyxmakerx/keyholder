@@ -11,3 +11,4 @@ kh-proof: none it handles only passkey public keys, signed terms and signatures;
 kh-server: tests/server.rs
 kh-testkit: none test-only helpers used as a dev-dependency; never built into a shipped binary
 kh-cli: tests/kh_cli.rs
+kh-broker: tests/broker.rs
