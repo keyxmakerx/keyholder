@@ -45,7 +45,7 @@
             }
           }
         },
-        "description": "The thing exists but is not in a state that allows this. Codes:\n`request_decided` (cancel of a decided request; `request` holds it),\n`loan_ended` (return of an ended loan, or a report on a loan that ended over an hour ago; `loan` holds it),\n`already_reported` (a second report on the same loan; `loan` holds it),\n`retry_not_invited` (a `retry_of` with no open invitation for this identity),\n`no_usable_loan` (a read naming a key with no active loan with uses left),\n`loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),\n`loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).\n"
+        "description": "The thing exists but is not in a state that allows this. Codes:\n`request_decided` (cancel of a decided request; `request` holds it),\n`loan_ended` (return of an ended loan, or a report on a loan that ended over an hour ago; `loan` holds it),\n`already_reported` (a second report on the same loan; `loan` holds it),\n`retry_not_invited` (a `retry_of` with no open invitation for this identity),\n`no_usable_loan` (a read naming a key with no active loan with uses left),\n`recording_stopped` (a start on a machine that isn't known to record),\n`batch_out_of_order` (a summary whose number doesn't follow),\n`loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),\n`loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).\n"
       },
       "Forbidden": {
         "content": {
@@ -177,6 +177,100 @@
       }
     },
     "schemas": {
+      "ActivityBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "The first thing's time, in Unix milliseconds.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "more": {
+            "description": "How many starts are only in the machine's own record.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "number": {
+            "description": "Counted from 1 for each machine without gaps.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "ran": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "cut": {
+                  "description": "Whether something was left off.",
+                  "type": "boolean"
+                },
+                "line": {
+                  "description": "The arguments. The helper has removed what looks like a secret.",
+                  "maxLength": 1000,
+                  "type": "string"
+                },
+                "program": {
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "ring": {
+                  "description": "Whether this is a use of io_uring, whose work isn't recorded.",
+                  "type": "boolean"
+                },
+                "root": {
+                  "description": "Whether it ran as root for the account.",
+                  "type": "boolean"
+                },
+                "times": {
+                  "description": "How often the same thing happened in this batch.",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "at",
+                "times",
+                "account",
+                "program",
+                "line",
+                "cut",
+                "root",
+                "ring"
+              ],
+              "type": "object"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "record_sha256": {
+            "description": "Over the machine's own record for this batch, which starts with a random number.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "to": {
+            "description": "The last thing's time.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "from",
+          "to",
+          "ran",
+          "more",
+          "record_sha256"
+        ],
+        "type": "object"
+      },
       "Ceiling": {
         "description": "The most this identity may ever get. An approval above it is refused too.",
         "properties": {
@@ -329,6 +423,8 @@
                   "rate_limited",
                   "vault_failed",
                   "lending_halted",
+                  "recording_stopped",
+                  "batch_out_of_order",
                   "internal"
                 ],
                 "type": "string"
@@ -457,6 +553,29 @@
           },
           "low_disk": {
             "type": "boolean"
+          },
+          "recording": {
+            "description": "Whether what the AIs' accounts do there is recorded: `on`, or why not. Left out while the helper doesn't\nknow yet.\n",
+            "enum": [
+              "on",
+              "no_audit",
+              "off",
+              "no_daemon",
+              "locked",
+              "tasks_blind",
+              "excluded",
+              "rules",
+              "ring",
+              "ring_unknown",
+              "x32",
+              "old_process",
+              "probe",
+              "disk",
+              "lost",
+              "unsent",
+              "unclear"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -1902,6 +2021,61 @@
         }
       ]
     },
+    "/api/v1/root/activity": {
+      "post": {
+        "description": "Sent about once a minute while anything happens. The same batch may be sent again. A number that doesn't follow\nthe last one, or that belongs to another batch, is refused with `batch_out_of_order`, and the owner is alerted.\nNo route returns what is stored here.\n",
+        "operationId": "hostActivity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivityBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Stored."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "One summary of what the AIs' accounts did on the machine",
+        "tags": [
+          "root"
+        ]
+      }
+    },
     "/api/v1/root/enrol": {
       "post": {
         "description": "The helper proves that it knows the code without sending it. The answer is proven by the same code, and\nboth sides work out the machine's token from it. A code works once and lasts 15 minutes.\n",
@@ -2037,7 +2211,7 @@
     },
     "/api/v1/root/report": {
       "post": {
-        "description": "For the machine's page. It changes nothing about what may run.\n",
+        "description": "The helper sends this at least once a minute, when recording stops or works again, and right before each run.\nNothing starts as root on a machine whose last word about its recording isn't `on` or is over 5 minutes old.\nNothing else in it changes what may run.\n",
         "operationId": "hostReport",
         "requestBody": {
           "content": {
@@ -2075,7 +2249,7 @@
             "hostToken": []
           }
         ],
-        "summary": "What the machine accepted, and whether its disk is nearly full",
+        "summary": "What the machine accepted, whether its disk is nearly full, and whether it records",
         "tags": [
           "root"
         ]
@@ -2298,7 +2472,7 @@
         }
       ],
       "post": {
-        "description": "The helper starts nothing unless this succeeds. A run starts once, at most 15 minutes after it was asked for.\n",
+        "description": "The helper starts nothing unless this succeeds. A run starts once, at most 15 minutes after it was asked for,\nand only while the machine says that it records. Otherwise the code is `recording_stopped`.\n",
         "operationId": "startRoot",
         "responses": {
           "200": {

@@ -8,6 +8,9 @@
 {% if let Some(t) = m.low_disk %}
 <div class="kh-flag"><p>Its disk is nearly full, noticed {{ t }}. It runs nothing as root when it can't keep its record.</p></div>
 {% endif %}
+{% if let Some(t) = m.unrecorded %}
+<div class="kh-flag"><p>{{ t }} Nothing starts as root there until it does. This says more, on that machine: <code>sudo kh-hostd doctor</code></p></div>
+{% endif %}
 
 {% if !waiting.is_empty() %}
 <section class="kh-panel kh-panel--needs" aria-labelledby="wait-h" id="waiting">

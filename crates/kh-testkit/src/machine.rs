@@ -166,6 +166,16 @@ impl Machine {
         self.api.post("/api/v1/root/requests", &body).await
     }
 
+    /// Says how recording stands there, as a helper does every minute and before each run.
+    ///
+    /// # Errors
+    ///
+    /// The request failed.
+    pub async fn report(&self, recording: &str) -> anyhow::Result<Resp> {
+        let body = json!({ "accepted_serial": 1, "low_disk": false, "recording": recording });
+        self.api.post("/api/v1/root/report", &body).await
+    }
+
     /// Reports a run that ended by itself with `code`.
     ///
     /// # Errors

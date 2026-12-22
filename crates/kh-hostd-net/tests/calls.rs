@@ -5,6 +5,7 @@
 mod common;
 
 use common::{tls_front, world};
+use kh_core::activity::{Batch, Ran, Recording};
 use kh_core::id::RootRunId;
 use kh_hostd::netproc::{NetProcess, Source};
 use kh_hostd::service::Net;
@@ -115,8 +116,32 @@ async fn a_machine_enrols_and_takes_its_policy_over_tls() {
     let status = Call::Status {
         accepted_serial: 0,
         low_disk: false,
+        recording: Some(Recording::On),
     };
     assert!(matches!(call(&net, status).await, Reply::Done));
+    let batch = |number| Call::Activity {
+        batch: Batch {
+            number,
+            from: 1,
+            to: 1,
+            ran: vec![Ran::new(
+                1,
+                "agent",
+                "/bin/ls",
+                &["ls".to_owned()],
+                false,
+                false,
+            )],
+            more: 0,
+            record_sha256: "00".repeat(32),
+        },
+    };
+    assert!(matches!(call(&net, batch(1)).await, Reply::Done));
+    let r = call(&net, batch(3)).await;
+    assert!(
+        matches!(&r, Reply::No { code } if code == "batch_out_of_order"),
+        "{r:?}"
+    );
     let id = RootRunId::from_parts(1, [1; 10]).unwrap();
     for c in [Call::Wait { id }, Call::Start { id }, Call::Cancel { id }] {
         let r = call(&net, c).await;

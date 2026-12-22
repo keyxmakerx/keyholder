@@ -4,6 +4,7 @@
 //! confirmed at the machine, never Keyholder's word alone.
 
 pub mod actions;
+mod activity;
 pub mod api;
 
 use std::collections::BTreeMap;
@@ -156,6 +157,9 @@ pub fn watch(app: AppState) {
             tick.tick().await;
             if let Err(e) = sweep_codes(&app.store).await {
                 tracing::warn!(error = ?e, "could not end old enrolment codes");
+            }
+            if let Err(e) = activity::prune(&app.store).await {
+                tracing::warn!(error = ?e, "could not remove old activity");
             }
             let silent: Result<Option<i64>, _> = sqlx::query_scalar(
                 "SELECT max(finished_at) FROM root_runs WHERE outcome = 'unknown' AND finished_at > ?",

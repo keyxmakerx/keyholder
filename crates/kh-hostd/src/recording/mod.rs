@@ -6,6 +6,7 @@
 
 pub mod kernel;
 pub mod log;
+pub mod outbox;
 pub mod parse;
 pub mod rules;
 pub mod x32;
@@ -15,7 +16,10 @@ use crate::records;
 use crate::service::random;
 use crate::trust::TrustFile;
 use kernel::{Control, Heard, Listener, Status};
-use log::{Line, Log, now_ms};
+use kh_core::activity::{Batch, Recording};
+use kh_core::id::HostId;
+use log::{Line, now_ms};
+use outbox::Outbox;
 use parse::{Assembler, CONFIG_CHANGE, Event};
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
@@ -33,6 +37,8 @@ pub const PROBE: &str = "__probe";
 
 /// How often everything is checked when nothing happens.
 const LOOK: Duration = Duration::from_secs(30);
+/// How long a summary may wait for Keyholder before recording counts as stopped.
+const UNSENT: Duration = Duration::from_secs(60 * 60);
 /// How long the record of the helper's own program may take.
 const PROBE_TIME: Duration = Duration::from_secs(5);
 /// How long after the audit daemon's start the helper's first look still speaks for that start, in clock ticks.
@@ -121,9 +127,41 @@ pub enum Stop {
     /// The account wasn't added here.
     #[error("{0} isn't an account that was added here")]
     NoAccount(String),
+    /// Keyholder doesn't get the summaries.
+    #[error(
+        "what was recorded has waited for Keyholder for over an hour. It goes on once Keyholder has it. If Keyholder \
+         refuses it, which is in the log of the service, add this machine again: kh-hostd enrol"
+    )]
+    Unsent,
     /// Something couldn't be determined.
     #[error("whether everything is recorded can't be checked: {0}")]
     Unclear(String),
+}
+
+impl Stop {
+    /// What Keyholder is told. `None` before the first check, which says nothing yet.
+    #[must_use]
+    pub const fn code(&self) -> Option<Recording> {
+        Some(match self {
+            Self::Starting | Self::NoAccount(_) => return None,
+            Self::NoAudit(_) => Recording::NoAudit,
+            Self::Off => Recording::Off,
+            Self::NoDaemon => Recording::NoDaemon,
+            Self::Locked => Recording::Locked,
+            Self::TasksBlind => Recording::TasksBlind,
+            Self::Excluded => Recording::Excluded,
+            Self::Rules(_) => Recording::Rules,
+            Self::Ring(_) => Recording::Ring,
+            Self::RingUnknown => Recording::RingUnknown,
+            Self::X32 => Recording::X32,
+            Self::OldProcess { .. } => Recording::OldProcess,
+            Self::Probe(_) => Recording::Probe,
+            Self::Disk(_) => Recording::Disk,
+            Self::Lost => Recording::Lost,
+            Self::Unsent => Recording::Unsent,
+            Self::Unclear(_) => Recording::Unclear,
+        })
+    }
 }
 
 fn unclear(e: impl std::fmt::Display) -> Stop {
@@ -145,6 +183,20 @@ pub trait Ready: std::fmt::Debug + Send + Sync {
     ///
     /// Why recording didn't work.
     fn last(&self) -> Result<(), Stop>;
+
+    /// The oldest summary that this Keyholder doesn't have yet.
+    ///
+    /// # Errors
+    ///
+    /// It can't be read.
+    fn unsent(&self, to: HostId) -> io::Result<Option<Batch>>;
+
+    /// That Keyholder has this one now.
+    ///
+    /// # Errors
+    ///
+    /// It can't be removed here. Then it is sent again.
+    fn delivered(&self, to: HostId, number: u64) -> io::Result<()>;
 }
 
 /// Where the recorder has its things.
@@ -193,6 +245,8 @@ struct Told {
     ended: Option<String>,
     /// The rules or settings have changed.
     changed: bool,
+    /// There is something to tell Keyholder.
+    tell: bool,
 }
 
 #[derive(Debug, Default)]
@@ -204,6 +258,12 @@ struct Shared {
 impl Shared {
     fn told(&self) -> MutexGuard<'_, Told> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Something is there for Keyholder.
+    fn tell(&self) {
+        self.told().tell = true;
+        self.news.notify_all();
     }
 }
 
@@ -366,7 +426,7 @@ pub struct Recorder {
     looking: Mutex<Looking>,
     /// `Ok` while recording works.
     state: Mutex<Result<(), Stop>>,
-    log: Arc<Mutex<Log>>,
+    log: Arc<Mutex<Outbox>>,
 }
 
 impl Recorder {
@@ -376,7 +436,7 @@ impl Recorder {
     ///
     /// The folder for the records can't be made.
     pub fn start(places: Places, trust: TrustFile) -> io::Result<Arc<Self>> {
-        let log = Arc::new(Mutex::new(Log::open(&places.log)?));
+        let log = Arc::new(Mutex::new(Outbox::open(&places.log)?));
         let r = Arc::new(Self {
             places,
             trust,
@@ -389,7 +449,7 @@ impl Recorder {
         Ok(r)
     }
 
-    fn log(&self) -> MutexGuard<'_, Log> {
+    fn log(&self) -> MutexGuard<'_, Outbox> {
         self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -439,6 +499,28 @@ impl Recorder {
         }
     }
 
+    /// Waits until there is something to tell Keyholder, at most this long.
+    pub fn wait(&self, most: Duration) {
+        let t = self.shared.told();
+        let (mut t, _) = self
+            .shared
+            .news
+            .wait_timeout_while(t, most, |t| !t.tell)
+            .unwrap_or_else(PoisonError::into_inner);
+        t.tell = false;
+    }
+
+    /// Makes a summary of what was recorded until now, without waiting for its minute to be over.
+    ///
+    /// # Errors
+    ///
+    /// It can't be written. What was in it is only in the record then.
+    pub fn settle(&self) -> io::Result<()> {
+        let r = self.log().close();
+        self.shared.tell();
+        r
+    }
+
     /// Whether recording worked at the last check.
     ///
     /// # Errors
@@ -476,10 +558,11 @@ impl Recorder {
                 }
             };
             let mut log = self.log();
-            if let Err(e) = log.add(&line).and_then(|()| log.sync()) {
+            if let Err(e) = log.add(&line).and_then(|()| log.sync().map(|_| ())) {
                 eprintln!("kh-hostd: the records can't be written: {e}");
             }
             state.clone_from(found);
+            self.shared.tell();
         }
         let boot = l.boot.get_or_insert_default();
         boot.looked = now_ticks() / TICKS;
@@ -498,8 +581,11 @@ impl Recorder {
             read_or_empty("/etc/subuid").map_err(unclear)?,
             read_or_empty("/etc/subgid").map_err(unclear)?,
         );
-        let all = self.trust.with(|t| t.accounts().clone()).map_err(unclear)?;
-        Ok(all
+        let (host, all) = self
+            .trust
+            .with(|t| (t.host(), t.accounts().clone()))
+            .map_err(unclear)?;
+        let all: Vec<Account> = all
             .into_iter()
             .map(|(name, uid)| Account {
                 uids: ranges(&subuid, &name, uid),
@@ -507,7 +593,11 @@ impl Recorder {
                 name,
                 uid,
             })
-            .collect())
+            .collect();
+        self.log()
+            .belongs(host, &all)
+            .map_err(|e| Stop::Disk(e.to_string()))?;
+        Ok(all)
     }
 
     fn check(&self, l: &mut Looking, only: Option<&str>) -> Result<(), Stop> {
@@ -588,6 +678,9 @@ impl Recorder {
         self.losses(boot, control.status().map_err(no_audit)?)?;
         if is_lost(&self.places).map_err(unclear)? {
             return Err(Stop::Lost);
+        }
+        if self.log().waits().is_some_and(|w| w > UNSENT) {
+            return Err(Stop::Unsent);
         }
         Ok(())
     }
@@ -714,10 +807,24 @@ impl Ready for Recorder {
             found => found,
         }
     }
+
+    fn unsent(&self, to: HostId) -> io::Result<Option<Batch>> {
+        self.log().next(to)
+    }
+
+    fn delivered(&self, to: HostId, number: u64) -> io::Result<()> {
+        self.log().delivered(to, number)?;
+        if self.state() == Err(Stop::Unsent) {
+            // Look again soon.
+            self.shared.told().changed = true;
+            self.shared.news.notify_all();
+        }
+        Ok(())
+    }
 }
 
 /// Reads records until that fails, and returns why.
-fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Log>) -> io::Error {
+fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>) -> io::Error {
     let lock = || log.lock().unwrap_or_else(PoisonError::into_inner);
     let kept = |r: io::Result<()>| {
         let mut t = shared.told();
@@ -761,7 +868,10 @@ fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Log>) -> io::Error {
         if synced.elapsed() >= Duration::from_secs(1) {
             synced = Instant::now();
             let r = lock().sync();
-            kept(r);
+            if matches!(r, Ok(true)) {
+                shared.tell();
+            }
+            kept(r.map(|_| ()));
         }
     }
 }

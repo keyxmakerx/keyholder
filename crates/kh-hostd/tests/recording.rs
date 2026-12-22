@@ -155,6 +155,18 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     // The helper's own test isn't in the record.
     assert!(!lines(&places.log).iter().any(|l| l["args"][1] == "__probe"));
 
+    // What goes to Keyholder about it.
+    r.settle().unwrap();
+    let batch = r.unsent(host(1)).unwrap().unwrap();
+    batch.check().unwrap();
+    let row = |what: &str| batch.ran.iter().find(|r| r.line.contains(what)).unwrap();
+    let odd = row("two words");
+    assert_eq!((odd.account.as_str(), odd.root), ("nobody", false));
+    let root = row("for-the-account");
+    assert_eq!((root.account.as_str(), root.root), ("nobody", true));
+    r.delivered(host(1), batch.number).unwrap();
+    assert_eq!(r.unsent(host(1)).unwrap(), None);
+
     // Rules that hide things, in front of the helper's or for all new processes. The first is put right.
     {
         let _hide = Rule::add("-A", &["never,exit", "-F", "uid=65534"]);

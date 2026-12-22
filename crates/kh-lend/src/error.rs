@@ -145,6 +145,11 @@ pub enum LendError {
     /// Lending is stopped.
     #[error("{}", .0.message())]
     Halted(Halt),
+    /// The machine says that recording has stopped there, or hasn't said lately that it works.
+    #[error(
+        "what the accounts on this machine do isn't known to be recorded, so nothing starts there"
+    )]
+    NotRecorded,
     /// An approver's terms were refused.
     #[error("{0}")]
     Approval(ApprovalError),
@@ -187,6 +192,7 @@ impl LendError {
             Self::NoDestination => "no_destination",
             Self::RequestNotAllowed(d) => d.rule(),
             Self::Halted(_) => "lending_halted",
+            Self::NotRecorded => "recording_stopped",
             Self::Vault(_) => "vault_failed",
             Self::Store(_) => "internal",
         }
@@ -211,6 +217,7 @@ impl LendError {
             | Self::NoUsableLoan
             | Self::NoDestination
             | Self::LoanNotUsable
+            | Self::NotRecorded
             | Self::LoanPaused { .. } => 409,
             Self::InvalidText { .. } => 422,
             Self::Vault(_) => 502,

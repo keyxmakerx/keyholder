@@ -468,9 +468,11 @@ paths:
     post:
       tags: [root]
       operationId: hostReport
-      summary: What the machine accepted, and whether its disk is nearly full
+      summary: What the machine accepted, whether its disk is nearly full, and whether it records
       description: |
-        For the machine's page. It changes nothing about what may run.
+        The helper sends this at least once a minute, when recording stops or works again, and right before each run.
+        Nothing starts as root on a machine whose last word about its recording isn't `on` or is over 5 minutes old.
+        Nothing else in it changes what may run.
       security:
         - hostToken: []
       requestBody:
@@ -492,6 +494,43 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/activity:
+    post:
+      tags: [root]
+      operationId: hostActivity
+      summary: One summary of what the AIs' accounts did on the machine
+      description: |
+        Sent about once a minute while anything happens. The same batch may be sent again. A number that doesn't follow
+        the last one, or that belongs to another batch, is refused with `batch_out_of_order`, and the owner is alerted.
+        No route returns what is stored here.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivityBatch"
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/requests:
     post:
@@ -633,7 +672,8 @@ paths:
       operationId: startRoot
       summary: Record that a run is about to start
       description: |
-        The helper starts nothing unless this succeeds. A run starts once, at most 15 minutes after it was asked for.
+        The helper starts nothing unless this succeeds. A run starts once, at most 15 minutes after it was asked for,
+        and only while the machine says that it records. Otherwise the code is `recording_stopped`.
       security:
         - hostToken: []
       responses:
@@ -787,6 +827,8 @@ components:
         `already_reported` (a second report on the same loan; `loan` holds it),
         `retry_not_invited` (a `retry_of` with no open invitation for this identity),
         `no_usable_loan` (a read naming a key with no active loan with uses left),
+        `recording_stopped` (a start on a machine that isn't known to record),
+        `batch_out_of_order` (a summary whose number doesn't follow),
         `loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),
         `loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).
       content:
@@ -909,6 +951,61 @@ components:
       properties:
         accepted_serial: { type: integer, minimum: 0 }
         low_disk: { type: boolean }
+        recording:
+          type: string
+          description: |
+            Whether what the AIs' accounts do there is recorded: `on`, or why not. Left out while the helper doesn't
+            know yet.
+          enum:
+            - "on"
+            - no_audit
+            - "off"
+            - no_daemon
+            - locked
+            - tasks_blind
+            - excluded
+            - rules
+            - ring
+            - ring_unknown
+            - x32
+            - old_process
+            - probe
+            - disk
+            - lost
+            - unsent
+            - unclear
+    ActivityBatch:
+      type: object
+      additionalProperties: false
+      required: [number, from, to, ran, more, record_sha256]
+      properties:
+        number: { type: integer, minimum: 1, description: Counted from 1 for each machine without gaps. }
+        from: { type: integer, minimum: 0, description: "The first thing's time, in Unix milliseconds." }
+        to: { type: integer, minimum: 0, description: "The last thing's time." }
+        ran:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, times, account, program, line, cut, root, ring]
+            properties:
+              at: { type: integer, minimum: 0 }
+              times: { type: integer, minimum: 1, description: How often the same thing happened in this batch. }
+              account: { type: string, minLength: 1, maxLength: 64 }
+              program: { type: string, maxLength: 300 }
+              line:
+                type: string
+                maxLength: 1000
+                description: The arguments. The helper has removed what looks like a secret.
+              cut: { type: boolean, description: Whether something was left off. }
+              root: { type: boolean, description: Whether it ran as root for the account. }
+              ring: { type: boolean, description: "Whether this is a use of io_uring, whose work isn't recorded." }
+        more: { type: integer, minimum: 0, description: How many starts are only in the machine's own record. }
+        record_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Over the machine's own record for this batch, which starts with a random number.
     RootAsk:
       type: object
       additionalProperties: false
@@ -1546,6 +1643,8 @@ components:
                 - rate_limited
                 - vault_failed
                 - lending_halted
+                - recording_stopped
+                - batch_out_of_order
                 - internal
             message:
               type: string

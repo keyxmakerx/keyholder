@@ -16,7 +16,7 @@
       {% for m in machines %}
       <tr{% if m.needs %} class="kh-needs"{% endif %}>
         <th scope="row"><a href="/machines/{{ m.id }}">{{ m.name }}</a></th>
-        <td>{{ m.status }}{% if let Some(t) = m.low_disk %} Its disk is nearly full, noticed {{ t }}.{% endif %}</td>
+        <td>{{ m.status }}{% if let Some(t) = m.low_disk %} Its disk is nearly full, noticed {{ t }}.{% endif %}{% if let Some(t) = m.unrecorded %} {{ t }}{% endif %}</td>
         <td>{% if m.enrolled %}{{ m.rules }}{% endif %}</td>
       </tr>
       {% endfor %}
