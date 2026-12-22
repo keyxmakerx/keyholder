@@ -109,8 +109,9 @@ reports a change of rules, and right before each root run and each folder loan:
   `kernel.io_uring_group`. `kh-hostd doctor` prints the file to put in `/etc/sysctl.d`. A kernel without this setting,
   which came with Linux 6.6, counts as "not off", and `doctor` says so;
 - **the kernel doesn't run x32 programs.** x32 is a second set of 64-bit system calls on Intel and AMD, with numbers
-  that audit rules can't name. Distributions leave it out or keep it off. The helper tries, by starting a tiny x32
-  program that only exits;
+  that audit rules can't name. Distributions leave it out, or keep it off as Debian does. The helper tries, by starting
+  a tiny x32 program that only exits, as `nobody`. It counts as off only if the kernel doesn't know such programs, or
+  answers that it doesn't know the call. Anything unexpected counts as on;
 - the account has no process from before auditing was first turned on, or from before `io_uring` was turned off. The
   kernel never records what the first kind does itself, and the second may still hold a ring that works. The owner
   ends them or restarts the machine. The kernel doesn't say since when it records everything. The helper takes the

@@ -9,7 +9,7 @@ mod common;
 
 use common::{Key, ORIGIN, copy, host, root, safe_dir};
 use kh_hostd::recording::kernel::{Control, Heard, Listener};
-use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, resume};
+use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, resume, x32};
 use kh_hostd::trust::{Trust, TrustFile};
 use kh_proof::enrol::Answer;
 use std::fs;
@@ -123,6 +123,8 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
         boot: dir.path().join("recording.json"),
         probe,
     };
+    // The kernels that this runs on have x32 off or left out. One where it is on can't be used for this test.
+    assert!(!x32::is_on(&places.probe).unwrap());
     let r = Recorder::start(places.clone(), trust.clone()).unwrap();
     assert_eq!(r.state(), Err(Stop::Starting));
     assert!(last_found(&places).unwrap().is_some());

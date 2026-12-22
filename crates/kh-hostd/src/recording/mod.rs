@@ -154,7 +154,7 @@ pub struct Places {
     pub log: PathBuf,
     /// What is only true until the next boot.
     pub boot: PathBuf,
-    /// The program for the test: `kh-hostd` itself, where any account may start it.
+    /// The program for the tests: `kh-hostd` itself, where any account may start it.
     pub probe: PathBuf,
 }
 
@@ -661,7 +661,7 @@ impl Recorder {
         }
         let on = match *x32 {
             Some(on) => on,
-            None => *x32.insert(x32::is_on().map_err(unclear)?),
+            None => *x32.insert(x32::is_on(&self.places.probe).map_err(unclear)?),
         };
         if on {
             return Err(Stop::X32);

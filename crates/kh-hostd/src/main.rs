@@ -77,6 +77,13 @@ fn main() -> ExitCode {
     if args.peek().is_some_and(|a| a == kh_hostd::start::WORD) {
         return kh_hostd::start::main(args.skip(1));
     }
+    // Started as nobody, only to see what the kernel does with x32 programs.
+    if args
+        .peek()
+        .is_some_and(|a| a == kh_hostd::recording::x32::WORD)
+    {
+        return kh_hostd::recording::x32::main();
+    }
     // Started as an AI's account, only to see whether that is recorded.
     if args.peek().is_some_and(|a| a == kh_hostd::recording::PROBE) {
         return ExitCode::SUCCESS;
