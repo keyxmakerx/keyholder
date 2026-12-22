@@ -1,6 +1,7 @@
 //! The audit rules that the helper puts in the kernel, in the kernel's own form (`struct audit_rule_data`).
 
-use super::parse::{KEY_COMMAND, KEY_RING};
+use super::parse::{KEY_COMMAND, KEY_FILE, KEY_RING};
+use kh_core::id::FolderLoanId;
 
 const LIST_EXIT: u32 = 4;
 const LIST_EXCLUDE: u32 = 5;
@@ -16,6 +17,8 @@ const LOGIN_UID: u32 = 9;
 const ARCH: u32 = 11;
 const MESSAGE: u32 = 12;
 const SUCCESS: u32 = 104;
+const PERM: u32 = 106;
+const DIR: u32 = 107;
 const KEY: u32 = 210;
 
 const EQUAL: u32 = 0x4000_0000;
@@ -38,27 +41,58 @@ const CALLS: &[Calls] = &[(0xC000_00B7, 221, 281), (0x4000_0028, 11, 387)];
 /// `symlinkat` and `linkat`.
 const RING_CALLS: &[u32] = &[18, 28, 35, 36, 37, 38, 39];
 
+/// Every system call, in the form that the kernel lists: the last 16 bits stand for classes of calls, which the kernel
+/// writes out.
+const EVERY_CALL: [u32; 64] = {
+    let mut m = [u32::MAX; 64];
+    m[63] = 0xFFFF;
+    m
+};
+/// Writing, reading, and changing rights. Starting a program is left to the rules for programs, since the first rule
+/// that matches is the only one that counts.
+const USES: u32 = 2 | 4 | 8;
+
 /// One rule, as the kernel lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule(Vec<u8>);
 
 impl Rule {
     fn new(list: u32, calls: &[u32], fields: &[(u32, u32, u32)], key: &str) -> Self {
+        let mut mask = [0_u32; 64];
+        for c in calls {
+            mask[(*c / 32) as usize] |= 1 << (c % 32);
+        }
+        Self::with(list, &mask, None, fields, key)
+    }
+
+    fn with(
+        list: u32,
+        mask: &[u32; 64],
+        dir: Option<&str>,
+        fields: &[(u32, u32, u32)],
+        key: &str,
+    ) -> Self {
         let mut words = vec![0_u32; FIXED_BYTES / 4];
-        let key_len = u32::try_from(key.len()).unwrap_or(0);
+        let len = |t: &str| u32::try_from(t.len()).unwrap_or(0);
+        // The texts follow the numbers, in the order of their fields.
+        let all: Vec<(u32, u32, u32)> = dir
+            .map(|d| (DIR, EQUAL, len(d)))
+            .into_iter()
+            .chain(fields.iter().copied())
+            .chain([(KEY, EQUAL, len(key))])
+            .collect();
         words[0] = list;
         words[1] = ALWAYS;
-        words[2] = u32::try_from(fields.len() + 1).unwrap_or(0);
-        for c in calls {
-            words[3 + (*c / 32) as usize] |= 1 << (c % 32);
-        }
-        for (i, (field, op, value)) in fields.iter().chain(&[(KEY, EQUAL, key_len)]).enumerate() {
+        words[2] = u32::try_from(all.len()).unwrap_or(0);
+        words[3..67].copy_from_slice(mask);
+        for (i, (field, op, value)) in all.iter().enumerate() {
             words[67 + i] = *field;
             words[67 + FIELDS + i] = *value;
             words[67 + 2 * FIELDS + i] = *op;
         }
-        words[67 + 3 * FIELDS] = key_len;
+        words[67 + 3 * FIELDS] = dir.map_or(0, len) + len(key);
         let mut b: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        b.extend(dir.unwrap_or_default().as_bytes());
         b.extend(key.as_bytes());
         Self(b)
     }
@@ -110,9 +144,13 @@ impl Rule {
     #[must_use]
     pub fn is_ours(&self) -> bool {
         let text = self.0.get(FIXED_BYTES..).unwrap_or_default();
-        [KEY_COMMAND, KEY_RING]
-            .iter()
-            .any(|k| text.ends_with(k.as_bytes()))
+        // The key is the last text of every rule that the helper makes.
+        let len = self.fields().find(|(f, ..)| *f == KEY).map(|(.., v)| v);
+        let key = len.and_then(|l| text.get(text.len().checked_sub(l as usize)?..));
+        key.is_some_and(|k| {
+            [KEY_COMMAND, KEY_RING].iter().any(|w| k == w.as_bytes())
+                || k.starts_with(KEY_FILE.as_bytes())
+        })
     }
 
     /// Whether it can keep new processes from ever being recorded.
@@ -133,17 +171,37 @@ impl Rule {
     }
 }
 
-/// The rules for one account, with the uid ranges that its containers may use.
-#[must_use]
-pub fn wanted(uid: u32, ranges: &[(u32, u32)]) -> Vec<Rule> {
+/// Whom the rules for one account are about: what runs as it or as one of its containers' uids, and what was started
+/// from its login.
+fn whom(uid: u32, ranges: &[(u32, u32)]) -> Vec<Vec<(u32, u32, u32)>> {
     let mut who = vec![vec![(UID, EQUAL, uid)], vec![(LOGIN_UID, EQUAL, uid)]];
     who.extend(
         ranges
             .iter()
             .map(|(from, to)| vec![(UID, AT_LEAST, *from), (UID, AT_MOST, *to)]),
     );
+    who
+}
+
+/// The rules for what one account does with the files of a folder that is lent to it.
+#[must_use]
+pub fn for_folder(uid: u32, ranges: &[(u32, u32)], loan: FolderLoanId, path: &str) -> Vec<Rule> {
+    let key = format!("{KEY_FILE}{loan}");
+    whom(uid, ranges)
+        .into_iter()
+        .map(|mut w| {
+            w.splice(0..0, [(PERM, EQUAL, USES)]);
+            w.push((SUCCESS, EQUAL, 1));
+            Rule::with(LIST_EXIT, &EVERY_CALL, Some(path), &w, &key)
+        })
+        .collect()
+}
+
+/// The rules for one account, with the uid ranges that its containers may use.
+#[must_use]
+pub fn wanted(uid: u32, ranges: &[(u32, u32)]) -> Vec<Rule> {
     let mut all = Vec::new();
-    for w in who {
+    for w in whom(uid, ranges) {
         for (arch, execve, execveat) in CALLS {
             // The kernel wants the architecture before what depends on it.
             let mut fields = vec![(ARCH, EQUAL, *arch)];
@@ -218,7 +276,12 @@ mod tests {
 
     #[test]
     fn a_listed_rule_reads_back() {
-        for r in wanted(7, &[]) {
+        let loan = FolderLoanId::from_parts(1, [1; 10]).unwrap();
+        for r in wanted(7, &[])
+            .into_iter()
+            .chain(for_folder(7, &[(9, 10)], loan, "/srv/site"))
+        {
+            assert!(r.is_ours());
             assert_eq!(Rule::listed(r.bytes()), Some(r.clone()));
             assert_eq!(Rule::listed(&r.bytes()[..r.bytes().len() - 1]), None);
             assert_eq!(&r.in_front()[4..], &r.bytes()[4..]);

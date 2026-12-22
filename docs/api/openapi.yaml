@@ -1237,7 +1237,7 @@ components:
     ActivityBatch:
       type: object
       additionalProperties: false
-      required: [number, from, to, ran, more, record_sha256]
+      required: [number, from, to, ran, more, files, more_files, record_sha256]
       properties:
         number: { type: integer, minimum: 1, description: Counted from 1 for each machine without gaps. }
         from: { type: integer, minimum: 0, description: "The first thing's time, in Unix milliseconds." }
@@ -1262,6 +1262,27 @@ components:
               root: { type: boolean, description: Whether it ran as root for the account. }
               ring: { type: boolean, description: "Whether this is a use of io_uring, whose work isn't recorded." }
         more: { type: integer, minimum: 0, description: How many starts are only in the machine's own record. }
+        files:
+          type: array
+          maxItems: 500
+          description: What was done with files in lent folders.
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, times, account, loan, action, path, to, program, size, cut, root]
+            properties:
+              at: { type: integer, minimum: 0 }
+              times: { type: integer, minimum: 1 }
+              account: { type: [string, "null"], maxLength: 64, description: Null if no record says who it was. }
+              loan: { $ref: "#/components/schemas/FolderLoanId" }
+              action: { type: string, enum: [read, created, written, renamed, deleted, rights, unchecked] }
+              path: { type: string, maxLength: 500, description: From the lent folder. }
+              to: { type: [string, "null"], maxLength: 500, description: The new name, only with `renamed`. }
+              program: { type: string, maxLength: 300 }
+              size: { type: [integer, "null"], minimum: 0, description: "In bytes, if it was looked at afterwards." }
+              cut: { type: boolean }
+              root: { type: boolean }
+        more_files: { type: integer, minimum: 0, description: How many uses of files are only in the machine's own record. }
         record_sha256:
           type: string
           pattern: "^[0-9a-f]{64}$"

@@ -188,6 +188,93 @@
       "ActivityBatch": {
         "additionalProperties": false,
         "properties": {
+          "files": {
+            "description": "What was done with files in lent folders.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account": {
+                  "description": "Null if no record says who it was.",
+                  "maxLength": 64,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "action": {
+                  "enum": [
+                    "read",
+                    "created",
+                    "written",
+                    "renamed",
+                    "deleted",
+                    "rights",
+                    "unchecked"
+                  ],
+                  "type": "string"
+                },
+                "at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "cut": {
+                  "type": "boolean"
+                },
+                "loan": {
+                  "$ref": "#/components/schemas/FolderLoanId"
+                },
+                "path": {
+                  "description": "From the lent folder.",
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                "program": {
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "root": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "description": "In bytes, if it was looked at afterwards.",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "times": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "to": {
+                  "description": "The new name",
+                  "maxLength": 500,
+                  "only with `renamed`.": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "at",
+                "times",
+                "account",
+                "loan",
+                "action",
+                "path",
+                "to",
+                "program",
+                "size",
+                "cut",
+                "root"
+              ],
+              "type": "object"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
           "from": {
             "description": "The first thing's time, in Unix milliseconds.",
             "minimum": 0,
@@ -195,6 +282,11 @@
           },
           "more": {
             "description": "How many starts are only in the machine's own record.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "more_files": {
+            "description": "How many uses of files are only in the machine's own record.",
             "minimum": 0,
             "type": "integer"
           },
@@ -275,6 +367,8 @@
           "to",
           "ran",
           "more",
+          "files",
+          "more_files",
           "record_sha256"
         ],
         "type": "object"

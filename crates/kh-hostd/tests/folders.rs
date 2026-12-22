@@ -14,7 +14,7 @@ use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::acl::Rights;
 use kh_hostd::folders::holders::{Uids, only};
-use kh_hostd::folders::keeper::{Keeper, NoWatch};
+use kh_hostd::folders::keeper::{Keeper, Watch};
 use kh_hostd::folders::survey::{Found, Refusal, check_not_run, reachable, survey};
 use kh_hostd::folders::walk::{Names, Order, Seen, open_inside, open_real, walk};
 use kh_hostd::folders::{Folders, Loan, OpenError, Undo};
@@ -24,6 +24,7 @@ use rustix::fs::{CWD, FileType, Mode};
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -786,6 +787,22 @@ fn close_at_console(place: &Place) {
         to: &mut io::sink(),
     };
     c.folder_close(place).unwrap();
+}
+
+/// Watches nothing, so nothing can be lent with it.
+#[derive(Debug)]
+struct NoWatch;
+
+impl Watch for NoWatch {
+    fn watch(&self, _: &FolderDoc, _: &OwnedFd) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn settle(&self, _: FolderLoanId) -> io::Result<()> {
+        Ok(())
+    }
+    fn unwatch(&self, _: FolderLoanId) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[test]

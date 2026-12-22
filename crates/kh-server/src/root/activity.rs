@@ -173,11 +173,12 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         return Ok(Taken::No { tell });
     }
     let listed: u64 = b.ran.iter().map(|r| u64::from(r.times)).sum();
+    let uses: u64 = b.files.iter().map(|f| u64::from(f.times)).sum();
     let record = hex::decode(&b.record_sha256).unwrap_or_default();
     sqlx::query(
         "INSERT INTO activity_batches
-             (host_id, number, received_at, from_at, to_at, starts, more, sha256, record_sha256)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (host_id, number, received_at, from_at, to_at, starts, more, file_uses, more_files, sha256, record_sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(number)
@@ -186,6 +187,8 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     .bind(int(b.to))
     .bind(int(listed))
     .bind(int(b.more))
+    .bind(int(uses))
+    .bind(int(b.more_files))
     .bind(&sha256[..])
     .bind(record)
     .execute(tx.conn())
@@ -212,6 +215,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         .execute(tx.conn())
         .await?;
     }
+    files(&mut tx, &id, b, now).await?;
     // Numbers and hashes alone, since events stay for good.
     tx.append_event(ev(
         "activity.recorded",
@@ -221,6 +225,8 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
             "batch": number,
             "starts": listed,
             "more": b.more,
+            "files": uses,
+            "more_files": b.more_files,
             "sha256": hex::encode(sha256),
             "record_sha256": b.record_sha256,
         }),
@@ -228,6 +234,50 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     .await?;
     tx.commit().await?;
     Ok(Taken::Yes)
+}
+
+/// Stores what was done with files in lent folders.
+async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<()> {
+    let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let mut whose: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for f in &b.files {
+        let loan = f.loan.to_string();
+        // By the loan, not the account: what nobody is known to have done belongs on the same page.
+        if !whose.contains_key(&loan) {
+            let identity: Option<String> = sqlx::query_scalar(
+                "SELECT identity_id FROM folder_requests WHERE id = ? AND host_id = ?",
+            )
+            .bind(&loan)
+            .bind(host)
+            .fetch_optional(tx.conn())
+            .await?;
+            whose.insert(loan.clone(), identity);
+        }
+        sqlx::query(
+            "INSERT INTO activity_files
+                 (host_id, batch, at, times, loan_id, identity_id, account, action, path, new_path, program, size, cut,
+                  as_root, until)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(host)
+        .bind(int(b.number))
+        .bind(int(f.at))
+        .bind(i64::from(f.times))
+        .bind(&loan)
+        .bind(whose.get(&loan).cloned().flatten())
+        .bind(&f.account)
+        .bind(f.action.as_str())
+        .bind(&f.path)
+        .bind(&f.to)
+        .bind(&f.program)
+        .bind(f.size.map(int))
+        .bind(f.cut)
+        .bind(f.root)
+        .bind(now + KEEP_MS)
+        .execute(tx.conn())
+        .await?;
+    }
+    Ok(())
 }
 
 /// Tells the owner that a machine's summaries don't fit together.
@@ -249,19 +299,23 @@ pub(super) fn tell_refused(app: &AppState) {
 pub(super) async fn prune(store: &Store) -> AppResult<()> {
     // The database checks the time again, in whole seconds, so this one is a little behind.
     let now = kh_store::now_ms() - 1000;
-    let due: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM activity_programs WHERE until <= ?)")
-            .bind(now)
-            .fetch_one(store.pool())
-            .await?;
+    let due: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM activity_programs WHERE until <= ?1)
+                 OR EXISTS (SELECT 1 FROM activity_files WHERE until <= ?1)",
+    )
+    .bind(now)
+    .fetch_one(store.pool())
+    .await?;
     if !due {
         return Ok(());
     }
     let mut tx = store.begin_write().await?;
-    sqlx::query("DELETE FROM activity_programs WHERE until <= ?")
-        .bind(now)
-        .execute(tx.conn())
-        .await?;
+    for sql in [
+        "DELETE FROM activity_programs WHERE until <= ?",
+        "DELETE FROM activity_files WHERE until <= ?",
+    ] {
+        sqlx::query(sql).bind(now).execute(tx.conn()).await?;
+    }
     tx.commit().await?;
     Ok(())
 }

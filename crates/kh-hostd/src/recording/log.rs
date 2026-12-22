@@ -1,6 +1,7 @@
 //! What was recorded, on this machine, for root only: one JSON object a line, in files that are added to and never
 //! changed.
 
+use super::files::{Deed, Found};
 use super::parse::Event;
 use crate::records;
 use kh_core::id::HostId;
@@ -22,6 +23,10 @@ const ALL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub enum Line<'a> {
     /// Something an account did.
     Did(&'a Event),
+    /// Something was done with a file in a lent folder. The same again within a batch isn't written again.
+    File(&'a Deed),
+    /// What the helper found when it looked at a file that is different now.
+    Found(&'a Found),
     /// Recording works from here on.
     On {
         /// When, in Unix milliseconds.

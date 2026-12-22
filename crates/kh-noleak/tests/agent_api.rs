@@ -424,6 +424,8 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
         to: 1,
         ran: vec![Ran::new(1, "agent", "/usr/bin/mysql", &args, false, false)],
         more: 0,
+        files: Vec::new(),
+        more_files: 0,
         record_sha256: "0a".repeat(32),
     };
     let sha = "ab".repeat(32);

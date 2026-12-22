@@ -2,8 +2,9 @@
 
 use crate::account;
 use crate::folders::Folders;
-use crate::folders::keeper::{Keeper, Watch};
+use crate::folders::keeper::Keeper;
 use crate::netproc::{NetProcess, Source};
+use crate::recording::files::Files;
 use crate::recording::{Places, Recorder};
 use crate::records::Records;
 use crate::run::Runner;
@@ -118,6 +119,12 @@ impl Place {
         }
     }
 
+    /// The record of what is done with the files in them.
+    #[must_use]
+    pub fn files(&self) -> Arc<Files> {
+        Files::new(self.state.join("files"), self.places.clone())
+    }
+
     /// The machine's records.
     ///
     /// # Errors
@@ -142,14 +149,15 @@ fn listen(at: &Path) -> io::Result<UnixListener> {
     Ok(l)
 }
 
-/// Runs the service, with programs under `runner`, and with `watch` to record what is done in lent folders. Only comes back if it can't.
+/// Runs the service, with programs under `runner`. Only comes back if it can't.
 ///
 /// # Errors
 ///
 /// Something that it needs isn't there. Then nothing can be run as root through it.
-pub fn serve(place: &Place, runner: Runner, watch: Arc<dyn Watch>) -> io::Result<()> {
+pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
     // First of all, because an earlier helper may have left a folder open.
-    let keeper = Keeper::start(place.folders(), watch, boot_secs)?;
+    let files = place.files();
+    let keeper = Keeper::start(place.folders(), files.clone(), boot_secs)?;
     runner.clear()?;
     clear_inputs(Path::new("/run/kh-hostd/in"))?;
     let records = place.records()?;
@@ -158,9 +166,10 @@ pub fn serve(place: &Place, runner: Runner, watch: Arc<dyn Watch>) -> io::Result
         .recursive(true)
         .mode(0o755)
         .create(&place.run)?;
-    let recorder = Recorder::start(place.recording(), place.trust())?;
+    let recorder = Recorder::start(place.recording(), place.trust(), files.clone())?;
     let watcher = recorder.clone();
     std::thread::Builder::new().spawn(move || watcher.watch())?;
+    std::thread::Builder::new().spawn(move || files.run())?;
     let service = Arc::new(Service {
         net: place.net(),
         trust: place.trust(),

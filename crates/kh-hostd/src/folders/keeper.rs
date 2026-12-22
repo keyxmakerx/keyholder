@@ -64,25 +64,6 @@ pub trait Watch: std::fmt::Debug + Send + Sync {
     fn unwatch(&self, loan: FolderLoanId) -> io::Result<()>;
 }
 
-/// Until the helper can record what is done with files. Nothing can be lent with it.
-#[derive(Debug, Clone, Copy)]
-pub struct NoWatch;
-
-impl Watch for NoWatch {
-    fn watch(&self, _: &FolderDoc, _: &OwnedFd) -> io::Result<()> {
-        Err(io::Error::new(
-            ErrorKind::Unsupported,
-            "this helper can't record what is done with files yet, so it lends no folder",
-        ))
-    }
-    fn settle(&self, _: FolderLoanId) -> io::Result<()> {
-        Ok(())
-    }
-    fn unwatch(&self, _: FolderLoanId) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// What an account asks for.
 #[derive(Debug, Clone)]
 pub struct Wanted {

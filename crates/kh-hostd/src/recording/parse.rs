@@ -8,17 +8,22 @@ use std::collections::BTreeMap;
 
 /// The key of the rules for programs.
 pub const KEY_COMMAND: &str = "kh-cmd";
+/// How the key of the rules for a lent folder begins. The loan's id follows.
+pub const KEY_FILE: &str = "kh-file:";
 /// The key of the rules for `io_uring`.
 pub const KEY_RING: &str = "kh-ring";
 
 const SYSCALL: u16 = 1300;
 /// A change of the audit rules or settings.
 pub const CONFIG_CHANGE: u16 = 1305;
+const PATH: u16 = 1302;
 const CWD: u16 = 1307;
 const EXECVE: u16 = 1309;
 const END: u16 = 1320;
 /// Stands in for the system call when `io_uring` made it.
 const RING: u16 = 1336;
+/// The flags of an `openat2`, which are in memory and so not among the arguments.
+const OPENAT2: u16 = 1337;
 
 /// The most bytes of arguments kept for one program.
 const MAX_ARGS_BYTES: usize = 64 * 1024;
@@ -26,6 +31,8 @@ const MAX_ARGS_BYTES: usize = 64 * 1024;
 const MAX_ARGS: usize = 4096;
 /// The most bytes kept of a path.
 const MAX_PATH_BYTES: usize = 4096;
+/// The most files kept for one system call. The kernel's own calls name five at most.
+const MAX_ITEMS: usize = 16;
 /// How many events may be unfinished at once.
 const MAX_OPEN: usize = 256;
 
@@ -57,6 +64,131 @@ pub struct Event {
     pub args: Vec<String>,
     /// Whether something was too long to keep whole.
     pub cut: bool,
+    /// What a system call did with the files below. Only for lent folders, and never written down like this.
+    #[serde(skip)]
+    pub use_: Use,
+    /// The files.
+    #[serde(skip)]
+    pub items: Vec<Item>,
+}
+
+/// What a system call does with a file that it neither makes nor removes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Use {
+    /// Opens it for reading.
+    Read,
+    /// Opens it for writing, or changes its length.
+    Write,
+    /// Reads its attributes, or where a link leads.
+    Glance,
+    /// Changes its owner, mode or attributes, or anything else that isn't known here.
+    #[default]
+    Rights,
+}
+
+/// What a system call did with a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// It was there and stays.
+    Normal,
+    /// It was made.
+    Created,
+    /// It was removed.
+    Deleted,
+    /// The folder that a made or removed name is in.
+    Parent,
+}
+
+/// One file that a system call named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// Its name as the program gave it, or as much of it as the kernel says.
+    pub name: Vec<u8>,
+    /// Its number in its file system.
+    pub inode: u64,
+    /// Whether it is a folder.
+    pub folder: bool,
+    /// What was done with the name.
+    pub role: Role,
+}
+
+/// Numbers of the system calls that matter here, by architecture.
+struct Numbers {
+    arch: u32,
+    /// `open`, whose flags are the second argument.
+    open: Option<u32>,
+    /// `openat`, whose flags are the third.
+    openat: u32,
+    /// `creat`, `truncate`, `ftruncate`, their 64-bit forms, and `fallocate`.
+    write: &'static [u32],
+    /// `readlink`, `readlinkat`, and reading or listing attributes.
+    glance: &'static [u32],
+}
+
+const NUMBERS: &[Numbers] = &[
+    Numbers {
+        arch: 0xC000_003E,
+        open: Some(2),
+        openat: 257,
+        write: &[85, 76, 77, 285],
+        glance: &[89, 267, 191, 192, 193, 194, 195, 196],
+    },
+    Numbers {
+        arch: 0x4000_0003,
+        open: Some(5),
+        openat: 295,
+        write: &[8, 92, 93, 193, 194, 324],
+        glance: &[85, 305, 229, 230, 231, 232, 233, 234],
+    },
+    Numbers {
+        arch: 0xC000_00B7,
+        open: None,
+        openat: 56,
+        write: &[45, 46, 47],
+        glance: &[78, 8, 9, 10, 11, 12, 13],
+    },
+    Numbers {
+        arch: 0x4000_0028,
+        open: Some(5),
+        openat: 322,
+        write: &[8, 92, 93, 193, 194, 352],
+        glance: &[85, 332, 229, 230, 231, 232, 233, 234],
+    },
+];
+/// The same on every architecture: `openat2`, `getxattrat` and `listxattrat`.
+const ANY_OPENAT2: u32 = 437;
+const ANY_GLANCE: &[u32] = &[464, 465];
+
+/// What opening with these flags is for.
+const fn opened(flags: u64) -> Use {
+    const ACCESS: u64 = 0o3;
+    const TRUNCATE: u64 = 0o1000;
+    if flags & ACCESS == 0 && flags & TRUNCATE == 0 {
+        Use::Read
+    } else {
+        Use::Write
+    }
+}
+
+fn use_of(arch: u32, call: u32, a1: u64, a2: u64) -> Use {
+    if ANY_GLANCE.contains(&call) {
+        return Use::Glance;
+    }
+    let Some(n) = NUMBERS.iter().find(|n| n.arch == arch) else {
+        return Use::Rights;
+    };
+    if n.open == Some(call) {
+        opened(a1)
+    } else if n.openat == call {
+        opened(a2)
+    } else if n.write.contains(&call) || call == ANY_OPENAT2 {
+        // The flags of `openat2` come in a record of their own.
+        Use::Write
+    } else if n.glance.contains(&call) {
+        Use::Glance
+    } else {
+        Use::Rights
+    }
 }
 
 /// The records of one event so far.
@@ -127,15 +259,17 @@ fn text(value: &[u8]) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn path(value: &[u8], cut: &mut bool) -> String {
-    let Some(mut t) = text(value) else {
-        return String::new();
-    };
+fn path_bytes(value: &[u8], cut: &mut bool) -> Vec<u8> {
+    let mut t = text(value).unwrap_or_default();
     if t.len() > MAX_PATH_BYTES {
         t.truncate(MAX_PATH_BYTES);
         *cut = true;
     }
-    String::from_utf8_lossy(&t).into_owned()
+    t
+}
+
+fn path(value: &[u8], cut: &mut bool) -> String {
+    String::from_utf8_lossy(&path_bytes(value, cut)).into_owned()
 }
 
 /// `a3`, or `a3[1]` for a piece of a long one.
@@ -147,9 +281,15 @@ fn argument(name: &str) -> Option<usize> {
 impl Open {
     fn syscall(&mut self, body: &[u8]) {
         let e = &mut self.event;
+        let hex = |v: &[u8]| u64::from_str_radix(std::str::from_utf8(v).ok()?, 16).ok();
+        let (mut arch, mut call, mut a1, mut a2) = (0, 0, 0, 0);
         for (name, v) in pairs(body) {
             let number = || std::str::from_utf8(v).ok()?.parse().ok();
             match name {
+                "arch" => arch = hex(v).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+                "syscall" => call = number().unwrap_or(0),
+                "a1" => a1 = hex(v).unwrap_or(0),
+                "a2" => a2 = hex(v).unwrap_or(0),
                 "pid" => e.pid = number().unwrap_or(0),
                 "ppid" => e.ppid = number().unwrap_or(0),
                 "auid" => e.auid = number().unwrap_or(u32::MAX),
@@ -159,6 +299,45 @@ impl Open {
                 "key" => e.key = path(v, &mut e.cut),
                 _ => {}
             }
+        }
+        e.use_ = use_of(arch, call, a1, a2);
+    }
+
+    fn item(&mut self, body: &[u8]) {
+        let e = &mut self.event;
+        if !e.key.starts_with(KEY_FILE) {
+            return;
+        }
+        let mut i = Item {
+            name: Vec::new(),
+            inode: 0,
+            folder: false,
+            role: Role::Normal,
+        };
+        for (name, v) in pairs(body) {
+            let word = std::str::from_utf8(v).unwrap_or_default();
+            match name {
+                "name" => i.name = path_bytes(v, &mut e.cut),
+                "inode" => i.inode = word.parse().unwrap_or(0),
+                "mode" => {
+                    let mode = u32::from_str_radix(word, 8).unwrap_or(0);
+                    i.folder = mode & 0o170_000 == 0o040_000;
+                }
+                "nametype" => {
+                    i.role = match word {
+                        "CREATE" => Role::Created,
+                        "DELETE" => Role::Deleted,
+                        "PARENT" => Role::Parent,
+                        _ => Role::Normal,
+                    }
+                }
+                _ => {}
+            }
+        }
+        if e.items.len() < MAX_ITEMS {
+            e.items.push(i);
+        } else {
+            e.cut = true;
         }
     }
 
@@ -194,7 +373,7 @@ impl Open {
 impl Assembler {
     /// Takes one record, and returns an event that is now whole. Events of other rules are left out.
     pub fn take(&mut self, kind: u16, record: &[u8]) -> Option<Event> {
-        if !matches!(kind, SYSCALL | RING | CWD | EXECVE | END) {
+        if !matches!(kind, SYSCALL | RING | CWD | EXECVE | END | PATH | OPENAT2) {
             return None;
         }
         let (at, serial, body) = head(record)?;
@@ -203,7 +382,9 @@ impl Assembler {
             o.event.serial = serial;
             o.event.at = at;
             o.syscall(body);
-            if ![KEY_COMMAND, KEY_RING].contains(&o.event.key.as_str()) {
+            if ![KEY_COMMAND, KEY_RING].contains(&o.event.key.as_str())
+                && !o.event.key.starts_with(KEY_FILE)
+            {
                 return None;
             }
             self.open.insert(serial, o);
@@ -221,6 +402,13 @@ impl Assembler {
         let o = self.open.get_mut(&serial)?;
         if kind == EXECVE {
             o.arguments(body);
+        } else if kind == PATH {
+            o.item(body);
+        } else if kind == OPENAT2 {
+            let flags = pairs(body)
+                .find(|(n, _)| *n == "oflag")
+                .and_then(|(_, v)| u64::from_str_radix(std::str::from_utf8(v).ok()?, 8).ok());
+            o.event.use_ = flags.map_or(Use::Write, opened);
         } else if let Some((_, v)) = pairs(body).find(|(n, _)| *n == "cwd") {
             o.event.cwd = path(v, &mut o.event.cut);
         }
@@ -267,6 +455,62 @@ mod tests {
         );
         assert_eq!(put(&mut a, END, 6, "").unwrap().args, ["other"]);
         assert!(a.open.is_empty());
+    }
+
+    #[test]
+    fn what_was_done_with_a_file_is_read() {
+        let mut a = Assembler::default();
+        let call = |call: &str| {
+            CALL.replace("kh-cmd", "kh-file:g_1")
+                .replace("syscall=59", call)
+                .replace("a1=7f9c", "a1=7f9c a2=80241")
+        };
+        put(&mut a, SYSCALL, 1, &call("syscall=257"));
+        let p =
+            "item=0 name=\"/run/x/\" inode=7 dev=fe:00 mode=040755 ouid=0 nametype=PARENT cap_fp=0";
+        put(&mut a, PATH, 1, p);
+        let p = "item=1 name=612062 inode=8 dev=fe:00 mode=0100644 ouid=0 nametype=CREATE cap_fp=0";
+        put(&mut a, PATH, 1, p);
+        let p = "item=2 name=(null) inode=9 dev=fe:00 mode=0100644 ouid=0 nametype=NORMAL cap_fp=0";
+        put(&mut a, PATH, 1, p);
+        let e = put(&mut a, END, 1, "").unwrap();
+        assert_eq!(e.use_, Use::Write);
+        let got: Vec<_> = e
+            .items
+            .iter()
+            .map(|i| (i.name.as_slice(), i.inode, i.folder, i.role))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (b"/run/x/".as_slice(), 7, true, Role::Parent),
+                (b"a b".as_slice(), 8, false, Role::Created),
+                (b"".as_slice(), 9, false, Role::Normal),
+            ]
+        );
+        for (c, flags, what) in [
+            ("syscall=257", None, Use::Write),
+            ("syscall=2", None, Use::Read),
+            ("syscall=90", None, Use::Rights),
+            ("syscall=191", None, Use::Glance),
+            ("syscall=437", None, Use::Write),
+            (
+                "syscall=437",
+                Some("oflag=02000000 mode=0 resolve=0x0"),
+                Use::Read,
+            ),
+            (
+                "syscall=437",
+                Some("oflag=0102 mode=0600 resolve=0x0"),
+                Use::Write,
+            ),
+        ] {
+            put(&mut a, SYSCALL, 2, &call(c).replace("a1=7f9c", "a1=0"));
+            if let Some(f) = flags {
+                put(&mut a, OPENAT2, 2, f);
+            }
+            assert_eq!(put(&mut a, END, 2, "").unwrap().use_, what, "{c}");
+        }
     }
 
     #[test]
