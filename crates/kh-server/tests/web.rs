@@ -133,6 +133,16 @@ impl Browser {
         self.send(req).await
     }
 
+    /// Opens a page the way a browser does.
+    async fn open(&mut self, path: &str) -> Resp {
+        let req = self
+            .base(Method::GET, path)
+            .header(header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
+            .body(Body::empty())
+            .unwrap();
+        self.send(req).await
+    }
+
     async fn post_json(&mut self, path: &str, v: Value) -> Resp {
         let req = self
             .base(Method::POST, path)
@@ -288,6 +298,37 @@ async fn pages_carry_strict_headers() {
         b.get("/static/../Cargo.toml").await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn dead_ends_show_a_browser_the_way_on() {
+    let (_, r) = app().await;
+    let mut b = Browser::new(r);
+    let lost = b.open("/no/such/page").await;
+    assert_eq!(lost.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        lost.headers[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        lost.headers["content-security-policy"],
+        kh_server::web::security::CSP
+    );
+    assert!(lost.body.contains(r#"href="/""#), "{}", lost.body);
+    assert_eq!(b.open("/login/").await.location(), "/login");
+    assert_eq!(b.open("/logout").await.location(), "/");
+    assert_eq!(b.open("//evil.example/").await.location(), "");
+
+    // Scripts and tools keep the plain answers.
+    let plain = b.get("/no/such/page").await;
+    assert_eq!(plain.body, "Not found.");
+    assert_eq!(b.get("/login/").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        b.get("/logout").await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let api = b.open("/api/v1/nothing").await;
+    assert!(api.json()["error"]["code"] == "not_found");
 }
 
 #[tokio::test]
@@ -844,6 +885,11 @@ async fn wizard_steps_four_to_six() {
     let home = b.get("/").await;
     assert!(home.body.contains("keys out"));
     assert_eq!(b.get("/setup/alerts").await.location(), "/");
+    // Wizard addresses that only take a form, reopened from the browser's history, lead home too.
+    for path in ["/setup/", "/setup/finish", "/setup/alerts/test"] {
+        assert_eq!(b.open(path).await.location(), "/setup", "{path}");
+    }
+    assert_eq!(b.open("/setup").await.location(), "/");
 
     assert!(
         !kh_server::recovery::use_code(&pool, "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA")
