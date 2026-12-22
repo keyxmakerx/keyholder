@@ -55,6 +55,20 @@ pub fn sudo_denied(account: &str, exit: Option<i32>, stdout: &[u8], stderr: &[u8
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
+/// Whether a `doas` configuration mentions the account or one of its groups (names or numbers) anywhere outside a
+/// comment. What the rule says isn't judged: an account that `doas` knows about is not one for an agent.
+#[must_use]
+pub fn doas_names(conf: &str, account: &[String], groups: &[String]) -> bool {
+    conf.lines()
+        .map(|l| l.split('#').next().unwrap_or(l))
+        .flat_map(|l| l.split(|c: char| c.is_whitespace() || "\"\\{}".contains(c)))
+        .any(|w| {
+            account.iter().any(|a| a == w)
+                || w.strip_prefix(':')
+                    .is_some_and(|g| groups.iter().any(|x| x == g))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +115,30 @@ mod tests {
             root_group(&g(&["agent", "deploy"]), &g(&["deploy"])),
             Some("deploy")
         );
+    }
+
+    #[test]
+    fn doas_rules_that_name_the_account() {
+        let who = ["agent".to_owned(), "1001".to_owned()];
+        let groups = ["agents".to_owned(), "1002".to_owned()];
+        for conf in [
+            "permit nopass agent as root\n",
+            "permit persist :agents\n",
+            "permit \"agent\"\n",
+            "permit :1002 cmd /sbin/reboot",
+            "permit 1001",
+            "permit \\\n  agent\n",
+        ] {
+            assert!(doas_names(conf, &who, &groups), "{conf}");
+        }
+        for conf in [
+            "",
+            "# permit agent\n",
+            "permit :wheel\n",
+            "permit agent2\n",
+            "permit owner # agent",
+        ] {
+            assert!(!doas_names(conf, &who, &groups), "{conf}");
+        }
     }
 }

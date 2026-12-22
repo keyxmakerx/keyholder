@@ -9,6 +9,8 @@ kh-noleak: tests/detector.rs
 kh-vault: tests/vault.rs
 kh-proof: none it handles passkey public keys, signed terms and signatures, and the machine enrolment code, which prints redacted; tests/agent_api.rs checks that no answer holds a machine token
 kh-server: tests/server.rs
+kh-hostd: tests/root_helper.rs
+kh-hostd-net: tests/root_helper.rs
 kh-testkit: none test-only helpers used as a dev-dependency; never built into a shipped binary
 kh-cli: tests/kh_cli.rs
 kh-broker: tests/broker.rs

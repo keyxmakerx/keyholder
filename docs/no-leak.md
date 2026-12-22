@@ -59,6 +59,10 @@ crate.
   a take-back, and for stored values with a line break, quotes or characters that are not ASCII.
 - Covered: `kh-cli` (`tests/kh_cli.rs`): `kh` holds no value, only its own token, which its errors and the `Debug`
   output of its client do not show.
+- Covered: `kh-hostd` and `kh-hostd-net` (`tests/root_helper.rs`, run as root by `scripts/test-root.sh`): the real
+  programs add a machine, get a passkey approval and run a command that prints a marker. The marker is in one file that
+  only root can read, and never in what `kh sudo` prints, the agent API, Keyholder's `/data` or the machine's own log of
+  runs. The machine's token is not in Keyholder's `/data` either.
 - Covered: `kh-server` alert channels (`tests/server.rs`): webhook and ntfy URLs are sealed in `/data`, and never
   appear in a channel's display hint, its `Debug` form, events or send errors. The browser test also scans the
   data directory for the webhook URL.

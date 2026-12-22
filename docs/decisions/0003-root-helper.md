@@ -12,8 +12,8 @@ let an agent ask for any exact command, minus a list of banned ones. The second 
 such as `tar -xf site-assets.tar -C /`, that add a root user without matching any list. It also showed that a
 helper which takes Keyholder's word for an approval makes a break-in at Keyholder root on every machine.
 
-This note covers the design, with the findings of the security review of 2026-12-21 folded in. No code exists yet. The
-threat model changes in the pull requests that build each part.
+This note covers the design, with the findings of the security review of 2026-12-21 folded in. The threat
+model changes in the pull requests that build each part.
 
 ## Decision in short
 
@@ -68,13 +68,13 @@ What a hacked Keyholder can still do:
    HMAC that the helper checks. The host token `khh_` is derived from the code and a random number from each side, so
    it isn't sent during enrolment either. Someone on the network can't swap the keys.
 4. The helper pins the CA that issued Keyholder's certificate, or one given with `--ca`. The system's CA list alone is
-   not enough afterwards. A change of CA is confirmed at the console.
+   not enough afterwards. A change of CA is confirmed at the console with `kh-hostd trust ca`.
 5. It prints fingerprints of the passkeys and the CA. The owner compares them with the web app, and with any machine
    enrolled before, then types `yes`.
 6. The owner adds the agent's account with `sudo kh-hostd account add <name>`.
 
-Everything is stored readable by root only, except the host token, which the unprivileged network process reads (see
-"Two processes"). Keyholder keeps the code until it is used or expires, and then only a hash of the host token.
+Everything is stored readable by root only. The root process hands the host token to the unprivileged network process
+when it starts it, so no file that other accounts can open holds it (see "Two processes"). Keyholder keeps the code until it is used or expires, and then only a hash of the host token.
 
 If Keyholder is already hacked during the first enrolment, the web app's fingerprint is no help. Comparing with an
 earlier machine is.
@@ -292,8 +292,9 @@ journal.
 - **Connected, but no answer:** it ends after 5 seconds.
 - **"Waiting for approval":** shown only after Keyholder confirms that it holds the request.
 
-It names which part failed, in fixed words, and exits with a code of its own. So an agent can tell a failure from the
-command's exit code, a refusal and a decline.
+It names which part failed, in fixed words, and exits with a code of its own (120 to 124). A command may use
+the same numbers, so `--json` also says which it was. An agent can tell a failure from the command's exit code, a refusal
+and a decline.
 
 ## Logs on the machine
 
@@ -312,9 +313,11 @@ These run at the machine's console, as root:
 
 | Command | Does |
 | --- | --- |
-| `kh-hostd enrol`, `account add` | set the machine up |
+| `kh-hostd enrol`, `account add`, `account remove` | set the machine up |
+| `kh-hostd group add`, `group remove` | change the owner's additions to the groups that amount to root |
 | `kh-hostd policy show`, `accept`, `drop` | see, widen or remove what is allowed. `accept` is one command that shows the difference and asks for `yes` |
 | `kh-hostd trust accept` | accept a new passkey |
+| `kh-hostd trust ca` | pin another CA, after Keyholder's certificate moved to one |
 | `kh-hostd doctor` | repeat the account checks, list setuid programs and polkit rules for the owner to look at, and check free disk space |
 
 A recovery page covers lost passkeys, a policy that Keyholder withholds, and a Keyholder that is gone.
@@ -366,7 +369,7 @@ Tested on Ubuntu 24.04 on 2026-12-21, with stand-in files:
 | Open a program, replace the file at its path, then start it from the handle | the original ran |
 | Start a `#!` script from a close-on-exec handle through `/proc/self/fd` | fails: the interpreter can't open it |
 | The same through `/proc/<helper pid>/fd` | runs. `$0` is that path, so a script can't rely on its own name |
-| A process whose live groups differ from its account's, over a Unix socket | `SO_PEERGROUPS` shows the live groups |
+| A process whose live groups differ from its account's, over a Unix socket | `SO_PEERGROUPS` shows the live groups. The helper reads them from `/proc` instead, while it holds the process's handle, because that needs no unsafe code |
 | `sudo -n -l -U <account>`, sudo 1.9.15 and sudo-rs 0.2.13 (Ubuntu 26.04's package) | both exit 0 whether or not the account has sudo, and both print `User <account> is not allowed to run sudo on <host>.` when it has none. With a broken sudoers file both still print that line, with an error on standard error. So only that exact line with no error counts as "no sudo"; anything else counts as "has sudo" |
 
 sudo-rs before `-l` was added prints an error instead, which counts as "has sudo".

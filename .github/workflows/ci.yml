@@ -44,6 +44,11 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --workspace --locked
+      # The helper's tests need root and cgroup v2, and pass without doing anything otherwise.
+      - run: scripts/test-root.sh
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: scripts/test-root.sh alpine
       - run: scripts/check-no-testkit.sh
 
   e2e:
