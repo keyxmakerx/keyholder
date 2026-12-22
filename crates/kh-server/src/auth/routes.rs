@@ -44,6 +44,12 @@ pub fn big_routes() -> Router<AppState> {
 
 const CEREMONY_TTL: Duration = Duration::minutes(5);
 
+/// Logins one address may start and finish in [`LOGIN_WINDOW`]. People also start one and cancel the passkey prompt,
+/// so there are more starts.
+const LOGIN_STARTS: usize = 30;
+const LOGIN_FINISHES: usize = 10;
+const LOGIN_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginPage {
@@ -62,7 +68,14 @@ async fn login_page(State(app): State<AppState>, s: Session) -> AppResult<Respon
     })
 }
 
-async fn login_start(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+async fn login_start(State(app): State<AppState>, s: Session, ip: ClientIp) -> AppResult<Response> {
+    // Each start writes a row that lives for CEREMONY_TTL.
+    if !app
+        .limiter
+        .allow("login_start", ip.0, LOGIN_STARTS, LOGIN_WINDOW)
+    {
+        return Err(AppError::TooMany);
+    }
     let require_uv = settings::require_uv(app.store.pool()).await?;
     let (options, state) = app.passkeys.start_login(require_uv)?;
     let id = people::save_ceremony(
@@ -138,7 +151,7 @@ async fn login_finish(
 ) -> AppResult<Response> {
     if !app
         .limiter
-        .allow("login", ip.0, 10, std::time::Duration::from_secs(300))
+        .allow("login", ip.0, LOGIN_FINISHES, LOGIN_WINDOW)
     {
         return Err(AppError::TooMany);
     }
