@@ -109,6 +109,21 @@ impl World {
         }
     }
 
+    /// A machine with its records in `state`.
+    fn installed(&self, state: &Path) -> Place {
+        let run = self.dir.path().join("run");
+        Place {
+            state: state.to_owned(),
+            socket: run.join("agent.sock"),
+            run,
+            places: self.folders.places.clone(),
+            program: PathBuf::new(),
+            net_program: PathBuf::new(),
+            net_ids: None,
+            beside_keyholder: true,
+        }
+    }
+
     fn who(&self) -> Who {
         Who {
             uid: self.ai,
@@ -764,6 +779,36 @@ impl Drop for Alone {
     }
 }
 
+/// What systemd runs when the service has stopped.
+fn close_at_console(place: &Place) {
+    let mut c = Console {
+        from: &mut io::empty(),
+        to: &mut io::sink(),
+    };
+    c.folder_close(place).unwrap();
+}
+
+#[test]
+fn a_new_machine_has_nothing_yet() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let start = |place: &Place| Keeper::start(place.folders(), Arc::new(NoWatch), || 0);
+    let one = w.installed(&w.dir.path().join("one"));
+    start(&one).unwrap();
+    let two = w.installed(&w.dir.path().join("two"));
+    close_at_console(&two);
+    for p in [&one, &two] {
+        let m = fs::metadata(&p.state).unwrap();
+        assert_eq!((m.uid(), m.mode() & 0o777), (0, 0o700));
+        p.records().unwrap();
+    }
+    // One that others may write in is nobody's to use.
+    fs::set_permissions(&two.state, Permissions::from_mode(0o777)).unwrap();
+    assert!(start(&two).is_err());
+}
+
 /// Not a test of its own: the next one starts it, and kills it while it has things frozen.
 #[test]
 #[ignore = "started by another test"]
@@ -815,22 +860,9 @@ fn what_a_killed_helper_left_frozen_goes_on() {
         let list = w.folders.freezer().list;
         assert_eq!(fs::metadata(&list).unwrap().mode() & 0o777, 0o600);
         if by_console {
-            let place = Place {
-                state: w.dir.path().to_owned(),
-                run: w.dir.path().join("run"),
-                socket: w.dir.path().join("run/agent.sock"),
-                places: w.folders.places.clone(),
-                program: PathBuf::new(),
-                net_program: PathBuf::new(),
-                net_ids: None,
-                beside_keyholder: true,
-            };
+            let place = w.installed(w.dir.path());
             assert_eq!(place.folders().records, *records);
-            let mut c = Console {
-                from: &mut io::empty(),
-                to: &mut io::sink(),
-            };
-            c.folder_close(&place).unwrap();
+            close_at_console(&place);
         } else {
             Keeper::start(w.folders.clone(), Arc::new(NoWatch), || 0).unwrap();
         }

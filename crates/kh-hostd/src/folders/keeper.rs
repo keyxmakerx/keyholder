@@ -184,6 +184,10 @@ impl Folders {
     ///
     /// The folder for the loans' files can't be used.
     pub fn lock(&self) -> io::Result<Option<File>> {
+        // On a new machine this is the first thing that needs either.
+        if let Some(state) = self.records.parent() {
+            super::private(state)?;
+        }
         super::private(&self.records)?;
         let f = open_own(&self.records.join("lock"), OFlags::RDWR | OFlags::CREATE)?;
         // A program that a helper was just starting has the lock too, for the moment before it is another program. So
