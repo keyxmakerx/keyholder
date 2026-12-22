@@ -15,7 +15,7 @@ How `kh-server` runs the lending core (`kh-lend`) and serves the agent API. The 
 | `KEYHOLDER_VAULT_AUDIT_FILE` | The vault's audit file, readable by Keyholder's user. Every read in it is matched with an approved loan, see [the audit match](../deploy/README.md#the-audit-match). Without it the Now page warns that reads are not checked. |
 | `KEYHOLDER_UTC_OFFSET_MINUTES` | The owner's time zone, as minutes east of UTC, for a ceiling's hours. Default 0. |
 
-The server refuses to start without the first two. The host commands (`setup-code`, `recover`, `verify`, …)
+The broker's settings are in [broker.md](broker.md). The server refuses to start without the first two above. The host commands (`setup-code`, `recover`, `verify`, …)
 work without them; `reset-owner` then ends loans in the database only. An unreachable or sealed vault doesn't
 stop the server: every lending call answers `503 lending_halted` until it is back. Loan token files live in
 `KEYHOLDER_DATA_DIR/loan-tokens`.
@@ -26,7 +26,7 @@ the sweep every 5 seconds: expiry of loans and requests, and the revocation queu
 ## The agent API
 
 No answer on `/api/v1` ever holds a stored value. `POST /api/v1/read`, which returned one until 0.1.0-beta.2,
-answers `410 values_not_given` to every call and reads nothing; a loan will be used through the broker instead.
+answers `410 values_not_given` to every call and reads nothing; a loan is used [through the broker](broker.md).
 `crates/kh-noleak/tests/agent_api.rs` calls every operation in the contract with marker values in the vault and
 fails if one appears in an answer.
 
@@ -87,6 +87,10 @@ commit.
 
 `identity.ceiling` sets an identity's ceiling with a step-up; the signed terms hold the ceiling before and after.
 
+**Changing a destination** (`GET /keys/{id}/destination`) is the `key.destination` step-up, and **resuming a loan**
+that paused is `loan.resume`. A change is a new version of the destination; an open loan keeps the version it was
+approved for.
+
 ## "Didn't work" and one retry
 
 `POST /api/v1/loans/{id}/report` with `{"outcome": "failed", "note": …}` records that a loan's key did not work
@@ -109,8 +113,8 @@ failed loan (`retry_of`, `failed_loan`, `failed_duration_secs`, `failed_uses`, `
 
 **Add a key** (`GET /keys/new`, `POST /keys`) is a plain form with no passkey, because nothing is lent without
 an approval. It takes a name, folder, kind, description, admin flag and a value, either entered or generated
-(a generated login keeps its username and gets a random password). Only Exposed keys can be added until
-brokering and issuers exist. `Lender::add_key` holds the write transaction while the vault writes the value,
+(a generated login keeps its username and gets a random password), and the key's destination: hosts, how it is
+attached, and rules. A kind the broker cannot send, such as an SSH key, has no destination and cannot be lent yet. `Lender::add_key` holds the write transaction while the vault writes the value,
 so a value the vault does not take leaves no key row and no `key.created` event.
 
 **Replace value** (`GET /keys/{id}/replace`) is the `key.replace_value` step-up, because a swapped value can

@@ -23,6 +23,9 @@ use crate::transport;
 /// answers are small too, except a status with many loans.
 const MAX_BODY: u64 = 4 * 1024 * 1024;
 
+/// How long one call may take. Longer than the 30 seconds a wait holds one open.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
 /// A connection to Keyholder.
 #[derive(Debug)]
 pub struct Api {
@@ -146,12 +149,17 @@ impl Api {
     /// [`Error::Config`] when the server address is not allowed.
     pub fn new(settings: Settings) -> Result<Self, Error> {
         let target = transport::check_server(&settings.server)?;
-        let http = transport::client(&target, settings.ca_file.as_deref())?;
+        let http = transport::client(&target, settings.ca_file.as_deref(), TIMEOUT)?;
         Ok(Self {
             http,
             base: target.base,
             token: settings.token,
         })
+    }
+
+    /// The agent's own token, for the broker.
+    pub(crate) fn token(&self) -> &Secret {
+        &self.token
     }
 
     /// `GET /api/v1/whoami`, as it came.

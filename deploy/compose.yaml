@@ -75,6 +75,8 @@ services:
       # Agent tokens work from one address. Behind a reverse proxy, name the proxy here, so Keyholder can see which
       # machine each agent is on: an address or range, separated by commas. See docs/lending.md, Agent tokens.
       # KEYHOLDER_TRUSTED_PROXIES: "172.18.0.2"
+      # Where agents reach the broker below. It must not be Keyholder's own origin.
+      KEYHOLDER_BROKER_ORIGIN: "http://localhost:8081"
     volumes:
       - ./tls/ca.crt:/run/keyholder/ca.crt:ro
       # A named volume by default, which the wizard fills. To use tokens that setup.sh wrote on the host instead,
@@ -83,8 +85,36 @@ services:
       - kh-data:/data
       - kh-snapshots:/snapshots
       - bao-audit:/vault-audit:ro
+      - kh-broker:/run/keyholder-broker
     ports:
       - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  # The broker: agents' requests go through it, and it adds the key. The same image, another program, and another
+  # user: each end checks the other's user id on the socket they share. It has no vault token and no data of its own.
+  # Both services must run on the same host.
+  broker:
+    profiles: ["app"]
+    image: keyholder:local
+    pull_policy: never
+    depends_on: [keyholder]
+    entrypoint: ["/usr/local/bin/keyholder-broker"]
+    user: "65533:65533"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Behind a reverse proxy, the https origin agents use. Keep it out of the approver's way: it is for agents.
+      KEYHOLDER_BROKER_ORIGIN: "http://localhost:8081"
+      KEYHOLDER_BROKER_BIND: "0.0.0.0:8081"
+      KEYHOLDER_ORIGIN: "http://localhost:8080"
+      KEYHOLDER_VAULT_ADDR: "https://openbao:8200"
+      KEYHOLDER_VAULT_CA_FILE: "/run/keyholder/ca.crt"
+    volumes:
+      - ./tls/ca.crt:/run/keyholder/ca.crt:ro
+      - kh-broker:/run/keyholder-broker:ro
+    ports:
+      - "127.0.0.1:8081:8081"
     restart: unless-stopped
 
 volumes:
@@ -93,3 +123,4 @@ volumes:
   kh-data:
   kh-secrets:
   kh-snapshots:
+  kh-broker:

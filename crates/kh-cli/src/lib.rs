@@ -10,12 +10,16 @@
 //!
 //! - **No command receives a value.** Keyholder never hands a stored secret
 //!   to an agent, and `kh` has no route that could carry one.
+//! - **The agent's token goes to Keyholder and its broker only.** `kh git`
+//!   answers git's question for a credential for the broker's origin and for
+//!   no other.
 //! - **Plain HTTP only to loopback or private ranges**, checked on every
 //!   address the name resolves to, and the connection is pinned to those
 //!   addresses. No proxies and no redirects, ever: either would hand the
 //!   bearer token to someone else.
 
 pub mod api;
+pub mod broker;
 pub mod config;
 pub mod duration;
 pub mod error;
