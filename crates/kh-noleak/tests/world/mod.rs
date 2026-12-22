@@ -85,6 +85,11 @@ pub struct World {
     pub vault: FakeVault,
     /// Makes the vault fail reads while it still looks well.
     pub vault_broken: Arc<AtomicBool>,
+    /// The server's lending core.
+    pub lending: Arc<dyn kh_server::lending::Lending>,
+    /// What the broker has: its way to ask the server, and its way to read with a loan's token.
+    pub desk: Desk,
+    pub reader: LoanReader,
     /// Keyholder's origin.
     pub server: String,
     /// The broker's host and port.
@@ -186,15 +191,17 @@ pub async fn world(service: Router) -> World {
         (Arc::new(lender), None)
     };
     let lending = kh_server::lending::start(lending).await.unwrap();
-    let app = App::with_lending(cfg, store.clone(), Some(lending), seal).unwrap();
+    let app = App::with_lending(cfg, store.clone(), Some(lending.clone()), seal).unwrap();
     kh_server::desk::start(app.clone(), &desk).unwrap();
     tokio::spawn(async move {
         let app = kh_server::web::router(app);
         axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await
     });
+    let desk = Desk::new(desk.socket, uid);
+    let reader = LoanReader::new(&vault_url, vault_ca.as_deref(), Duration::from_secs(5)).unwrap();
     let broker = Broker::new(
-        Desk::new(desk.socket, uid),
-        LoanReader::new(&vault_url, vault_ca.as_deref(), Duration::from_secs(5)).unwrap(),
+        desk.clone(),
+        reader.clone(),
         Forwarder::with_lookup(rustls::RootCertStore::empty(), Arc::new(Here), |_| false),
         broker_host.clone(),
         vec!["localhost".into()],
@@ -223,6 +230,9 @@ pub async fn world(service: Router) -> World {
         store,
         vault,
         vault_broken: broken,
+        lending,
+        desk,
+        reader,
         server: origin,
         broker: broker_host,
         service: service_host,
