@@ -254,8 +254,37 @@ pub fn env_allowed(name: &str) -> bool {
         "VISUAL",
         "MAKEFLAGS",
         "TAR_OPTIONS",
+        "OPENSSL_CONF",
+        "LESSOPEN",
+        "LESSCLOSE",
+        "PHPRC",
+        "PHP_INI_SCAN_DIR",
+        // It can name a program that fetches the credentials. So can the settings behind `AWS_`.
+        "KUBECONFIG",
+        "RUSTFLAGS",
+        "R_PROFILE",
+        "R_PROFILE_USER",
+        "R_ENVIRON",
+        "R_ENVIRON_USER",
+        "ZDOTDIR",
     ];
-    const PREFIX: &[&str] = &["LD_", "PYTHON", "PERL", "RUBY", "BASH_", "GIT_", "DYLD_"];
+    const PREFIX: &[&str] = &[
+        "LD_",
+        "PYTHON",
+        "PERL",
+        "RUBY",
+        "BASH_",
+        "GIT_",
+        "DYLD_",
+        "LUA_",
+        "RUSTC",
+        "CARGO_",
+        "GEM_",
+        "AWS_",
+        // npm reads both spellings.
+        "npm_config_",
+        "NPM_CONFIG_",
+    ];
     (1..=64).contains(&name.len())
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -467,6 +496,50 @@ impl Section {
             accounts: BTreeMap::new(),
             tasks: BTreeMap::new(),
             alarms: BTreeSet::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variables_that_load_code_are_refused() {
+        for no in [
+            "OPENSSL_CONF",
+            "LESSOPEN",
+            "LESSCLOSE",
+            "LUA_INIT",
+            "LUA_INIT_5_4",
+            "LUA_PATH",
+            "PHPRC",
+            "PHP_INI_SCAN_DIR",
+            "KUBECONFIG",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTFLAGS",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_HOME",
+            "R_PROFILE",
+            "R_PROFILE_USER",
+            "R_ENVIRON",
+            "R_ENVIRON_USER",
+            "ZDOTDIR",
+            "GEM_HOME",
+            "GEM_PATH",
+            "npm_config_script_shell",
+            "NPM_CONFIG_SCRIPT_SHELL",
+            "AWS_CONFIG_FILE",
+            "AWS_PROFILE",
+            "LD_PRELOAD",
+            "PYTHONPATH",
+            "PATH",
+        ] {
+            assert!(!env_allowed(no), "{no}");
+        }
+        for yes in ["DEBIAN_FRONTEND", "APP_MODE", "TZ", "PHP_MODE", "R_LIMIT"] {
+            assert!(env_allowed(yes), "{yes}");
         }
     }
 }

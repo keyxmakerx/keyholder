@@ -153,8 +153,8 @@ The agent runs `kh sudo restart-site unit=nginx.service --why "…"`.
 
   There are no custom patterns, because a loose pattern is an easy mistake to make.
 - Environment variables and the working directory are fixed in the task. Variables that can load code or change how a
-  program is read are refused: `LD_*`, `GCONV_PATH`, `PYTHON*`, `PERL5*`, `NODE_OPTIONS`, `BASH_ENV`, `ENV` and
-  `IFS`. The editor refuses them, and so does the helper.
+  program is read are refused, such as `LD_*`, `PYTHON*`, `NODE_OPTIONS`, `BASH_ENV`, `IFS`, `LESSOPEN`, `KUBECONFIG`
+  and `AWS_*`. `env_allowed` in `kh-core` holds the whole list. The editor refuses them, and so does the helper.
 - Shells and interpreters with inline code are refused, and the editor warns about programs that can start others.
 - For each task the editor asks: "Does this run or install anything the AI can change?" See the limits below.
 
