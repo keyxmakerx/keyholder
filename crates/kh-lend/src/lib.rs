@@ -193,13 +193,19 @@ pub(crate) async fn halted_in(
     vault: VaultState,
     now: i64,
 ) -> Result<Option<Halt>, LendError> {
-    let switch: Option<(Option<i64>, Option<i64>)> =
-        sqlx::query_as("SELECT shut_down_at, drift_at FROM lending_state WHERE id = 1")
-            .fetch_optional(&mut *conn)
-            .await?;
-    let (shut, drift) = switch.unwrap_or((None, None));
+    let switch: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT shut_down_at, drift_at, (SELECT halted_at FROM anchor_state WHERE id = 1)
+         FROM lending_state WHERE id = 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (shut, drift, log) = switch.unwrap_or((None, None, None));
     if shut.is_some() {
         return Ok(Some(Halt::ShutDown));
+    }
+    // Without a log that can be trusted, nobody can say what was lent.
+    if log.is_some() {
+        return Ok(Some(Halt::LogMismatch));
     }
     // Someone read a key or made a loan token that nobody here approved.
     if audit::halted_by_finding(&mut *conn).await? {

@@ -133,6 +133,21 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
             detail_label: "",
             action: None,
         }),
+        Ok(Some(Halt::LogMismatch)) => Some(HaltView {
+            text: "Keyholder's own event log is not the one it was, so nothing is lent or read. If you just restored an older backup, that is why: acknowledge it. If you did not, someone changed Keyholder's database: press “Shut it all down” and look at this machine.",
+            detail: match app.store.pool().acquire().await {
+                Ok(mut conn) => crate::anchor::state(&mut conn)
+                    .await
+                    .ok()
+                    .and_then(|s| s.finding),
+                Err(_) => None,
+            },
+            detail_label: "What did not match:",
+            action: Some(HaltAction {
+                name: "anchor.ack",
+                label: "I looked into this: acknowledge with passkey",
+            }),
+        }),
         Ok(Some(Halt::AuditMismatch)) => Some(HaltView {
             text: "The vault's own log does not match what you approved, so nothing is lent or read. If you can't explain it, someone may hold Keyholder's vault token: press “Shut it all down”, make a new vault token, and replace the values of the keys named here. Halting alone does not lock out a stolen token.",
             detail: match crate::audit::open_findings(&app.store).await {

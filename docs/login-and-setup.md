@@ -107,7 +107,7 @@ All run inside the container, print to the terminal that ran them, write an even
 | --- | --- |
 | `keyholder recover [--person NAME]` | Reads the recovery code from the terminal (never from the command line), uses it up, and prints a link that adds one passkey within 15 minutes. |
 | `keyholder no-pin` / `--restore` | Stops requiring a PIN or fingerprint on each tap, after typing `no-pin` to confirm, or requires it again. |
-| `keyholder verify` | Walks the event chain and re-verifies every step-up proof. |
+| `keyholder verify` | Walks the event chain, compares it with the outside copy if one is set up, and re-verifies every step-up proof. |
 | `keyholder setup-code` | See above. |
 | `keyholder reset-owner` | The last resort when every passkey and the recovery sheet are lost. After typing `reset-owner` to confirm, it ends every loan (`shutdown`, by `recovery`), expires pending requests, pauses every AI identity, removes every person, passkey, session and unused recovery code, sets setup back to not complete, writes `recovery.owner_reset`, alerts every channel and prints a fresh setup code. Alert channels and history are kept. With a vault configured it first runs "Shut it all down": every loan token is revoked (or queued), and the vault is sealed. Lending stays shut down until an owner reopens it. |
 
@@ -134,4 +134,3 @@ ceiling.
   reach. With one, it revokes them (see `docs/lending.md`).
 - Rate limits key on the client's address. Behind a reverse proxy that is the proxy, unless
   `KEYHOLDER_TRUSTED_PROXIES` names it.
-- The event head is not yet sent to alert channels as an outside anchor; that comes with the alerts wave.

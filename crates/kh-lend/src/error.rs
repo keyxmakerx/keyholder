@@ -23,6 +23,9 @@ pub enum Halt {
     /// The vault's log shows a read or a loan token that was never approved, or the log can no
     /// longer be matched, and no person has acknowledged it.
     AuditMismatch,
+    /// Keyholder's own event log was changed, or is not the one the outside copy knows, and no
+    /// person has acknowledged it.
+    LogMismatch,
 }
 
 impl Halt {
@@ -36,6 +39,7 @@ impl Halt {
             Self::RevocationsPending => "revocations_pending",
             Self::VaultDrift => "vault_drift",
             Self::AuditMismatch => "audit_mismatch",
+            Self::LogMismatch => "log_mismatch",
         }
     }
 
@@ -54,6 +58,9 @@ impl Halt {
             }
             Self::AuditMismatch => {
                 "the vault's log does not match what was approved; nothing is lent until a person checks it"
+            }
+            Self::LogMismatch => {
+                "Keyholder's own log was changed; nothing is lent until a person checks it"
             }
         }
     }

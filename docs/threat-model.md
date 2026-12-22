@@ -82,7 +82,7 @@ There is no Exposed tier for agents. How the broker works, and what it does not 
 | No answer to an agent holds a stored value, checked by the no-leak suite over every contract operation | A1 and A2 learning a value from Keyholder, now or after the loan | misuse of brokered access while the loan lasts |
 | The broker: its own process, user and origin, with no vault token; it asks the server over a Unix socket where each end checks the other's user id, and sends a key only to the hosts, methods and paths approved for that loan | A1 sending a key to another host, or using it for more than was approved; a service's page running as Keyholder in the approver's browser; a bug in handling hostile traffic reaching the approvals, the database or Keyholder's vault token | what the approved rules allow; a service that changes the key's form in its answer, because scrubbing answers is a backstop; someone inside the broker process using the loans that pass through it while they are there |
 | Every brokered request recorded before the vault is read, and its result after; one request uses one vault use; a loan pauses after too many requests or refusals in an hour | silent extra reads, and A1 probing a service or a rule at speed | a result the broker misreports; what a request's body meant to the service |
-| Hash-chained event log; OpenBao audit shipped off the host directly. The outside anchor is **not wired yet** (being built) | quiet edits to single events | someone who controls the database rewriting the whole chain until the anchor ships; A5 not writing events; the vault audit log is the independent trail |
+| Hash-chained event log; its head is sent to a receiver on another machine that only adds, and compared at every start and daily; a difference halts lending until a passkey; OpenBao audit shipped off the host directly | quiet edits to Keyholder's history, cutting off its newest events, or rewriting it all, by A4 or anyone who can write the database | events of the last minute, not sent yet; A5 inside the server process, who can write false events, write none, or stop the check (the vault audit log is the independent trail); someone who also controls the receiver's machine; an owner who runs without a receiver |
 | Token files encrypted with a key derived from Keyholder's token, which is not in `/data` | A4 reading loan tokens from a copy of `/data` | A4 holding both `/data` and the token file |
 | Strict CSP, CSRF tokens, `SameSite=Strict`, origin checks; the API ignores cookies | A3 cross-site attacks | an attacker with the approver's unlocked device |
 | Text from agents is bounded, single-line, and refused if it holds control, zero-width or direction characters | A1 spoofing the interface with crafted text | persuasive but plain text |
@@ -109,9 +109,8 @@ There is no Exposed tier for agents. How the broker works, and what it does not 
 ## Open items
 
 - Build the root helper with named tasks, and one-off commands for identities the owner allows.
-- Build the outside anchor for the event log.
 - SSH certificates, with the server lockdown they need to be recorded, after the root helper.
-- The audit match runs inside Keyholder, so whoever controls that process controls the match. Shipping the vault's
+- The audit match and the comparison with the outside copy run inside Keyholder, so whoever controls that process controls both. Shipping the vault's
   stdout audit copy to another host keeps a trail that neither can change.
 - Behind a mesh or reverse proxy, `kh_` tokens are bound to the address a proxy named in
   `KEYHOLDER_TRUSTED_PROXIES` reports. A binding stronger than an address, such as a key held in the machine's

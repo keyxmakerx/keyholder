@@ -28,6 +28,9 @@ const LINES_PER_POLL: usize = 5000;
 const LINE_MAX: u64 = 40 * 1024 * 1024;
 /// How many of a file's first bytes identify it, beside its inode.
 const HEAD_BYTES: usize = 256;
+/// How long a gap's text grows before the rest is left out.
+const GAP_MAX: usize = 300;
+const AND_MORE: &str = "; and more";
 
 /// Where the follower is: which file, and how far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +78,7 @@ pub struct Batch {
     pub entries: Vec<Entry>,
     /// This is the first time the file is followed: it starts at the file's end.
     pub started: bool,
-    /// Some of the log could not be read, and why.
+    /// Some of the log could not be read: what happened, and which bytes.
     pub gap: Option<String>,
     /// Some entry had a plain accessor, so matching can work.
     pub plain: bool,
@@ -85,6 +88,21 @@ pub struct Batch {
     pub caught_up: bool,
     /// Where the follower is now.
     pub cursor: Option<Cursor>,
+}
+
+impl Batch {
+    /// Notes a part that could not be read, beside any noted before. A file full of them is cut short.
+    fn missed(&mut self, what: String) {
+        match &mut self.gap {
+            None => self.gap = Some(what),
+            Some(g) if g.len() < GAP_MAX => {
+                g.push_str("; ");
+                g.push_str(&what);
+            }
+            Some(g) if !g.ends_with(AND_MORE) => g.push_str(AND_MORE),
+            Some(_) => {}
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -166,8 +184,11 @@ impl Follower {
             }
         }
         let open = open_at_start(&self.path)?;
-        batch.gap =
-            Some("the audit file Keyholder was reading was moved away or emptied".to_owned());
+        batch.missed(format!(
+            "the audit file Keyholder was reading was moved away or emptied, and anything after byte {} of it was not \
+             read",
+            c.pos
+        ));
         Ok(open)
     }
 
@@ -183,7 +204,10 @@ impl Follower {
             };
             let len = open.file.metadata()?.len();
             if len < open.pos || (open.head.is_some() && head(&open.file, open.pos)? != open.head) {
-                batch.gap = Some("the audit file was emptied in place".to_owned());
+                batch.missed(format!(
+                    "the audit file was emptied in place, and anything after byte {} of the old one was not read",
+                    open.pos
+                ));
                 open.pos = 0;
                 open.head = None;
             }
@@ -194,8 +218,12 @@ impl Follower {
                 batch.caught_up = true;
                 return Ok(());
             }
-            if open.file.metadata()?.len() > open.pos {
-                batch.gap = Some("a rotated audit file ends in the middle of a line".to_owned());
+            let end = open.file.metadata()?.len();
+            if end > open.pos {
+                batch.missed(format!(
+                    "a rotated audit file ends in the middle of a line, bytes {} to {end}",
+                    open.pos
+                ));
             }
             self.done.push(open.inode);
             *open = self.next_after(open, batch)?;
@@ -215,7 +243,7 @@ impl Follower {
             .collect();
         later.sort_by_key(|s| s.modified);
         if later.iter().any(|s| s.compressed) {
-            batch.gap = Some("a rotated audit file was compressed before it was read".to_owned());
+            batch.missed("a rotated audit file was compressed before it was read".to_owned());
         }
         match later.iter().find(|s| !s.compressed) {
             Some(s) => open_at_start(&s.path),
@@ -329,13 +357,23 @@ fn read_lines(open: &mut Open, lines: &mut usize, batch: &mut Batch) -> io::Resu
                 break true; // Nothing more, or half a line.
             }
             // Too long to be the vault's. Step over it, and say so.
-            batch.gap = Some("the audit file has a line too long to read".to_owned());
+            let from = open.pos;
             open.pos += n as u64;
+            batch.missed(format!(
+                "the audit file has a line too long to read, bytes {from} to {}",
+                open.pos
+            ));
             continue;
         }
+        let from = open.pos;
         open.pos += n as u64;
         *lines -= 1;
-        take_line(&line, batch);
+        if let Err(what) = take_line(&line, batch) {
+            batch.missed(format!(
+                "the audit file has {what}, bytes {from} to {}",
+                open.pos
+            ));
+        }
     };
     open.head = head(&open.file, open.pos)?;
     Ok(done)
@@ -389,14 +427,14 @@ struct Wrap {
     wrapped_accessor: String,
 }
 
-fn take_line(line: &[u8], batch: &mut Batch) {
+/// Takes what the line has. The error says what is wrong with it.
+fn take_line(line: &[u8], batch: &mut Batch) -> Result<(), &'static str> {
     let line = line.trim_ascii();
     if line.is_empty() {
-        return;
+        return Ok(());
     }
     if let Ok(l) = serde_json::from_slice::<Line>(line) {
-        take_entry(l, batch);
-        return;
+        return take_entry(l, batch);
     }
     // A vault that stopped while writing leaves half an entry, and its next start writes the
     // following one straight after it. The half was never answered: the vault writes an answer's
@@ -405,7 +443,7 @@ fn take_line(line: &[u8], batch: &mut Batch) {
     let next = (1..line.len()).find(|i| line[*i..].starts_with(START));
     match next.and_then(|i| serde_json::from_slice::<Line>(&line[i..]).ok()) {
         Some(l) => take_entry(l, batch),
-        None => batch.gap = Some("the audit file has a line Keyholder can't read".to_owned()),
+        None => Err("a line Keyholder can't read"),
     }
 }
 
@@ -414,7 +452,7 @@ fn plain(accessor: &str) -> Option<String> {
     (!accessor.is_empty() && !accessor.contains(':')).then(|| accessor.to_owned())
 }
 
-fn take_entry(l: Line, batch: &mut Batch) {
+fn take_entry(l: Line, batch: &mut Batch) -> Result<(), &'static str> {
     let by = l.auth.as_ref().map(|a| a.accessor.as_str()).unwrap_or("");
     if !by.is_empty() {
         match plain(by) {
@@ -424,9 +462,9 @@ fn take_entry(l: Line, batch: &mut Batch) {
     }
     // Only an answer without an error gave anything out.
     if l.kind != "response" || !l.error.is_empty() {
-        return;
+        return Ok(());
     }
-    let Some(req) = l.request else { return };
+    let Some(req) = l.request else { return Ok(()) };
     let path = req.path.trim_start_matches('/');
     let key = path.strip_prefix(&format!("{KV_MOUNT}/data/{KEY_PREFIX}/"));
     let (what, accessor) = match key {
@@ -444,14 +482,13 @@ fn take_entry(l: Line, batch: &mut Batch) {
             });
             (What::Mint, plain(&made.unwrap_or_default()))
         }
-        _ => return,
+        _ => return Ok(()),
     };
     let at_ms = OffsetDateTime::parse(&l.time, &Rfc3339)
         .ok()
         .and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok());
     let Some(at_ms) = at_ms.filter(|_| !req.id.is_empty() && req.id.len() <= 128) else {
-        batch.gap = Some("the audit file has an entry without a time or an id".to_owned());
-        return;
+        return Err("an entry without a time or an id");
     };
     batch.entries.push(Entry {
         audit_id: req.id,
@@ -460,6 +497,7 @@ fn take_entry(l: Line, batch: &mut Batch) {
         accessor,
         remote: req.remote_address,
     });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -639,18 +677,35 @@ mod tests {
         let (_d, path, mut f) = started();
         append(&path, &read_line("r1", "A", ""));
         let c = f.poll().unwrap().cursor;
+        let at = format!("after byte {} of", c.unwrap().pos);
         // Emptied in place, then written past the old position.
         std::fs::write(&path, "").unwrap();
         for i in 0..5 {
             append(&path, &read_line(&format!("n{i}"), "A", ""));
         }
         let b = f.poll().unwrap();
-        assert!(b.gap.is_some());
+        assert!(b.gap.unwrap().contains(&at));
         assert_eq!(b.entries.len(), 5);
         assert!(f.poll().unwrap().gap.is_none());
 
         let b = Follower::new(path.clone(), c).poll().unwrap();
-        assert!(b.gap.is_some() && b.entries.len() == 5);
+        assert!(b.gap.unwrap().contains(&at) && b.entries.len() == 5);
+
+        // Each part that was missed is named, up to a point.
+        let from = std::fs::metadata(&path).unwrap().len();
+        append(&path, "nonsense\n");
+        append(&path, "more nonsense\n");
+        let why = f.poll().unwrap().gap.unwrap();
+        assert!(
+            why.contains(&format!("bytes {from} to {};", from + 9)),
+            "{why}"
+        );
+        assert_eq!(why.matches("can't read").count(), 2, "{why}");
+        for _ in 0..100 {
+            append(&path, "nonsense\n");
+        }
+        let why = f.poll().unwrap().gap.unwrap();
+        assert!(why.len() < 500 && why.ends_with("; and more"), "{why}");
 
         std::fs::remove_file(&path).unwrap();
         assert!(Follower::new(path, c).poll().is_err());
