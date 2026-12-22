@@ -9,6 +9,7 @@ folder is its own workspace, so the main build stays on the pinned stable toolch
 | `ids` | id parsing never panics; only the canonical lower-case form is accepted and it round-trips; an accepted key id is safe as an OpenBao entity alias |
 | `event_chain` | an honest chain always verifies; any edit, deletion, reorder or truncation fails against an outside anchor; without one, only truncation or a rewrite of the newest event can pass |
 | `ceiling` | the ceiling check never panics, and anything it allows is inside every limit |
+| `broker_target` | making a broker request canonical never panics; the canonical form is stable and has one reading; no spelling of a denied path or a git push passes |
 
 ```sh
 cargo install cargo-fuzz
