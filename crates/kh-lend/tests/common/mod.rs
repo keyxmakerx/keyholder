@@ -3,7 +3,9 @@
 
 #![allow(dead_code, clippy::unwrap_used)]
 
+use kh_core::broker::{Access, Action, Attach, Destination, Host, PathPattern, Rule};
 use kh_core::id::{PersonId, RequestId};
+use kh_core::model::KeyKind;
 use kh_lend::{APPROVE_ACTION, ApprovalInput, Backend, Lender, ProofId};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -125,4 +127,30 @@ pub async fn proof<B: Backend>(
         .unwrap();
     drop(conn);
     store_proof(lender.store(), request, person, &fields).await
+}
+
+/// The forge, for reading everything but `/admin`, and pushing to one repository.
+pub fn destination(kind: KeyKind) -> Destination {
+    let rule = |actions: &[Action], path: &str| Rule {
+        actions: actions.iter().copied().collect(),
+        path: PathPattern::parse(path).unwrap(),
+    };
+    let attach = if kind == KeyKind::Login {
+        Attach::Basic { username: None }
+    } else {
+        Attach::Bearer
+    };
+    Destination::new(
+        vec![Host::parse("forge.example").unwrap()],
+        attach,
+        Access {
+            allow: vec![
+                rule(&[Action::Get, Action::Head], "/**"),
+                rule(&[Action::GitPush], "/me/app"),
+            ],
+            deny: vec![rule(&[Action::Get], "/admin/**")],
+        },
+        None,
+    )
+    .unwrap()
 }

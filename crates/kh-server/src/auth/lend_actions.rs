@@ -456,6 +456,61 @@ impl StepUpAction for VaultDriftAck {
     }
 }
 
+/// Acknowledge what the audit match found: the person has looked into each finding, and lending may start again.
+#[derive(Debug)]
+pub struct AuditAck;
+
+impl StepUpAction for AuditAck {
+    fn name(&self) -> &'static str {
+        "audit.ack"
+    }
+
+    fn prepare(
+        &self,
+        _subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        Ok((None, json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        _ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let open = kh_lend::audit::open_findings(conn).await?;
+            let Some(last) = open.last() else {
+                return Err(AppError::Conflict("No audit finding is waiting.".into()));
+            };
+            // The newest number is signed too, so a finding that came in after the page was read is never
+            // acknowledged unseen, even when the list is cut short.
+            Ok(vec![
+                ("findings", open.len().to_string()),
+                ("last_finding", last.id.to_string()),
+                ("found_utc", crate::audit::describe(&open, 0)),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let n = kh_lend::audit::acknowledge_in(tx, ctx.person, proof_id, kh_store::now_ms())
+                .await
+                .map_err(app_error)?;
+            if n == 0 {
+                return Err(AppError::Conflict("No audit finding is waiting.".into()));
+            }
+            Ok(json!({ "acknowledged": n }))
+        })
+    }
+}
+
 /// Resume a paused identity. It gives access back, so it needs a passkey.
 #[derive(Debug)]
 pub struct IdentityResume;

@@ -100,8 +100,10 @@ pub fn lending(app: &AppState) -> AppResult<&Arc<dyn Lending>> {
 #[derive(Debug, Clone)]
 pub struct HaltView {
     pub text: &'static str,
-    /// What the vault drift check found, for a drift halt.
+    /// What the drift check or the audit match found.
     pub detail: Option<String>,
+    /// What to call the detail.
+    pub detail_label: &'static str,
     /// The step-up that ends the halt, and its button: "Reopen lending" after a shut-down,
     /// "Acknowledge" after drift. Both give access back, so both need a passkey.
     pub action: Option<HaltAction>,
@@ -119,6 +121,7 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
         Ok(Some(Halt::ShutDown)) => Some(HaltView {
             text: "Lending is shut down. Every loan was taken back and every identity paused. Nothing is lent until you reopen lending, and each identity stays paused until you resume it.",
             detail: None,
+            detail_label: "",
             action: Some(HaltAction {
                 name: "lending.reopen",
                 label: "Reopen lending with passkey",
@@ -127,7 +130,23 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
         Ok(Some(Halt::RevocationsPending)) => Some(HaltView {
             text: "Take-backs are still waiting for the vault. Nothing new is lent until they finish.",
             detail: None,
+            detail_label: "",
             action: None,
+        }),
+        Ok(Some(Halt::AuditMismatch)) => Some(HaltView {
+            text: "The vault's own log does not match what you approved, so nothing is lent or read. If you can't explain it, someone may hold Keyholder's vault token: press “Shut it all down”, make a new vault token, and replace the values of the keys named here. Halting alone does not lock out a stolen token.",
+            detail: match crate::audit::open_findings(&app.store).await {
+                Ok(open) => Some(crate::audit::describe(&open, app.cfg.utc_offset_minutes)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not read the audit findings");
+                    None
+                }
+            },
+            detail_label: "What did not match:",
+            action: Some(HaltAction {
+                name: "audit.ack",
+                label: "I looked into this: acknowledge with passkey",
+            }),
         }),
         Ok(Some(Halt::VaultDrift)) => Some(HaltView {
             text: "The vault no longer matches the layout Keyholder expects, so nothing is lent or read. Someone may have changed a policy, the loan role, a mount or an audit device. Check the vault, put it back, then acknowledge. If the difference is still there, the next check halts lending again within a minute.",
@@ -136,6 +155,7 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
                 .ok()
                 .flatten()
                 .map(|d| d.summary),
+            detail_label: "What differs:",
             action: Some(HaltAction {
                 name: "vault.drift_ack",
                 label: "I checked the vault: acknowledge with passkey",
@@ -155,6 +175,28 @@ pub fn drift_unchecked(app: &AppState) -> Option<&'static str> {
     (app.cfg.vault.is_some() && app.cfg.observer.is_none()).then_some(
         "The vault is not checked for drift: KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE is not set. A changed policy or role would go unnoticed. Give Keyholder the observer token that deploy/openbao/setup.sh makes.",
     )
+}
+
+/// The standing warning while vault reads are not matched with approved loans.
+pub async fn audit_unmatched(app: &AppState) -> AppResult<Option<String>> {
+    if app.cfg.vault.is_none() {
+        return Ok(None);
+    }
+    if app.cfg.audit_file.is_none() {
+        return Ok(Some(
+            "KEYHOLDER_VAULT_AUDIT_FILE is not set, so a key read behind Keyholder's back would go unnoticed. Let Keyholder read the vault's audit file; deploy/README.md says how.".into(),
+        ));
+    }
+    let w = kh_lend::audit::watch(&mut *app.store.pool().acquire().await?).await?;
+    Ok(match (w.problem, w.running_since) {
+        (Some(p), _) => Some(format!(
+            "Keyholder can't read the vault's audit file: {p}. A key read behind Keyholder's back would go unnoticed."
+        )),
+        (None, None) => Some(
+            "Keyholder has not seen a token accessor in the vault's audit file yet. If this stays for more than a minute, set hmac_accessor = \"false\" on the audit device and restart the vault; deploy/README.md says how.".into(),
+        ),
+        (None, Some(_)) => None,
+    })
 }
 
 /// A tier badge: its class modifier and its word.
