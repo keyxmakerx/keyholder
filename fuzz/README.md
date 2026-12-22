@@ -14,6 +14,7 @@ folder is its own workspace, so the main build stays on the pinned stable toolch
 | `root_talk` | reading what an agent or the helper's network process sends never panics; a request reads back as it was sent |
 | `audit_records` | reading the kernel's audit records never panics; what is kept of an event stays inside its limits; an argument reads back as it was |
 | `root_trust` | a policy, a passkey or an approval that no trusted passkey signed is never taken, whatever its form, and changes nothing |
+| `access_list` | reading a file's access list never panics; a loan's entry gives its account exactly those rights, and nobody else more or less |
 
 ```sh
 cargo install cargo-fuzz
