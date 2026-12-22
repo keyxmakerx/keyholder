@@ -25,6 +25,7 @@ mod keys;
 pub mod redact;
 mod requests;
 mod retry;
+pub mod root;
 mod takeback;
 pub mod tokens;
 mod vault;
@@ -40,6 +41,10 @@ pub use error::{Halt, LendError};
 pub use keys::{AddKey, DESTINATION_ACTION, REPLACE_ACTION};
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
 pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};
+pub use root::{
+    ROOT_APPROVE_ACTION, ROOT_TTL_MS, RootAsk, RootOutcome, RootRefusal, RootResult, RootState,
+    RootView,
+};
 pub use takeback::{DrainReport, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
 pub use tokens::{AuthOutcome, Caller, TokenFacts, TokenTerms};
 pub use vault::VaultBackend;
@@ -330,7 +335,7 @@ pub(crate) async fn open_loans(
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// Pauses an identity that is not paused yet. Returns whether it changed.
+/// Pauses an identity that is not paused yet, and ends its waiting root requests. Returns whether it changed.
 pub(crate) async fn pause_identity_in(
     tx: &mut WriteTx,
     identity: IdentityId,
@@ -353,6 +358,7 @@ pub(crate) async fn pause_identity_in(
                 .with("reason", reason),
         )
         .await?;
+        root::end_root_requests(tx, Some(identity), actor, "the identity was paused", now).await?;
         return Ok(true);
     }
     Ok(false)

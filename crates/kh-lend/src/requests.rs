@@ -8,14 +8,14 @@ use kh_core::model::{KeyKind, RequestState, Terms};
 use kh_core::text::{AiText, TextField};
 use kh_store::WriteTx;
 use kh_store::rows::{self, NewRequest, RequestAsk, RequestEnd};
-use sqlx::Row;
+use sqlx::sqlite::SqliteConnection;
 use std::time::Duration;
 
 use crate::error::LendError;
 use crate::retry::{OpenInvitation, is_retry, open_invitation};
 use crate::views::{self, CeilingView, Named, RequestView, Status, WhoAmI};
 use crate::{
-    Backend, IdentityRow, Lender, bounded_terms, event, find_key, halted_in, identity_row,
+    Backend, Config, IdentityRow, Lender, bounded_terms, event, find_key, halted_in, identity_row,
     open_loans, pause_identity_in, ulid,
 };
 
@@ -235,19 +235,9 @@ impl<B: Backend> Lender<B> {
         now: i64,
     ) -> Result<RequestView, LendError> {
         let actor = Actor::Identity(identity);
-        // The flood brake counts every request, refused or not, since the window or the last
-        // resume, including this one. An invited retry is not counted and never trips it.
-        let since = (now - i64::from(self.config().flood_window_secs) * 1000).max(who.brake_from);
-        let recent: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM requests WHERE identity_id = ? AND created_at > ?
-             AND id NOT IN (SELECT retry_request FROM retry_invitations
-                            WHERE retry_request IS NOT NULL)",
-        )
-        .bind(identity.to_string())
-        .bind(since)
-        .fetch_one(tx.conn())
-        .await?;
-        let flooded = retry.is_none() && recent + 1 > i64::from(self.config().flood_requests);
+        // An invited retry is not counted and never trips the brake.
+        let flooded = retry.is_none()
+            && flooded(tx.conn(), identity, who.brake_from, self.config(), now).await?;
 
         let refusal = match verdict {
             Verdict::Allowed if flooded => Some("flood_brake"),
@@ -462,31 +452,7 @@ impl<B: Backend> Lender<B> {
         let who = identity_row(tx.conn(), r.identity).await?;
         // An invited retry is left out of the count, and declining it never pauses.
         let retry = is_retry(tx.conn(), id).await?;
-        let streak = if retry {
-            0
-        } else {
-            self.config().decline_streak
-        };
-        let rows = sqlx::query(
-            "SELECT state FROM requests
-             WHERE identity_id = ? AND state IN ('approved', 'declined') AND created_at >= ?
-               AND id NOT IN (SELECT retry_request FROM retry_invitations
-                              WHERE retry_request IS NOT NULL)
-             ORDER BY decided_at DESC, created_at DESC LIMIT ?",
-        )
-        .bind(r.identity.to_string())
-        .bind(who.brake_from)
-        .bind(i64::from(streak))
-        .fetch_all(tx.conn())
-        .await?;
-        let declines = rows
-            .iter()
-            .filter(|row| {
-                row.try_get::<String, _>("state")
-                    .is_ok_and(|s| s == "declined")
-            })
-            .count();
-        if streak > 0 && declines == usize::try_from(streak).unwrap_or(usize::MAX) {
+        if !retry && decline_brake(tx.conn(), r.identity, who.brake_from, self.config()).await? {
             pause_identity_in(&mut tx, r.identity, Actor::System, DECLINE_PAUSE, now).await?;
         }
         tx.commit().await?;
@@ -516,6 +482,7 @@ impl<B: Backend> Lender<B> {
         identity_row(tx.conn(), identity).await?;
         let changed = pause_identity_in(&mut tx, identity, by, reason, now).await?;
         tx.commit().await?;
+        self.inner.decided.notify_waiters();
         Ok(changed)
     }
 
@@ -706,6 +673,58 @@ impl<B: Backend> Lender<B> {
         }
         Ok(n)
     }
+}
+
+/// Whether one more request is one too many. Counts every request for a key or for root, refused or not, since the
+/// window or the last resume, but no invited retry.
+pub(crate) async fn flooded(
+    conn: &mut SqliteConnection,
+    identity: IdentityId,
+    brake_from: i64,
+    config: &Config,
+    now: i64,
+) -> Result<bool, LendError> {
+    let since = (now - i64::from(config.flood_window_secs) * 1000).max(brake_from);
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM requests WHERE identity_id = ?1 AND created_at > ?2
+                 AND id NOT IN (SELECT retry_request FROM retry_invitations
+                                WHERE retry_request IS NOT NULL))
+              + (SELECT count(*) FROM root_requests WHERE identity_id = ?1 AND created_at > ?2)",
+    )
+    .bind(identity.to_string())
+    .bind(since)
+    .fetch_one(conn)
+    .await?;
+    Ok(recent + 1 > i64::from(config.flood_requests))
+}
+
+/// Whether the newest decisions are all declines, enough of them to pause the identity. Counts requests for keys and
+/// for root together. A root request that set off the alarm counts as a decline; an invited retry counts as nothing.
+pub(crate) async fn decline_brake(
+    conn: &mut SqliteConnection,
+    identity: IdentityId,
+    brake_from: i64,
+    config: &Config,
+) -> Result<bool, LendError> {
+    let newest: Vec<bool> = sqlx::query_scalar(
+        "SELECT declined FROM (
+            SELECT state = 'declined' AS declined, decided_at, created_at FROM requests
+             WHERE identity_id = ?1 AND state IN ('approved', 'declined') AND created_at >= ?2
+               AND id NOT IN (SELECT retry_request FROM retry_invitations
+                              WHERE retry_request IS NOT NULL)
+            UNION ALL
+            SELECT state <> 'approved', decided_at, created_at FROM root_requests
+             WHERE identity_id = ?1 AND created_at >= ?2
+               AND (state IN ('approved', 'declined') OR refusal_rule = 'alarm'))
+         ORDER BY decided_at DESC, created_at DESC LIMIT ?3",
+    )
+    .bind(identity.to_string())
+    .bind(brake_from)
+    .bind(i64::from(config.decline_streak))
+    .fetch_all(conn)
+    .await?;
+    let streak = usize::try_from(config.decline_streak).unwrap_or(usize::MAX);
+    Ok(streak > 0 && newest.len() == streak && newest.iter().all(|d| *d))
 }
 
 enum Pending {

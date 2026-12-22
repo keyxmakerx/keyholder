@@ -327,7 +327,7 @@ Root requests get their own tables, since `requests` and `loans` need a key.
 | Migrations | 0020 hosts and enrolment codes, 0021 policies and sections, 0022 root requests, input files and runs |
 | Ids | `h_` host, `x_` root request |
 | Step-ups | `host.enrol`, `host.trust`, `root.policy`, `root.approve` |
-| Events | `host.enrolled`, `host.removed`, `host.trusted`, `host.low_disk`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.expired`, `root.started`, `root.ran` |
+| Events | `host.enrolled`, `host.removed`, `host.trusted`, `host.low_disk`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.cancelled`, `root.expired`, `root.started`, `root.ran` |
 | Host API | under `/api/v1/root/`, with the host's `khh_` token. An agent's `kh_` token gets a 401 there |
 
 - The helper only makes outgoing HTTPS calls, and waits on a long poll. No port is opened on the machine.
