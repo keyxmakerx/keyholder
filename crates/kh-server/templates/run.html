@@ -69,14 +69,13 @@
   <p class="kh-muted">The machine refused it before it worked out what would run.</p>
   {% endif %}
 </section>
-</div>
-
-<div class="kh-req-side">
 <section class="kh-claim" aria-labelledby="claim-h">
   <h2 id="claim-h" class="kh-claim__label">The AI's reason. This is its claim; Keyholder has not checked it.</h2>
   <blockquote>{{ reason }}</blockquote>
 </section>
+</div>
 
+<div class="kh-req-side">
 {% if let Some(r) = run %}
 <details class="kh-more">
   <summary>Request details</summary>
@@ -93,7 +92,7 @@
 <div class="kh-flag" id="blocked"><p>{{ b }}</p></div>
 {% endif %}
 <div class="kh-decide">
-  <p class="kh-small kh-muted">Your passkey signs exactly what is shown here. {{ machine }} checks that signature itself, and runs this once.</p>
+  <p class="kh-small kh-muted">Your passkey signs exactly what is shown here. The machine {{ machine }} checks that signature itself, and runs this once.</p>
   <section id="run-terms" aria-labelledby="run-signs-h" hidden>
     <h2 id="run-signs-h" class="kh-eyebrow">The signed document</h2>
     <dl class="kh-facts kh-small" id="run-terms-list"></dl>
