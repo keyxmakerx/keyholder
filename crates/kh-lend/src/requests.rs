@@ -52,7 +52,7 @@ pub struct NewKeyRequest {
 }
 
 /// The reason written on a pause by a canary.
-pub const CANARY_PAUSE: &str = "asked for a canary key";
+pub const CANARY_PAUSE: &str = "asked for a decoy key";
 /// The reason written on a pause by the request flood brake.
 pub const FLOOD_PAUSE: &str = "too many requests in a short time";
 /// The reason written on a pause by the decline brake.
