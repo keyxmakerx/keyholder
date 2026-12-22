@@ -504,7 +504,8 @@ fn check_lookup(terms: &LoanTerms, entity_id: &str, info: &TokenInfo) -> Result<
         return Err("renewable");
     }
     let ttl = i64::try_from(terms.ttl.as_secs()).map_err(|_| "ttl")?;
-    if info.creation_ttl != ttl || info.ttl <= 0 || info.ttl > ttl {
+    // The vault counts from the whole second in which it began, so a token made as a second turns gets one less.
+    if !(ttl - 1..=ttl).contains(&info.creation_ttl) || info.ttl <= 0 || info.ttl > ttl {
         return Err("ttl");
     }
     if info.path != format!("auth/token/create/{LOAN_ROLE}") || info.role != LOAN_ROLE {
@@ -604,6 +605,7 @@ mod tests {
             ("orphan", Box::new(|i| i.orphan = false)),
             ("renewable", Box::new(|i| i.renewable = true)),
             ("ttl", Box::new(|i| i.creation_ttl = 601)),
+            ("ttl", Box::new(|i| i.creation_ttl = 598)),
             ("ttl", Box::new(|i| i.ttl = 0)),
             ("role", Box::new(|i| i.role = "other".into())),
             ("type", Box::new(|i| i.kind = "batch".into())),
@@ -615,6 +617,9 @@ mod tests {
             change(&mut i);
             assert_eq!(check_lookup(&t, "e1", &i), Err(want));
         }
+        let mut i = info();
+        i.creation_ttl = 599;
+        assert_eq!(check_lookup(&t, "e1", &i), Ok(()));
     }
 
     /// The alias rule is load-bearing for vault scope (decision 0001), so pin it here even though
