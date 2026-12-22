@@ -76,7 +76,9 @@ impl Store {
             // An in-memory database disappears with its last connection.
             .idle_timeout(None)
             .max_lifetime(None)
-            .min_connections(1)
+            // No `min_connections`: sqlx keeps it from a background task, which can race with this
+            // first connection. Two of them switching a new file to WAL fail at once with
+            // "database is locked", whatever the busy timeout.
             .connect_with(opts)
             .await?;
         MIGRATOR.run(&pool).await?;
