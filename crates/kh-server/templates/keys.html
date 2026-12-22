@@ -12,9 +12,9 @@
 <section class="kh-panel" aria-labelledby="tiers-h">
   <h2 id="tiers-h" class="kh-eyebrow">What each tier gives away</h2>
   <dl class="kh-facts">
-    <div><dt><span class="kh-tier kh-tier--brokered">Brokered</span></dt><dd>Keyholder adds the key to the agent's request. The agent never sees the value. <span class="kh-muted">Coming by 1.0.</span></dd></div>
-    <div><dt><span class="kh-tier kh-tier--minted">Minted</span></dt><dd>A short-lived key is made for one loan and destroyed when it ends.</dd></div>
-    <div><dt><span class="kh-tier kh-tier--exposed">Exposed</span></dt><dd>The agent sees the static value. Once read, rotate it.</dd></div>
+    <div><dt><span class="kh-tier kh-tier--brokered">Brokered</span></dt><dd>Nothing. Keyholder adds the key to the agent's request and sends it only where you said it may go.</dd></div>
+    <div><dt><span class="kh-tier kh-tier--minted">Minted</span></dt><dd>A short-lived key made for one loan and destroyed when it ends. <span class="kh-muted">Not available yet.</span></dd></div>
+    <div><dt><span class="kh-tier kh-tier--exposed">Exposed</span></dt><dd>Kept in the vault, with nowhere it may be sent. No agent can use it. <span class="kh-muted">If an agent read it in an earlier version, replace its value.</span></dd></div>
   </dl>
 </section>
 
@@ -35,6 +35,9 @@
         <td class="kh-date">{{ k.last_lent }}</td>
         <td class="kh-date">{{ k.rotated }}</td>
         <td>{% for (t, needs) in k.tags %}<span class="kh-tag{% if *needs %} kh-tag--needs{% endif %}">{{ t }}</span> {% endfor %}
+          {% if k.sendable %}
+          <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/destination">Destination<span class="kh-visually-hidden"> of {{ k.name }}</span></a>
+          {% endif %}
           {% if k.replace %}
           <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/replace">Replace value<span class="kh-visually-hidden"> of {{ k.name }}</span></a>
           {% endif %}

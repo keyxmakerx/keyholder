@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kh_core::id::{KeyId, LoanId, UseId};
-use kh_lend::{Backend, Expose, FailureKind, MintTerms, Minted, VaultFailure, VaultState};
+use kh_core::id::{KeyId, LoanId};
+use kh_lend::{Backend, FailureKind, MintTerms, Minted, VaultFailure, VaultState};
 
 #[derive(Debug, Default)]
 struct State {
@@ -26,16 +26,6 @@ pub struct FakeVault {
     unreachable: Arc<AtomicBool>,
     lose_mint: Arc<AtomicBool>,
     next: Arc<AtomicU32>,
-}
-
-/// A value read from the fake vault.
-#[derive(Debug)]
-pub struct FakeValue(String);
-
-impl Expose for FakeValue {
-    fn expose(&self) -> &str {
-        &self.0
-    }
 }
 
 fn down(what: &str) -> VaultFailure {
@@ -90,12 +80,36 @@ impl FakeVault {
     pub fn set_unreachable(&self, v: bool) {
         self.unreachable.store(v, Ordering::SeqCst);
     }
+
+    /// What the broker does with a loan's token: one read of `key`.
+    ///
+    /// # Errors
+    ///
+    /// The vault is not ready, or the token is revoked, spent or for another key.
+    pub fn read(&self, token: &str, key: KeyId) -> Result<String, VaultFailure> {
+        if self.state() != VaultState::Ready {
+            return Err(down("vault not ready"));
+        }
+        let mut s = self.s.lock().unwrap();
+        s.reads += 1;
+        let accessor = token.strip_prefix("tok-").unwrap_or_default().to_owned();
+        let refused = || VaultFailure::new(FailureKind::Refused, "permission denied");
+        let entry = s.tokens.get_mut(&accessor).ok_or_else(refused)?;
+        if entry.2 || entry.1 == 0 {
+            return Err(refused());
+        }
+        // Every request spends a use, whatever the answer.
+        entry.1 -= 1;
+        if entry.0 != key.to_string() {
+            return Err(refused());
+        }
+        s.values.get(&key.to_string()).cloned().ok_or_else(refused)
+    }
 }
 
 impl Backend for FakeVault {
     type Wrapped = String;
     type Token = String;
-    type Value = FakeValue;
 
     fn state(&self) -> VaultState {
         if self.unreachable.load(Ordering::SeqCst) {
@@ -147,31 +161,6 @@ impl Backend for FakeVault {
             ));
         }
         Ok(format!("tok-{accessor}"))
-    }
-
-    async fn read(&self, token: &String, key: KeyId, _u: UseId) -> Result<FakeValue, VaultFailure> {
-        if self.state() != VaultState::Ready {
-            return Err(down("vault not ready"));
-        }
-        let mut s = self.s.lock().unwrap();
-        s.reads += 1;
-        let accessor = token.strip_prefix("tok-").unwrap_or_default().to_owned();
-        let refused = || VaultFailure::new(FailureKind::Refused, "permission denied");
-        let entry = s.tokens.get_mut(&accessor).ok_or_else(refused)?;
-        if entry.2 || entry.1 == 0 {
-            return Err(refused());
-        }
-        // Every request spends a use, whatever the answer.
-        entry.1 -= 1;
-        if entry.0 != key.to_string() {
-            return Err(refused());
-        }
-        let v = s
-            .values
-            .get(&key.to_string())
-            .cloned()
-            .ok_or_else(refused)?;
-        Ok(FakeValue(v))
     }
 
     async fn revoke(&self, accessor: &str) -> Result<(), VaultFailure> {

@@ -4,7 +4,7 @@
 //! vault. `kh-server` implements [`Backend`] over `kh_vault::VaultClient` and
 //! `kh_vault::tokenfile::TokenFiles`; the real-vault tests exercise that implementation.
 
-use kh_core::id::{KeyId, LoanId, UseId};
+use kh_core::id::{KeyId, LoanId};
 use std::fmt;
 use std::future::Future;
 
@@ -95,17 +95,21 @@ pub trait Expose {
     fn expose(&self) -> &str;
 }
 
+impl Expose for String {
+    fn expose(&self) -> &str {
+        self
+    }
+}
+
 /// The vault and the token files, as the lending core uses them.
 ///
-/// Every method that talks to the vault uses Keyholder's own token, except [`Backend::read`],
-/// which sends exactly one request with the loan's token and so spends exactly one of its uses.
+/// Every method that talks to the vault uses Keyholder's own token. None reads a value: only the
+/// broker does, with a loan's token.
 pub trait Backend: Send + Sync + 'static {
     /// A wrapped loan token.
     type Wrapped: Send;
     /// An unwrapped loan token.
-    type Token: Send + Sync;
-    /// A value read from the vault.
-    type Value: Expose + Send;
+    type Token: Expose + Send + Sync;
 
     /// What the seal watcher last saw. Must not block.
     fn state(&self) -> VaultState;
@@ -132,14 +136,6 @@ pub trait Backend: Send + Sync + 'static {
         accessor: &str,
         wrapped: Self::Wrapped,
     ) -> impl Future<Output = Result<Self::Token, VaultFailure>> + Send;
-
-    /// Reads the key with the loan token: one request, one use.
-    fn read(
-        &self,
-        token: &Self::Token,
-        key: KeyId,
-        use_id: UseId,
-    ) -> impl Future<Output = Result<Self::Value, VaultFailure>> + Send;
 
     /// Revokes a token by accessor. An accessor the vault no longer knows is success.
     fn revoke(&self, accessor: &str) -> impl Future<Output = Result<(), VaultFailure>> + Send;

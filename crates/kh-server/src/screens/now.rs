@@ -36,7 +36,7 @@ impl Ask {
             (None, None, Some(s)) => format!("a new key for {s}"),
             _ => "a key".into(),
         };
-        let mut bits = vec![format!("{}, {}", fmt::duration(r.secs), fmt::reads(r.uses))];
+        let mut bits = vec![format!("{}, {}", fmt::duration(r.secs), fmt::uses(r.uses))];
         if let Some(t) = r.key_tier {
             bits.push(Tier::from(t).word.into());
         }
@@ -71,6 +71,8 @@ pub struct Out {
     pub why: String,
     pub uses: String,
     pub note: Option<String>,
+    /// Offer "Let it go on": it paused at one of its hourly limits.
+    pub resume: bool,
 }
 
 impl Out {
@@ -99,9 +101,10 @@ impl Out {
             uses: format!(
                 "{} of {} left",
                 l.max_uses - l.uses_made,
-                fmt::reads(l.max_uses)
+                fmt::uses(l.max_uses)
             ),
             note,
+            resume: l.state == "paused",
         }
     }
 }
@@ -118,7 +121,7 @@ pub struct Back {
     /// Offer "Replace value": an Exposed key that was read and not rotated since.
     pub rotate: bool,
     pub who: String,
-    pub reads: String,
+    pub uses: String,
     pub ended: String,
     /// The agent's "didn't work" note, an AI claim.
     pub report: Option<String>,
@@ -150,7 +153,7 @@ impl Back {
             ExposureTier::Exposed if read => ("used, rotated since", false),
             ExposureTier::Exposed => ("not read", false),
             ExposureTier::Minted => ("destroyed at the vault", false),
-            ExposureTier::Brokered => ("never left Keyholder", false),
+            ExposureTier::Brokered => ("the agent never saw it", false),
         };
         let retry_note = match (&l.retry_used_by, l.retry_expires_ms) {
             (Some(r), _) => Some(format!("Retried as {r}")),
@@ -169,7 +172,7 @@ impl Back {
             needs,
             rotate: needs,
             who: l.identity.clone(),
-            reads: format!("{} of {}", l.uses_made, l.max_uses),
+            uses: format!("{} of {}", l.uses_made, l.max_uses),
             ended: format!(
                 "{} {}",
                 fmt::clock(l.ended_ms.unwrap_or(l.expires_ms), offset),

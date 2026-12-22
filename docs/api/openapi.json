@@ -193,6 +193,22 @@
             "minimum": 0,
             "type": "integer"
           },
+          "max_refusals_per_hour": {
+            "description": "The most refused broker requests in an hour before a loan pauses, when set for this identity.",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_requests_per_hour": {
+            "description": "The most broker requests one loan may make in an hour, when set for this identity.",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "max_terms": {
             "$ref": "#/components/schemas/Terms"
           },
@@ -493,6 +509,42 @@
         "properties": {
           "created_at": {
             "$ref": "#/components/schemas/Time"
+          },
+          "destination": {
+            "description": "Where the broker may send the key on this loan, and for what. A rule is one or more actions and a path,\nsuch as `GET HEAD /**` or `git-push /me/app`. A deny rule wins. `null` for a loan the broker does not\nserve.\n",
+            "oneOf": [
+              {
+                "properties": {
+                  "allow": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "deny": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "hosts",
+                  "allow",
+                  "deny"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "end_reason": {
             "oneOf": [
@@ -1077,6 +1129,13 @@
       },
       "WhoAmI": {
         "properties": {
+          "broker": {
+            "description": "The broker's origin. A loan is used by sending a request to\n`{broker}/broker/{loan id}/{host}/{path}` with this `kh_` token as a bearer token, or as the password\nof basic auth. The broker adds the key and answers with what the service said. `null` when this\nKeyholder has no broker.\n",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ceiling": {
             "$ref": "#/components/schemas/Ceiling"
           },
@@ -1109,8 +1168,8 @@
               }
             ]
           },
-          "read_limit_per_hour": {
-            "description": "Reads one loan may make in an hour before it pauses.",
+          "requests_per_hour": {
+            "description": "Requests one loan may make through the broker in an hour before it pauses.",
             "minimum": 1,
             "type": "integer"
           },
@@ -1131,7 +1190,7 @@
           "ceiling",
           "paused",
           "lending",
-          "read_limit_per_hour",
+          "requests_per_hour",
           "token"
         ],
         "type": "object"

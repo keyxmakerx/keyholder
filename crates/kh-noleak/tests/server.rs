@@ -139,7 +139,10 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
     let rid = r["id"].as_str().unwrap().to_owned();
     let input = json!({
         "duration_secs": 600, "uses": 2,
-        "new_key": { "name": "grafana-reader", "tier": "exposed", "value_source": "entered" },
+        "new_key": {
+            "name": "grafana-reader", "tier": "brokered", "value_source": "entered",
+            "destination": { "hosts": "grafana.example", "sent_as": "bearer", "allow": "GET /**" },
+        },
     });
     let start = owner
         .browser
@@ -181,7 +184,14 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
         .unwrap();
     let rid = r["id"].as_str().unwrap().to_owned();
     let ok = owner
-        .approve_new_key(&rid, 600, 2, "grafana-reader", "exposed", value.value())
+        .approve_new_key(
+            &rid,
+            600,
+            2,
+            "grafana-reader",
+            "grafana.example",
+            value.value(),
+        )
         .await
         .unwrap();
     h.observe_str("finish answer", &ok.to_string());
@@ -242,6 +252,9 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
             &[
                 ("name", "forge/deploy"),
                 ("kind", "api_key"),
+                ("hosts", "forge.example"),
+                ("sent_as", "bearer"),
+                ("allow", "GET HEAD /**"),
                 ("value_source", "entered"),
                 ("value", added_failed.value()),
             ],
@@ -257,6 +270,9 @@ async fn a_new_keys_value_and_command_line_secrets_stay_out() {
             &[
                 ("name", "forge/deploy"),
                 ("kind", "api_key"),
+                ("hosts", "forge.example"),
+                ("sent_as", "bearer"),
+                ("allow", "GET HEAD /**"),
                 ("value_source", "entered"),
                 ("value", added.value()),
             ],

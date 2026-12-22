@@ -34,6 +34,19 @@ pub struct Config {
     pub trusted_proxies: Vec<kh_core::net::Net>,
     /// The release's `clients.json`: the SHA-256 of each `kh` build, served at `/api/v1/client`.
     pub clients_file: Option<PathBuf>,
+    /// The HTTP broker, when `KEYHOLDER_BROKER_ORIGIN` is set.
+    pub broker: Option<BrokerConfig>,
+}
+
+/// How the server and the broker find each other.
+#[derive(Clone, Debug)]
+pub struct BrokerConfig {
+    /// `KEYHOLDER_BROKER_ORIGIN`: where agents reach the broker. Never Keyholder's own origin.
+    pub origin: Url,
+    /// `KEYHOLDER_BROKER_SOCKET`: the socket the server makes for the broker to ask on.
+    pub socket: PathBuf,
+    /// `KEYHOLDER_BROKER_UID`: the user the broker runs as. Nobody else may use the socket.
+    pub uid: u32,
 }
 
 impl Config {
@@ -73,6 +86,7 @@ impl Config {
         };
         cfg.audit_file = env_path("KEYHOLDER_VAULT_AUDIT_FILE");
         cfg.snapshots = snapshots_from_env(cfg.vault.as_ref(), secrets.as_deref())?;
+        cfg.broker = broker_from_env(&cfg.origin)?;
         cfg.clients_file = std::env::var("KEYHOLDER_CLIENTS_FILE")
             .ok()
             .filter(|s| !s.is_empty())
@@ -106,6 +120,7 @@ impl Config {
             utc_offset_minutes: 0,
             trusted_proxies: Vec::new(),
             clients_file: None,
+            broker: None,
         })
     }
 
@@ -117,6 +132,21 @@ impl Config {
     /// The origin as the browser sends it in the `Origin` header, with no trailing slash.
     pub fn origin_str(&self) -> String {
         self.origin.origin().ascii_serialization()
+    }
+
+    /// The hosts no key may be sent to, with whose they are.
+    #[must_use]
+    pub fn own_hosts(&self) -> Vec<(&'static str, String)> {
+        let host = |u: &Url| u.host_str().map(str::to_ascii_lowercase);
+        let mut out = Vec::new();
+        out.extend(host(&self.origin).map(|h| ("Keyholder", h)));
+        if let Some(b) = &self.broker {
+            out.extend(host(&b.origin).map(|h| ("its broker", h)));
+        }
+        if let Some(v) = &self.vault {
+            out.extend(host(&v.addr).map(|h| ("the vault", h)));
+        }
+        out
     }
 
     /// The value the `Host` header must have.
@@ -266,6 +296,46 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The broker's settings: `KEYHOLDER_BROKER_ORIGIN` turns it on.
+fn broker_from_env(own: &Url) -> anyhow::Result<Option<BrokerConfig>> {
+    let Ok(origin) = std::env::var("KEYHOLDER_BROKER_ORIGIN") else {
+        return Ok(None);
+    };
+    if origin.is_empty() {
+        return Ok(None);
+    }
+    let uid = match std::env::var("KEYHOLDER_BROKER_UID") {
+        Ok(v) if !v.is_empty() => v
+            .parse()
+            .context("KEYHOLDER_BROKER_UID must be a user id")?,
+        _ => 65533,
+    };
+    let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self")?);
+    if uid == me {
+        bail!("the broker must run as another user than Keyholder: both are user {uid}");
+    }
+    broker(own, &origin, env_path("KEYHOLDER_BROKER_SOCKET"), uid).map(Some)
+}
+
+fn broker(
+    own: &Url,
+    origin: &str,
+    socket: Option<PathBuf>,
+    uid: u32,
+) -> anyhow::Result<BrokerConfig> {
+    let origin = bare_origin("KEYHOLDER_BROKER_ORIGIN", origin)?;
+    if origin.origin() == own.origin() {
+        bail!(
+            "KEYHOLDER_BROKER_ORIGIN must not be KEYHOLDER_ORIGIN: a page from a service would run as Keyholder"
+        );
+    }
+    Ok(BrokerConfig {
+        origin,
+        socket: socket.unwrap_or_else(|| PathBuf::from("/run/keyholder-broker/desk.sock")),
+        uid,
+    })
+}
+
 /// The lending vault settings with another token file, held to the same rules: in particular the file must not be
 /// inside the data directory.
 fn other_token(
@@ -347,21 +417,23 @@ fn trusted_proxies(s: &str) -> anyhow::Result<Vec<kh_core::net::Net>> {
 }
 
 fn parse_origin(s: &str) -> anyhow::Result<Url> {
-    let u = Url::parse(s).context("KEYHOLDER_ORIGIN is not a URL")?;
+    bare_origin("KEYHOLDER_ORIGIN", s)
+}
+
+fn bare_origin(name: &str, s: &str) -> anyhow::Result<Url> {
+    let u = Url::parse(s).with_context(|| format!("{name} is not a URL"))?;
     if u.path() != "/" || u.query().is_some() || u.fragment().is_some() || !u.username().is_empty()
     {
-        bail!(
-            "KEYHOLDER_ORIGIN must be a bare origin such as https://keyholder.internal, with no path"
-        );
+        bail!("{name} must be a bare origin such as https://keyholder.internal, with no path");
     }
     let Some(host) = u.host_str() else {
-        bail!("KEYHOLDER_ORIGIN has no host")
+        bail!("{name} has no host")
     };
     match u.scheme() {
         "https" => {}
         // Browsers only allow passkeys over plain HTTP on localhost, so allow nothing else.
         "http" if host == "localhost" => {}
-        _ => bail!("KEYHOLDER_ORIGIN must use https (plain http is only allowed for localhost)"),
+        _ => bail!("{name} must use https (plain http is only allowed for localhost)"),
     }
     Ok(u)
 }
@@ -388,5 +460,29 @@ mod tests {
         assert!(Config::new("http://127.0.0.1:8080", "127.0.0.1:1", "/tmp".into()).is_err());
         assert!(Config::new("http://localhost:8080", "127.0.0.1:1", "/tmp".into()).is_ok());
         assert!(Config::new("https://kh.internal/app", "127.0.0.1:1", "/tmp".into()).is_err());
+    }
+
+    #[test]
+    fn the_broker_has_its_own_origin() {
+        let mut c = Config::new("https://kh.internal", "127.0.0.1:1", "/tmp".into()).unwrap();
+        for bad in [
+            "https://kh.internal",
+            "https://kh.internal:443/",
+            "http://broker.internal",
+            "https://broker.internal/x",
+            "broker.internal",
+        ] {
+            assert!(broker(&c.origin, bad, None, 65533).is_err(), "{bad}");
+        }
+        // Another port is another origin.
+        assert!(broker(&c.origin, "https://kh.internal:8443", None, 65533).is_ok());
+        c.broker = Some(broker(&c.origin, "https://Broker.internal", None, 65533).unwrap());
+        assert_eq!(
+            c.own_hosts(),
+            [
+                ("Keyholder", "kh.internal".to_owned()),
+                ("its broker", "broker.internal".to_owned())
+            ]
+        );
     }
 }

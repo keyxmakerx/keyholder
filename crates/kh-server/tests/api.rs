@@ -118,7 +118,7 @@ async fn ask_approve_read_return() {
         .unwrap();
     assert_eq!(who["ceiling"]["new_key_kinds"], json!(["api_key"]));
     assert_eq!(who["lending"], json!({ "open": true, "halted": null }));
-    assert_eq!(who["read_limit_per_hour"], 30);
+    assert_eq!(who["requests_per_hour"], 300);
 
     // Ask for a new key, approve it with a value, read it.
     let r = agent
@@ -134,7 +134,7 @@ async fn ask_approve_read_return() {
     assert_eq!(req["new_key"]["access"], "read-only");
 
     let approved = owner
-        .approve_new_key(&rid, 600, 2, "grafana-reader", "exposed", VALUE)
+        .approve_new_key(&rid, 600, 2, "grafana-reader", "grafana.example", VALUE)
         .await
         .unwrap();
     assert_eq!(approved["state"], "active");
@@ -351,7 +351,7 @@ async fn shut_it_all_down_halts_and_reset_owner_uses_it() {
         .unwrap();
     let rid = r["id"].as_str().unwrap();
     owner
-        .approve_new_key(rid, 600, 2, "grafana-reader", "exposed", VALUE)
+        .approve_new_key(rid, 600, 2, "grafana-reader", "grafana.example", VALUE)
         .await
         .unwrap();
 
@@ -419,7 +419,7 @@ async fn didnt_work_report_and_one_invited_retry() {
         .unwrap();
     let rid = r["id"].as_str().unwrap().to_owned();
     let approved = owner
-        .approve_new_key(&rid, 600, 2, "grafana-reader", "exposed", VALUE)
+        .approve_new_key(&rid, 600, 2, "grafana-reader", "grafana.example", VALUE)
         .await
         .unwrap();
     let loan = approved["loan"].as_str().unwrap().to_owned();

@@ -82,6 +82,7 @@ browser that entered the setup code.
    container runs as user `65532:65532` and reads the files as they are on the host, so that user must be able to
    read them. `setup.sh` does this itself when it runs as root. Otherwise run
    `sudo chown 65532:65532 /srv/keyholder-secrets/*-token && sudo chmod 0400 /srv/keyholder-secrets/*-token`.
+   The folder is mounted whole, so that user must own it as well: `sudo chown 65532:65532 /srv/keyholder-secrets`.
    If it can't read the token, Keyholder stops at start with "the vault token file cannot be read".
 4. Revoke the root token (`bao token revoke <root>`). Generate a new one with the unseal shares when you need one.
 

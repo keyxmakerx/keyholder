@@ -5,10 +5,14 @@ use askama::Template;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use kh_core::id::RequestId;
-use kh_core::model::ExposureTier;
+use kh_core::broker::{Action, Destination};
+use kh_core::ceiling::Ceiling;
+use kh_core::id::{KeyId, RequestId};
+use kh_core::model::{ExposureTier, KeyKind};
+use kh_store::rows;
 use serde::Deserialize;
 
+use super::destination::{DestinationForm, address_warnings, brokerable};
 use super::now::Ask;
 use super::query::{self, FolderRow, RequestCard};
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
@@ -124,6 +128,17 @@ pub struct NewKey {
     pub name: String,
     pub folders: Vec<FolderRow>,
     pub kind: &'static str,
+    pub kind_value: &'static str,
+    /// A username and password: the page asks for both.
+    pub login: bool,
+    pub brokerable: bool,
+}
+
+/// Why a request cannot be approved as things are, and the page that fixes it, if one does.
+#[derive(Debug)]
+pub struct Blocked {
+    pub text: &'static str,
+    pub href: Option<String>,
 }
 
 #[derive(Template)]
@@ -148,6 +163,9 @@ struct CardPage {
     reason: String,
     details: Vec<Fact>,
     new_key: Option<NewKey>,
+    blocked: Option<Blocked>,
+    /// The destination a new key starts with.
+    dest: DestinationForm,
 }
 
 /// The largest unit that shows `secs` as a whole number.
@@ -163,7 +181,7 @@ fn unit_for(secs: i64) -> (&'static str, i64) {
 
 fn tier_note(t: ExposureTier) -> &'static str {
     match t {
-        ExposureTier::Exposed => "The agent will see the value. After this loan, rotate the key.",
+        ExposureTier::Exposed => "It has nowhere it may be sent yet, so no agent can use it.",
         ExposureTier::Minted => "A short-lived key is made for this loan and destroyed after.",
         ExposureTier::Brokered => {
             "Keyholder adds the key to the agent's requests. The agent never sees it."
@@ -188,6 +206,68 @@ fn times(n: i64) -> String {
         2 => "twice".into(),
         n => format!("{n} times"),
     }
+}
+
+/// What the card says about where a key may be sent: every part of what the passkey will sign.
+fn destination_facts(d: &Destination, c: &Ceiling) -> Vec<Fact> {
+    let mut out: Vec<Fact> = d
+        .describe()
+        .into_iter()
+        .map(|(k, dd)| Fact {
+            dt: match k {
+                "sent_to" => "Sent to",
+                "sent_as" => "Sent as",
+                "may" => "It may",
+                "may_not" => "It may never",
+                "certificates" => "Certificates",
+                other => other,
+            },
+            dd,
+            muted: None,
+        })
+        .collect();
+    let all = kh_lend::Config::default();
+    let least = |own: Option<u32>, all: u32| own.map_or(all, |n| n.min(all));
+    out.push(Fact {
+        dt: "Each use",
+        dd: "One request, which is one vault read.".into(),
+        muted: Some(format!(
+            "The loan pauses after {} requests in an hour, or {} the rules refuse.",
+            least(c.max_requests_per_hour, all.broker_requests_per_hour),
+            least(c.max_refusals_per_hour, all.broker_refusals_per_hour),
+        )),
+    });
+    out
+}
+
+/// The flags for a destination: what it can change, and hosts that share an address with
+/// Keyholder or its vault.
+async fn destination_flags(app: &AppState, d: &Destination) -> Vec<Flag> {
+    let mut out = Vec::new();
+    let changes: Vec<String> = d
+        .access()
+        .allow
+        .iter()
+        .filter(|r| {
+            r.actions
+                .iter()
+                .any(|a| !matches!(a, Action::Get | Action::Head | Action::GitFetch))
+        })
+        .map(ToString::to_string)
+        .collect();
+    if !changes.is_empty() {
+        out.push(Flag {
+            title: "It can change things there, not only read them.".into(),
+            detail: Some(changes.join("; ")),
+        });
+    }
+    for w in address_warnings(app, d).await {
+        out.push(Flag {
+            title: "A host shares an address with Keyholder.".into(),
+            detail: Some(w),
+        });
+    }
+    out
 }
 
 /// The flags for a card, from what the server knows.
@@ -235,7 +315,7 @@ fn flags(card: &RequestCard, offset: i32) -> Vec<Flag> {
     {
         out.push(flag(
             "More uses than it has ever asked for.",
-            Some(format!("{}. Its most before was {m}.", fmt::reads(r.uses))),
+            Some(format!("{}. Its most before was {m}.", fmt::uses(r.uses))),
         ));
     }
     if card.earlier_ms.len() >= 5 {
@@ -330,6 +410,39 @@ pub async fn card(
         o
     });
 
+    // What approving would sign, so only while it can still be approved.
+    let destination = match &card.key {
+        Some(k) if pending => {
+            let mut conn = pool.acquire().await?;
+            let key = KeyId::parse(&k.id).map_err(|_| AppError::NotFound)?;
+            rows::current_destination(&mut conn, key)
+                .await?
+                .map(|d| d.destination)
+        }
+        _ => None,
+    };
+    const NOT_WEB: &str =
+        "This kind of key cannot be sent with a web request, so no agent can use it.";
+    let blocked = match (&card.key, r.new_kind) {
+        (Some(k), _) if destination.is_none() => Some(if brokerable(k.kind) {
+            Blocked {
+                text: "No agent can use this key until you say where it may be sent.",
+                href: Some(format!("/keys/{}/destination", k.id)),
+            }
+        } else {
+            Blocked {
+                text: NOT_WEB,
+                href: None,
+            }
+        }),
+        (None, Some(k)) if !brokerable(k) => Some(Blocked {
+            text: NOT_WEB,
+            href: None,
+        }),
+        _ => None,
+    }
+    .filter(|_| pending);
+
     let mut facts = Vec::new();
     let mut claims = Vec::new();
     let (title, tier, new_key) = match &card.key {
@@ -351,6 +464,9 @@ pub async fn card(
                 },
                 muted: None,
             });
+            if let Some(d) = &destination {
+                facts.extend(destination_facts(d, &card.ceiling));
+            }
             let before = match card.lent_to_this_before {
                 0 => "Never lent to this identity.".to_string(),
                 n => format!("Lent to this identity {} before.", times(n)),
@@ -386,7 +502,7 @@ pub async fn card(
             facts.push(Fact {
                 dt: "Stored",
                 dd: "Nothing yet. You give the value, or Keyholder generates one.".into(),
-                muted: Some("New keys are Exposed until issuers arrive.".into()),
+                muted: Some("You also say where it may be sent, and for what.".into()),
             });
             claims.push(Fact {
                 dt: "Service",
@@ -412,8 +528,11 @@ pub async fn card(
             );
             (
                 format!("A new {} for {service}", lower_first(kind)),
-                ExposureTier::Exposed,
+                ExposureTier::Brokered,
                 Some(NewKey {
+                    kind_value: r.new_kind.map_or("", |k| k.as_str()),
+                    login: r.new_kind == Some(KeyKind::Login),
+                    brokerable: r.new_kind.is_some_and(brokerable),
                     name: name.chars().take(120).collect(),
                     folders: query::folders(pool).await?,
                     kind,
@@ -426,9 +545,9 @@ pub async fn card(
         facts.push(Fact {
             dt: "Retry",
             dd: format!(
-                "You invited this retry. The loan before it, {} with {}, was reported as not working after {} of its reads.",
+                "You invited this retry. The loan before it, {} with {}, was reported as not working after {} of its uses.",
                 fmt::duration(rt.secs),
-                fmt::reads(rt.max_uses),
+                fmt::uses(rt.max_uses),
                 rt.uses_made
             ),
             muted: Some(format!("Loan {}", rt.loan)),
@@ -457,7 +576,7 @@ pub async fn card(
     let uses = TermInput {
         value: uses_cap,
         max: uses_cap,
-        unit: "reads",
+        unit: "uses",
         unit_secs: 1,
         meter_max: ceil_uses,
         meter_value: uses_cap,
@@ -480,7 +599,10 @@ pub async fn card(
             muted: None,
         },
     ];
-    let flags = flags(&card, offset);
+    let mut flags = flags(&card, offset);
+    if let Some(d) = &destination {
+        flags.extend(destination_flags(&app, d).await);
+    }
     page(&CardPage {
         c: chrome(
             &app,
@@ -507,6 +629,8 @@ pub async fn card(
         reason: r.reason.clone(),
         details,
         new_key,
+        blocked,
+        dest: DestinationForm::read_only(),
     })
 }
 

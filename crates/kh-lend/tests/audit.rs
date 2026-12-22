@@ -13,7 +13,9 @@ use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, UseId};
 use kh_core::model::{ExposureTier, KeyKind, Terms};
 use kh_core::text::{AiText, TextField};
 use kh_lend::audit::{self, BLIND_AFTER_MS, MINT_WINDOW_MS, USE_WINDOW_MS};
-use kh_lend::{ApprovalInput, AuditReport, Clock, Config, Halt, KeyRequest, LendError, Lender};
+use kh_lend::{
+    ApprovalInput, AuditReport, BrokerAsk, Clock, Config, Halt, KeyRequest, LendError, Lender,
+};
 use kh_store::Store;
 use kh_store::rows::{self, NewKey};
 use kh_testkit::FakeVault;
@@ -66,6 +68,7 @@ impl World {
         let bot = IdentityId::from_parts(1, [2; 10]).unwrap();
         let key = KeyId::from_parts(1, [3; 10]).unwrap();
         let other = KeyId::from_parts(1, [4; 10]).unwrap();
+        let person = PersonId::from_parts(1, [5; 10]).unwrap();
         let ceiling = Ceiling {
             max_terms: Terms::new(7200, 50).unwrap(),
             max_open_loans: 9,
@@ -89,12 +92,16 @@ impl World {
                 name,
                 folder: Some(folder),
                 kind: KeyKind::ApiKey,
-                tier: ExposureTier::Exposed,
+                tier: ExposureTier::Brokered,
                 description: "",
                 admin: false,
                 canary: false,
             };
             rows::insert_key(tx.conn(), &k, T0).await.unwrap();
+            let d = common::destination(KeyKind::ApiKey);
+            rows::insert_destination(tx.conn(), id, &d, person, T0)
+                .await
+                .unwrap();
         }
         tx.commit().await.unwrap();
         vault.put(key, "v");
@@ -109,7 +116,7 @@ impl World {
             clock,
             store,
             bot,
-            person: PersonId::from_parts(1, [5; 10]).unwrap(),
+            person,
             key,
             other,
             next: AtomicU32::new(1),
@@ -284,6 +291,26 @@ async fn an_approved_read_matches_once() {
     assert_eq!(w.loan_state(l).await, "ended");
     assert!(w.vault.revoked().contains(&acc));
     w.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_request_through_the_broker_covers_one_read() {
+    let w = World::new().await;
+    let l = w.lend().await;
+    let acc = w.accessor(l).await;
+    let loan = l.to_string();
+    let ask = BrokerAsk {
+        loan: &loan,
+        host: "forge.example",
+        method: "GET",
+        path: "/api/v1/version",
+        query: None,
+    };
+    w.lender.broker_begin(w.bot, ask).await.unwrap();
+    // The broker may take 30 seconds to start its read, and the vault 30 more to answer it.
+    w.pass(60_000);
+    w.no_finding(batch([w.read(w.key, &acc)])).await;
+    w.one_finding(batch([w.read(w.key, &acc)])).await;
 }
 
 #[tokio::test]

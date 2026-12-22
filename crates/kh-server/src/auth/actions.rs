@@ -22,6 +22,8 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &super::vault_actions::VaultUnseal,
     &super::lend_actions::IdentityResume,
     &super::lend_actions::KeyReplaceValue,
+    &super::lend_actions::KeyDestination,
+    &super::lend_actions::LoanResume,
     &super::token_actions::TokenIssue,
 ];
 
