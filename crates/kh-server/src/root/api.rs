@@ -12,6 +12,7 @@ use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::routing::{get, post};
+use kh_core::activity::{Batch, Recording};
 use kh_core::id::{HostId, RootRunId};
 use kh_lend::{
     Halt, LendError, RootAsk, RootOutcome, RootRefusal, RootResult, RootState, RootView,
@@ -21,6 +22,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
+use super::activity::{self, Taken};
 use super::{enrol, host_for_token, owner_keys};
 use crate::api::{
     ApiError, ApiResult, BAD_TOKEN_WINDOW, BAD_TOKENS, bad_token, before_lookup, count_call,
@@ -42,6 +44,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/root/enrol", post(enrol_host))
         .route("/v1/root/policy", get(policy))
         .route("/v1/root/report", post(report))
+        .route("/v1/root/activity", post(recorded))
         .route("/v1/root/requests", post(ask))
         .route("/v1/root/refusals", post(refused))
         .route("/v1/root/requests/{id}", get(wait).delete(cancel))
@@ -230,9 +233,12 @@ async fn policy(State(app): State<AppState>, m: Machine) -> ApiResult {
 struct Report {
     accepted_serial: u32,
     low_disk: bool,
+    /// Left out while the helper doesn't know yet.
+    recording: Option<Recording>,
 }
 
-/// What the helper has accepted at its console, and whether its disk is nearly full. For the machine's page.
+/// What the helper has accepted at its console, whether its disk is nearly full, and whether it records what the
+/// accounts do. Nothing starts as root on a machine that hasn't lately said that it does.
 async fn report(State(app): State<AppState>, m: Machine, Body(b): Body<Report>) -> ApiResult {
     let mut tx = app
         .store
@@ -264,8 +270,38 @@ async fn report(State(app): State<AppState>, m: Machine, Body(b): Body<Report>) 
         .await
         .map_err(|e| internal(e.into()))?;
     }
+    let mut tell = false;
+    if let Some(r) = b.recording {
+        tell = activity::note(&mut tx, m.host, r, kh_store::now_ms())
+            .await
+            .map_err(internal)?;
+    }
     tx.commit().await.map_err(|e| internal(e.into()))?;
+    if tell {
+        activity::tell_stopped(&app);
+    }
     Ok(ok(json!({})))
+}
+
+/// One summary of what the accounts on the machine did.
+async fn recorded(State(app): State<AppState>, m: Machine, Body(b): Body<Batch>) -> ApiResult {
+    b.check().map_err(|e| ApiError::bad(e.to_string()))?;
+    match activity::take(&app.store, m.host, &b, kh_store::now_ms())
+        .await
+        .map_err(internal)?
+    {
+        Taken::Yes => Ok(ok(json!({}))),
+        Taken::No { tell } => {
+            if tell {
+                activity::tell_refused(&app);
+            }
+            Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "batch_out_of_order",
+                "this batch's number doesn't follow the last one, or belongs to another batch",
+            ))
+        }
+    }
 }
 
 #[derive(Deserialize)]

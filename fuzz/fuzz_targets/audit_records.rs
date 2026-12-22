@@ -1,6 +1,7 @@
 #![no_main]
 //! The kernel's audit records, which hold text that an AI chose and are read by a root process.
 
+use kh_core::activity::{Batch, Ran};
 use kh_hostd::recording::parse::{Assembler, KEY_COMMAND};
 use kh_hostd::recording::rules::Rule;
 use libfuzzer_sys::fuzz_target;
@@ -52,5 +53,16 @@ fuzz_target!(|data: (Vec<(u16, Vec<u8>)>, Vec<String>)| {
     );
     a.take(ARGUMENTS, line.as_bytes());
     let e = a.take(END, b"audit(1.000:9): ").expect("a whole event");
+    // What leaves the machine about it always passes Keyholder's own check.
+    let row = Ran::new(e.at, "ai", args.first().map_or("", |a| a), &e.args, false, false);
+    let batch = Batch {
+        number: 1,
+        from: e.at,
+        to: e.at,
+        ran: vec![row],
+        more: 0,
+        record_sha256: "00".repeat(32),
+    };
+    batch.check().expect("a batch that Keyholder takes");
     assert_eq!((e.args, e.uid, e.cut), (args, 7, false));
 });

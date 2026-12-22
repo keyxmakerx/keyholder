@@ -8,6 +8,7 @@
 //!
 //! Spec: sections 3, 4.3 and 6.2.
 
+pub mod activity;
 pub mod broker;
 pub mod ceiling;
 pub mod desk;
@@ -15,7 +16,9 @@ pub mod event;
 pub mod id;
 pub mod model;
 pub mod net;
+pub mod redact;
 pub mod root;
+pub mod secretlike;
 pub mod text;
 
 pub use ceiling::{Ask, Asked, Ceiling, Hours, KeyFacts, Refusal, Scope, Verdict};

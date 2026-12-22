@@ -3,6 +3,7 @@
 
 use crate::records::Report;
 use crate::trust::Signed;
+use kh_core::activity::{Batch, Recording};
 use kh_core::id::RootRunId;
 use kh_proof::enrol::TrustedKey;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,13 @@ pub enum Call {
         accepted_serial: u64,
         /// Whether the disk is nearly full.
         low_disk: bool,
+        /// How recording stands, if the caller knows.
+        recording: Option<Recording>,
+    },
+    /// Pass on a summary of what was recorded.
+    Activity {
+        /// The summary.
+        batch: Batch,
     },
     /// Pass on a request.
     Ask {

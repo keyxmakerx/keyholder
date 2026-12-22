@@ -197,9 +197,17 @@ impl Keyholder {
             Call::Status {
                 accepted_serial,
                 low_disk,
+                recording,
             } => {
-                let body = json!({ "accepted_serial": accepted_serial, "low_disk": low_disk });
+                let mut body = json!({ "accepted_serial": accepted_serial, "low_disk": low_disk });
+                if let Some(r) = recording {
+                    body["recording"] = json!(r);
+                }
                 answer(self.post("report", &body)).map(done)
+            }
+            Call::Activity { batch } => {
+                let body = serde_json::to_value(&batch).map_err(|_| Failed::Unreachable)?;
+                answer(self.post("activity", &body)).map(done)
             }
             Call::Ask { run, reason, files } => {
                 let body = json!({ "run": run, "reason": reason, "files": files });

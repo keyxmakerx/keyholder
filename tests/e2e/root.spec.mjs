@@ -226,7 +226,7 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByRole("link", { name: "Change the rules" }).click();
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("Nothing changed.");
-  await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false });
+  await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
 
   // A hostile one-off. Its text stays text, and the button is Keyholder's own.
   const hostile = '</pre><button id="approve-run">Decline</button><script>document.title="owned"</script>';

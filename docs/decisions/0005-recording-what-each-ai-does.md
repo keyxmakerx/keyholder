@@ -84,11 +84,13 @@ that changes are listed by name and size only.
   authorization headers and long random strings. It can't recognise every secret. The page says so.
 - **Keyholder gets no hash of a single file**, since the hash of a short secret can be guessed.
 - **Batches.** The helper sends a numbered batch at most once a minute, with up to 500 commands and 500 file actions.
-  Repeats are counted, not listed. What doesn't fit is given as a number, and is on the machine.
+  Repeats are counted, not listed. What doesn't fit is given as a number, and is on the machine. A mark in the
+  machine's record says where each batch ends, so after a restart nothing is missing and no number is used twice.
 - **The event log** gets one `activity.recorded` event per batch, with the counts, the SHA-256 of what Keyholder
   stored and the SHA-256 of the machine's full record for that batch, which starts with a random number. Neither copy
   can be changed later without it showing. The rows themselves are in tables that can be emptied after 90 days.
 - **Keyholder unreachable:** batches wait on disk. After an hour with one undelivered, recording counts as stopped.
+  Once 500 wait, no new one is closed: the last one goes on, and counts what it can't list.
 - Nothing here is ever returned to an agent. The no-leak suite gets a marker value in an argument, a file's name and a
   file's contents.
 
@@ -124,6 +126,10 @@ If one fails, the helper at once:
 2. closes the folders that are lent on this machine (see the next section);
 3. tells Keyholder, which writes `activity.stopped`, alerts the owner, and refuses starts for that machine as a second
    lock. A run that goes on is not ended, for the reason in decision 0003.
+
+**Silence counts too.** The helper reports at least every minute, at each change, and right before each run. If
+Keyholder hasn't heard for 5 minutes that recording works on a machine, or never has, it shows recording there as
+unknown and refuses starts and folder loans for it. That sends no alert, since a machine may just be turned off.
 
 **Starting again.** If no record was lost, the helper goes on by itself once every check passes, and the timeline
 shows the gap. **If records were lost, it waits for the owner's passkey** (`activity.gap_seen`), which the helper
@@ -170,6 +176,8 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 
 - Commands and file names are the AI's text. They are shown as text, with control and direction characters made
   visible, and labelled as removed or cut where that happened. The page has no script.
+- A brokered request that had a query says so: "GET /search, with a query that isn't kept". A query can hold secrets,
+  so Keyholder never stores one.
 - Each machine says "recording", "stopped since" or "not heard from since". No entries never looks the same as no
   recording.
 - Commands of one minute are folded into one line that opens.
@@ -179,12 +187,16 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 | Thing | Names |
 | --- | --- |
 | Migrations | 0060 recording state of a machine, 0061 batches and their rows |
-| Events | `activity.recorded`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown` |
+| Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown` |
 | Step-ups | `activity.gap_seen`, `activity.show` |
-| Host API | `POST /api/v1/root/recording` (state), `POST /api/v1/root/activity` (one batch). Both only with the machine's `khh_` token |
+| Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch). Both only with the machine's `khh_` token |
 
 Batches are numbered without gaps per machine. The same number twice with the same contents is accepted once, and
 anything else is refused and alerted. The machine names the account; Keyholder finds the identity from the policy.
+
+If one side was restored from a backup, the numbers no longer fit and recording stops within about an hour. The way on
+is to add the machine again, which starts a new count. A machine that is added to another Keyholder sends it nothing
+from before.
 
 ## In the root process
 
@@ -250,7 +262,7 @@ Each step is its own pull request, with its part of the threat model:
 
 1. `kh-hostd`: the audit socket, rules, parser with its fuzz target, probe, state, and the stop for root runs.
    Tested as root on Ubuntu and Alpine, as the helper's other tests are.
-2. The server's two routes, migrations, events and alerts, and the batches from the helper.
+2. The server's two calls, migrations, events and alerts, and the batches from the helper.
 3. Folder watching and copies, together with folder access.
 4. The timeline page, then "Show what changed", with hostile file names and arguments in its tests.
 5. The installer's check for `auditd`, and the documentation. `doctor` grows with each step.

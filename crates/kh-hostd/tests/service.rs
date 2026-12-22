@@ -7,7 +7,8 @@
 mod common;
 
 use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir, script};
-use kh_core::id::{IdentityId, RootRunId};
+use kh_core::activity::Batch;
+use kh_core::id::{HostId, IdentityId, RootRunId};
 use kh_core::root::talk::{Ask, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send};
 use kh_core::root::{RunDoc, Section};
 use kh_hostd::recording::{Ready, Stop};
@@ -20,6 +21,7 @@ use kh_proof::enrol::Answer;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -44,6 +46,7 @@ enum Mood {
     /// Changes the program between the approval and the start.
     Swaps,
     LosesResults,
+    TakesNoSummaries,
 }
 
 struct Fake {
@@ -111,6 +114,13 @@ impl Net for Fake {
                 self.results.lock().unwrap().push(report);
                 Reply::Done
             }
+            Call::Activity { .. } if mood == Mood::TakesNoSummaries => Reply::No {
+                code: "batch_out_of_order".to_owned(),
+            },
+            Call::Status { recording, .. } => {
+                note = format!("status {}", recording.unwrap().as_str());
+                Reply::Done
+            }
             Call::Refused { rule, .. } => {
                 note = format!("refused {rule}");
                 Reply::Done
@@ -128,6 +138,8 @@ struct Gate {
     stopped: AtomicBool,
     /// Whether it had already stopped when the request came.
     before: AtomicBool,
+    /// Summaries that Keyholder doesn't have.
+    unsent: Mutex<Vec<Batch>>,
 }
 
 impl Ready for Gate {
@@ -143,6 +155,16 @@ impl Ready for Gate {
         if self.before.load(Ordering::SeqCst) {
             return Err(Stop::NoDaemon);
         }
+        Ok(())
+    }
+
+    fn unsent(&self, to: HostId) -> io::Result<Option<Batch>> {
+        assert_eq!(to, host(1));
+        Ok(self.unsent.lock().unwrap().first().cloned())
+    }
+
+    fn delivered(&self, _: HostId, number: u64) -> io::Result<()> {
+        assert_eq!(self.unsent.lock().unwrap().remove(0).number, number);
         Ok(())
     }
 }
@@ -482,6 +504,37 @@ fn only_the_added_account_without_root_groups_is_heard() {
         .with(|t| t.remove_account("nobody"))
         .unwrap();
     assert_eq!(rule(&w.ask(&job())), "account_not_added");
+}
+
+#[test]
+fn each_round_reports_the_recording_and_sends_what_waits() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let batch = |number| Batch {
+        number,
+        from: 1,
+        to: 1,
+        ran: vec![],
+        more: 0,
+        record_sha256: "00".repeat(32),
+    };
+    *w.gate.unsent.lock().unwrap() = (1..=25).map(batch).collect();
+    // Not all at once, and then it says that it can't rest yet.
+    assert!(!w.service.tick());
+    assert_eq!(w.gate.unsent.lock().unwrap().len(), 5);
+    assert!(w.called("status on"));
+    w.gate.before.store(true, Ordering::SeqCst);
+    w.mood(Mood::Honest);
+    assert!(w.service.tick());
+    assert!(w.called("status no_daemon"));
+    assert!(w.gate.unsent.lock().unwrap().is_empty());
+    // One that Keyholder doesn't take stays.
+    w.mood(Mood::TakesNoSummaries);
+    *w.gate.unsent.lock().unwrap() = vec![batch(26)];
+    assert!(w.service.tick());
+    assert_eq!(w.gate.unsent.lock().unwrap().len(), 1);
 }
 
 #[test]

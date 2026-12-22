@@ -3,6 +3,7 @@
 
 use super::parse::Event;
 use crate::records;
+use kh_core::id::HostId;
 use rustix::fs::OFlags;
 use serde::Serialize;
 use std::fs::{self, DirBuilder, File};
@@ -37,6 +38,20 @@ pub enum Line<'a> {
     RulesPutBack {
         /// When, in Unix milliseconds.
         at: u64,
+    },
+    /// The lines since the last such mark are in this batch for Keyholder. With number 0: they are in none, and what
+    /// follows is for this Keyholder.
+    Batch {
+        /// When, in Unix milliseconds.
+        at: u64,
+        /// This machine's id at that Keyholder.
+        host: HostId,
+        /// The batch's number.
+        number: u64,
+        /// What the hash starts with.
+        salt: &'a str,
+        /// The SHA-256 of `salt` and the lines, each with its line end.
+        sha256: &'a str,
     },
 }
 
@@ -98,18 +113,18 @@ impl Log {
         self.file.as_mut().ok_or_else(|| ErrorKind::NotFound.into())
     }
 
-    /// Adds a line. It is on the disk after the next [`Log::sync`].
+    /// Adds a line, and returns its text. It is on the disk after the next [`Log::sync`].
     ///
     /// # Errors
     ///
     /// It can't be written, and then this and earlier lines may be gone.
-    pub fn add(&mut self, line: &Line<'_>) -> io::Result<()> {
+    pub fn add(&mut self, line: &Line<'_>) -> io::Result<Vec<u8>> {
         let mut text = serde_json::to_vec(line)?;
         text.push(b'\n');
         let r = self.file().and_then(|f| f.write_all(&text));
         self.len += text.len() as u64;
         self.dirty = true;
-        self.after(r)
+        self.after(r).map(|()| text)
     }
 
     /// Puts everything on the disk.
@@ -148,14 +163,27 @@ impl Log {
         self.prune_to(SystemTime::now(), ALL_BYTES)
     }
 
-    fn prune_to(&self, now: SystemTime, most: u64) -> io::Result<()> {
+    /// The files, in no order. Their names sort by time.
+    ///
+    /// # Errors
+    ///
+    /// The folder can't be read.
+    pub fn files(&self) -> io::Result<Vec<PathBuf>> {
         let mut all = Vec::new();
         for e in fs::read_dir(&self.dir)? {
             let e = e?;
             if e.file_name().to_string_lossy().starts_with("activity-") {
-                let m = e.metadata()?;
-                all.push((e.path(), m.len(), m.modified()?));
+                all.push(e.path());
             }
+        }
+        Ok(all)
+    }
+
+    fn prune_to(&self, now: SystemTime, most: u64) -> io::Result<()> {
+        let mut all = Vec::new();
+        for f in self.files()? {
+            let m = fs::metadata(&f)?;
+            all.push((f, m.len(), m.modified()?));
         }
         all.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         let mut total = 0;

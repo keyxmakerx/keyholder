@@ -18,8 +18,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How often the policy is fetched when nobody asks for anything.
+/// How often the policy is fetched, and Keyholder is told how things stand, when nothing happens. Keyholder counts on
+/// it: see `REPORT_COUNTS_MS` in `kh_core::activity`.
 const TICK: Duration = Duration::from_secs(60);
+/// The least time between two such rounds.
+const PAUSE: Duration = Duration::from_secs(5);
 /// How many connections may be open at once, over all accounts.
 const MOST: usize = 64;
 /// The account of the network process.
@@ -143,7 +146,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         net: place.net(),
         trust: place.trust(),
         records,
-        recording: recorder,
+        recording: recorder.clone(),
         runner,
         running: Mutex::new(()),
         busy: Mutex::new(BTreeMap::new()),
@@ -151,8 +154,12 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
     let ticker = service.clone();
     std::thread::Builder::new().spawn(move || {
         loop {
-            ticker.tick();
-            std::thread::sleep(TICK);
+            let rest = ticker.tick();
+            // News goes to Keyholder soon, but it can't keep this going without a pause.
+            std::thread::sleep(PAUSE);
+            if rest {
+                recorder.wait(TICK.saturating_sub(PAUSE));
+            }
         }
     })?;
     let open = Arc::new(AtomicUsize::new(0));
