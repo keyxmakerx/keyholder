@@ -5,10 +5,11 @@
 
 pub mod acl;
 pub mod holders;
+pub mod keeper;
 pub mod survey;
 pub mod walk;
 
-use crate::records::{Approval, open as open_own, replace, sync_dir};
+use crate::records::{Approval, gone_is_fine, open as open_own, replace, sync_dir};
 use acl::{Acl, EXEC, READ, Rights, WRITE};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -337,7 +338,9 @@ impl Folders {
             Ok(()) => Ok(undo),
             Err(e) => {
                 // What stays behind is in the loan's file, for the next try.
-                let _ = undo.end(&mut || Ok(()));
+                if undo.end(&mut || Ok(())).is_ok() {
+                    let _ = undo.forget();
+                }
                 Err(e)
             }
         }
@@ -613,7 +616,7 @@ impl Undo {
     }
 
     /// Ends the loan: closes it, calls `settle` while the files still show who made them, and hands what the account
-    /// made to the folder's owner. The loan's file goes last.
+    /// made to the folder's owner. The loan's file stays until [`Undo::forget`].
     ///
     /// # Errors
     ///
@@ -697,9 +700,17 @@ impl Undo {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        fs::remove_file(&self.path)?;
-        sync_dir(self.path.parent().unwrap_or(Path::new("/")))?;
         Ok(out)
+    }
+
+    /// Removes the loan's file, after [`Undo::end`].
+    ///
+    /// # Errors
+    ///
+    /// It can't be removed.
+    pub fn forget(&self) -> io::Result<()> {
+        gone_is_fine(fs::remove_file(&self.path))?;
+        sync_dir(self.path.parent().unwrap_or(Path::new("/")))
     }
 
     /// What new files in the lent folder got before the loan.

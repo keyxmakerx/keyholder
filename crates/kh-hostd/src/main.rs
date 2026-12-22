@@ -2,10 +2,12 @@
 
 use kh_hostd::console::Console;
 use kh_hostd::daemon::{self, Place};
+use kh_hostd::folders::keeper::NoWatch;
 use kh_hostd::run::Runner;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 const USAGE: &str = "\
 kh-hostd: runs what the owner approved as root, for an AI that has no root itself
@@ -18,6 +20,9 @@ Run these as root, at this machine:
   kh-hostd policy show|accept|drop
   kh-hostd trust accept                 accept a new passkey
   kh-hostd trust ca [--ca <file>]       after Keyholder's certificate authority changed
+  kh-hostd folder list
+  kh-hostd folder end <id>|all          take back what is lent, also without Keyholder
+  kh-hostd folder close                 the same until the service runs again; the service does it when it stops
   kh-hostd recording resume             after records were lost, and you have looked
   kh-hostd doctor
   kh-hostd serve                        the service itself";
@@ -38,7 +43,7 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let place = Place::installed()?;
     if let ["serve"] = args {
-        daemon::serve(&place, Runner::here()?)?;
+        daemon::serve(&place, Runner::here()?, Arc::new(NoWatch))?;
         return Ok(ExitCode::FAILURE);
     }
     let mut c = Console {
@@ -58,6 +63,9 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["trust", "accept"] => c.trust_accept(&place)?,
         ["trust", "ca"] => c.trust_ca(&place, None)?,
         ["trust", "ca", "--ca", ca] => c.trust_ca(&place, Some(Path::new(ca)))?,
+        ["folder", "list"] => c.folder_list(&place)?,
+        ["folder", "end", which] => c.folder_end(&place, which)?,
+        ["folder", "close"] => c.folder_close(&place)?,
         ["recording", "resume"] => c.recording_resume(&place)?,
         ["doctor"] => {
             if !c.doctor(&place)? {

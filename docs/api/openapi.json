@@ -2559,7 +2559,7 @@
         }
       ],
       "post": {
-        "description": "The helper opens nothing unless this succeeds. A folder opens once, at most 15 minutes after it was asked for.\n",
+        "description": "The helper opens nothing unless this succeeds. A folder opens once, at most 15 minutes after it was asked for,\nand only while the machine says that it records. Otherwise the code is `recording_stopped`.\n",
         "operationId": "startFolder",
         "responses": {
           "200": {

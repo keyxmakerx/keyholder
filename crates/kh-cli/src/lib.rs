@@ -23,6 +23,7 @@ pub mod broker;
 pub mod config;
 pub mod duration;
 pub mod error;
+pub mod folder;
 pub mod output;
 pub mod secret;
 pub use kh_core::secretlike;

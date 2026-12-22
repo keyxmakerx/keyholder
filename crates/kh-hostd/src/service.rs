@@ -4,7 +4,10 @@
 //! owner's signature and the policy are checked with what was pinned at this machine's console, before Keyholder is
 //! asked to record the start. Keyholder's own checks are a second lock.
 
+mod folders;
+
 use crate::account::{self, AccountError};
+use crate::folders::keeper::{Around, Keeper};
 use crate::paths::{Who, could_change_args};
 use crate::program::{self, Program, hash};
 use crate::recording::Ready;
@@ -70,6 +73,8 @@ pub struct Service<N> {
     pub recording: Arc<dyn Ready>,
     /// Where programs run.
     pub runner: Runner,
+    /// The lent folders.
+    pub keeper: Keeper,
     /// Held from the last check to the delivered result: one run at a time.
     pub running: Mutex<()>,
     /// How many requests each account has under way.
@@ -176,7 +181,7 @@ fn not_recording(e: &crate::recording::Stop) -> Stop {
     )
 }
 
-fn boot_secs() -> u64 {
+pub(crate) fn boot_secs() -> u64 {
     u64::try_from(clock_gettime(ClockId::Boottime).tv_sec).unwrap_or(u64::MAX)
 }
 
@@ -190,11 +195,12 @@ pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
     }
 }
 
-fn new_id() -> io::Result<RootRunId> {
+/// The time and the random bytes of a new id.
+fn new_id<T>(from: impl Fn(u64, [u8; 10]) -> Option<T>) -> io::Result<T> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
-    RootRunId::from_parts(now, random()?).ok_or_else(|| ErrorKind::InvalidData.into())
+    from(now, random()?).ok_or_else(|| ErrorKind::InvalidData.into())
 }
 
 /// The helper's copies of a run's input files. Gone with the run.
@@ -445,7 +451,16 @@ impl<N: Net> Service<N> {
         Ok(true)
     }
 
-    /// Serves one connection of `kh sudo`.
+    /// Looks after the lent folders once. This has to happen about once a second.
+    pub fn keep_folders(&self) {
+        self.keeper.tick(Around {
+            net: &self.net,
+            trust: &self.trust,
+            recording: self.recording.as_ref(),
+        });
+    }
+
+    /// Serves one connection of `kh sudo` or `kh folder`.
     pub fn serve(&self, mut s: UnixStream) {
         let end = match self.request(&mut s) {
             Ok(say) | Err(Stop(say)) => say,
@@ -473,10 +488,13 @@ impl<N: Net> Service<N> {
         let ask: Ask = receive(s, MAX_ASK_BYTES)
             .map_err(|_| refused("bad_form", "the request is not in the expected form"))?;
         self.say(s, &Say::Received)?;
+        if !matches!(ask.what, What::Task { .. } | What::OneOff { .. }) {
+            return self.folder(s, &account, &caller, ask);
+        }
 
         // So that the owner isn't asked about a run that couldn't start. The check that counts comes right before it.
         self.recording.last().map_err(|e| not_recording(&e))?;
-        let id = new_id().map_err(machine)?;
+        let id = new_id(RootRunId::from_parts).map_err(machine)?;
         self.refresh()
             .map_err(|_| failed("keyholder", "Keyholder can't be reached"))?;
         let w = match self.write(id, &account, &caller, &ask) {
@@ -489,7 +507,7 @@ impl<N: Net> Service<N> {
                         account,
                         task: match &ask.what {
                             What::Task { name, .. } => name.clone(),
-                            What::OneOff { .. } => ONE_OFF.to_owned(),
+                            _ => ONE_OFF.to_owned(),
                         },
                         reason: ask.reason,
                         rule: rule.clone(),
@@ -594,6 +612,7 @@ impl<N: Net> Service<N> {
                 BTreeMap::new(),
                 plan_one_off(&section, id, account, program, args, &names)?,
             ),
+            _ => return Err(refused("bad_form", "this isn't something to run")),
         };
         let kept = Inputs::write(id, &ask.files).map_err(machine)?;
         Self::check_paths(&who, task == ONE_OFF, &plan.args)?;

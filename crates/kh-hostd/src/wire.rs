@@ -4,7 +4,7 @@
 use crate::records::Report;
 use crate::trust::Signed;
 use kh_core::activity::{Batch, Recording};
-use kh_core::id::RootRunId;
+use kh_core::id::{FolderLoanId, RootRunId};
 use kh_proof::enrol::TrustedKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -105,6 +105,82 @@ pub enum Call {
         /// How it ended.
         report: Report,
     },
+    /// Pass on that an account asks for a folder.
+    FolderAsk {
+        /// The folder document's exact text.
+        folder: String,
+        /// The agent's reason.
+        reason: String,
+    },
+    /// Record a folder request that was refused here.
+    FolderRefused {
+        /// Its id.
+        id: FolderLoanId,
+        /// The account.
+        account: String,
+        /// What it asked for.
+        path: String,
+        /// Whether to write to it.
+        write: bool,
+        /// The agent's reason.
+        reason: String,
+        /// The rule.
+        rule: String,
+    },
+    /// Ask what to do about a folder.
+    FolderWait {
+        /// The loan.
+        id: FolderLoanId,
+        /// What is done now: `wait`, `lend` or `close`.
+        known: String,
+        /// Whether to wait up to 25 seconds for something else.
+        wait: bool,
+    },
+    /// The agent gave up on a folder.
+    FolderCancel {
+        /// The request.
+        id: FolderLoanId,
+    },
+    /// Record that a folder is about to open.
+    FolderStart {
+        /// The request.
+        id: FolderLoanId,
+    },
+    /// Report what was done with a folder.
+    FolderReport {
+        /// The loan.
+        id: FolderLoanId,
+        /// What.
+        report: FolderReport,
+    },
+}
+
+/// What this machine did with a folder, in the form that Keyholder takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FolderReport {
+    /// It is open.
+    Opened,
+    /// It is closed for now.
+    Closed {
+        /// Why.
+        why: String,
+    },
+    /// Some of it can't be taken back yet.
+    Stuck,
+    /// It is over.
+    Ended {
+        /// Why.
+        why: String,
+        /// How many of the account's files went to the folder's owner.
+        handed_over: u32,
+        /// How many programs were ended.
+        programs_ended: u32,
+        /// How many of the account's files have another name outside.
+        linked_outside: u32,
+        /// How many of the first files weren't there any more.
+        not_found: u32,
+    },
 }
 
 /// A passkey that another vouched for.
@@ -149,6 +225,17 @@ pub enum Reply {
     State {
         /// `pending`, `approved`, `declined`, `expired`, `cancelled` and so on.
         state: String,
+        /// The owner's signature, once approved.
+        proof: Option<Signed>,
+    },
+    /// How a folder stands.
+    Folder {
+        /// The state of the request, as in [`Reply::State`].
+        state: String,
+        /// `wait`, `lend`, `close` or `end`.
+        order: String,
+        /// How long the owner approved.
+        minutes: Option<u32>,
         /// The owner's signature, once approved.
         proof: Option<Signed>,
     },

@@ -10,8 +10,11 @@ use common::{Cgroups, cgroup_mount, root, safe_dir};
 use kh_core::id::{FolderLoanId, HostId, IdentityId};
 use kh_core::root::Section;
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
+use kh_hostd::console::Console;
+use kh_hostd::daemon::Place;
 use kh_hostd::folders::acl::Rights;
 use kh_hostd::folders::holders::{Uids, only};
+use kh_hostd::folders::keeper::{Keeper, NoWatch};
 use kh_hostd::folders::survey::{Found, Refusal, check_not_run, reachable, survey};
 use kh_hostd::folders::walk::{Names, Order, Seen, open_inside, open_real, walk};
 use kh_hostd::folders::{Folders, Loan, OpenError, Undo};
@@ -20,11 +23,12 @@ use kh_hostd::records::Approval;
 use rustix::fs::{CWD, FileType, Mode};
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -226,7 +230,9 @@ impl World {
 }
 
 fn end(u: &mut Undo) -> kh_hostd::folders::Ended {
-    u.end(&mut || Ok(())).unwrap()
+    let done = u.end(&mut || Ok(())).unwrap();
+    u.forget().unwrap();
+    done
 }
 
 #[test]
@@ -714,18 +720,148 @@ fn programs_are_frozen_while_it_looks_and_go_on_afterwards() {
     other.kill().unwrap();
     other.wait().unwrap();
     assert!(only(&group.0, &uids));
-    // A helper that died in the middle.
-    fs::write(group.0.join("cgroup.freeze"), "1").unwrap();
-    while !frozen() {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    fs::write(&list, group.0.to_str().unwrap()).unwrap();
-    w.folders.freezer().thaw().unwrap();
-    while frozen() {
-        std::thread::sleep(Duration::from_millis(1));
-    }
     for mut c in [held, free] {
         let _ = c.kill();
         c.wait().unwrap();
     }
+}
+
+/// A program of the account's in a cgroup of its own, and whether that is frozen.
+struct Alone {
+    group: Cgroups,
+    program: Child,
+}
+
+impl Alone {
+    fn new(w: &World) -> Self {
+        let group = Cgroups::new();
+        let program = w.start("true");
+        fs::write(group.0.join("cgroup.procs"), program.id().to_string()).unwrap();
+        Self { group, program }
+    }
+
+    fn is_frozen(&self) -> bool {
+        fs::read_to_string(self.group.0.join("cgroup.events"))
+            .unwrap()
+            .contains("frozen 1")
+    }
+
+    fn becomes(&self, frozen: bool) {
+        for _ in 0..5000 {
+            if self.is_frozen() == frozen {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("frozen is not {frozen}");
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
+}
+
+/// Not a test of its own: the next one starts it, and kills it while it has things frozen.
+#[test]
+#[ignore = "started by another test"]
+fn a_helper_that_hangs() {
+    let Some(dir) = std::env::var_os("KH_TEST_FREEZE") else {
+        return;
+    };
+    let ai = std::env::var("KH_TEST_AI").unwrap().parse().unwrap();
+    let folders = Folders {
+        records: dir.into(),
+        places: "/nonexistent".into(),
+        cgroups: cgroup_mount(),
+    };
+    let freezer = folders.freezer();
+    let frozen = freezer.start(Duration::from_secs(600));
+    assert!(frozen.all_of(&Uids::of("agent", ai).unwrap()).unwrap().1);
+    println!("\nFROZEN");
+    std::thread::sleep(Duration::from_secs(600));
+}
+
+#[test]
+fn what_a_killed_helper_left_frozen_goes_on() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    // Where an installed helper has them.
+    w.folders.records = w.dir.path().join("folders");
+    let a = Alone::new(&w);
+    let records = &w.folders.records;
+    fs::create_dir_all(records).unwrap();
+    fs::set_permissions(records, Permissions::from_mode(0o700)).unwrap();
+    // Both ways out: the service's next start, and what systemd runs when the service has stopped.
+    for by_console in [false, true] {
+        let mut helper = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_helper_that_hangs", "--ignored", "--nocapture"])
+            .env("KH_TEST_FREEZE", records)
+            .env("KH_TEST_AI", w.ai.to_string())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = BufReader::new(helper.stdout.take().unwrap());
+        assert!(said.lines().any(|l| l.unwrap() == "FROZEN"));
+        assert!(a.is_frozen());
+        helper.kill().unwrap();
+        helper.wait().unwrap();
+        // It stays so by itself, and the list says who.
+        assert!(a.is_frozen());
+        let list = w.folders.freezer().list;
+        assert_eq!(fs::metadata(&list).unwrap().mode() & 0o777, 0o600);
+        if by_console {
+            let place = Place {
+                state: w.dir.path().to_owned(),
+                run: w.dir.path().join("run"),
+                socket: w.dir.path().join("run/agent.sock"),
+                places: w.folders.places.clone(),
+                program: PathBuf::new(),
+                net_program: PathBuf::new(),
+                net_ids: None,
+                beside_keyholder: true,
+            };
+            assert_eq!(place.folders().records, *records);
+            let mut c = Console {
+                from: &mut io::empty(),
+                to: &mut io::sink(),
+            };
+            c.folder_close(&place).unwrap();
+        } else {
+            Keeper::start(w.folders.clone(), Arc::new(NoWatch), || 0).unwrap();
+        }
+        a.becomes(false);
+        assert!(!list.exists());
+    }
+}
+
+#[test]
+fn nothing_stays_frozen_past_its_time() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let a = Alone::new(&w);
+    let records = &w.folders.records;
+    fs::create_dir_all(records).unwrap();
+    let uids = Uids::of("agent", w.ai).unwrap();
+    let freezer = w.folders.freezer();
+    let frozen = freezer.start(Duration::from_millis(400));
+    assert!(frozen.all_of(&uids).unwrap().1);
+    assert!(a.is_frozen() && !frozen.is_over());
+    // The look goes on here, as with a disk that hangs.
+    a.becomes(false);
+    assert!(frozen.is_over());
+    // It says that nothing stands still, and doesn't freeze it again.
+    assert!(!frozen.all_of(&uids).unwrap().1);
+    assert!(!a.is_frozen());
+    drop(frozen);
+    assert!(!freezer.list.exists());
+    let none = freezer.start(Duration::ZERO);
+    assert!(!none.all_of(&uids).unwrap().1);
+    assert!(!a.is_frozen());
 }

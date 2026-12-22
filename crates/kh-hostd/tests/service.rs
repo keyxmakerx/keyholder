@@ -6,23 +6,33 @@
 
 mod common;
 
-use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir, script};
+use common::{Cgroups, Key, ORIGIN, cgroup_mount, copy, host, root, safe_dir, script};
 use kh_core::activity::Batch;
-use kh_core::id::{HostId, IdentityId, RootRunId};
-use kh_core::root::talk::{Ask, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send};
+use kh_core::id::{FolderLoanId, HostId, IdentityId, RootRunId};
+use kh_core::root::folder::FolderDoc;
+use kh_core::root::talk::{
+    Ask, LentFolder, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send,
+};
 use kh_core::root::{RunDoc, Section};
+use kh_hostd::console::Console;
+use kh_hostd::daemon::Place;
+use kh_hostd::folders::Folders;
+use kh_hostd::folders::keeper::{Keeper, Watch};
+use kh_hostd::folders::walk::{Pin, open_real};
 use kh_hostd::recording::{Ready, Stop};
 use kh_hostd::records::{Records, Report};
 use kh_hostd::run::Runner;
 use kh_hostd::service::{Net, Service};
 use kh_hostd::trust::{Trust, TrustFile};
-use kh_hostd::wire::{Call, NewPolicy, Reply};
+use kh_hostd::wire::{Call, FolderReport, NewPolicy, Reply};
 use kh_proof::enrol::Answer;
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -37,6 +47,7 @@ enum Mood {
     Honest,
     /// Says "approved" with a signature over another run.
     Forges,
+    Stretches,
     /// Says "approved" with no signature.
     JustSaysSo,
     Declines,
@@ -47,6 +58,18 @@ enum Mood {
     Swaps,
     LosesResults,
     TakesNoSummaries,
+    /// Doesn't answer about folders.
+    Away,
+}
+
+thread_local! {
+    /// How far this test's clock is ahead.
+    static AHEAD: Cell<u64> = const { Cell::new(0) };
+}
+
+fn clock() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime).tv_sec;
+    u64::try_from(now).unwrap() + AHEAD.get()
 }
 
 struct Fake {
@@ -55,8 +78,21 @@ struct Fake {
     section: Section,
     program: PathBuf,
     run: Mutex<Option<String>>,
-    calls: Mutex<Vec<String>>,
+    calls: Arc<Mutex<Vec<String>>>,
     results: Mutex<Vec<Report>>,
+    folder: Mutex<Option<String>>,
+    /// What to do about the folder.
+    order: Mutex<&'static str>,
+    told: Mutex<Vec<FolderReport>>,
+}
+
+fn folder_state(state: &str, order: &str) -> Reply {
+    Reply::Folder {
+        state: state.to_owned(),
+        order: order.to_owned(),
+        minutes: None,
+        proof: None,
+    }
 }
 
 impl Net for Fake {
@@ -125,6 +161,44 @@ impl Net for Fake {
                 note = format!("refused {rule}");
                 Reply::Done
             }
+            Call::FolderAsk { folder, .. } => {
+                *self.folder.lock().unwrap() = Some(folder);
+                folder_state("pending", "wait")
+            }
+            Call::FolderWait { .. } | Call::FolderReport { .. } if mood == Mood::Away => {
+                Reply::Unreachable
+            }
+            Call::FolderWait { wait: true, .. } if mood == Mood::Declines => {
+                folder_state("declined", "end")
+            }
+            Call::FolderWait { wait: true, .. } => {
+                let doc = self.folder.lock().unwrap().clone().unwrap();
+                let (minutes, signed) = match mood {
+                    Mood::Forges => (30, "9"),
+                    // More than was asked, with the owner's real signature.
+                    Mood::Stretches => (61, "61"),
+                    _ => (30, "30"),
+                };
+                let t = key.terms("grant.approve").with("folder", doc);
+                Reply::Folder {
+                    state: "approved".to_owned(),
+                    order: "lend".to_owned(),
+                    minutes: Some(minutes),
+                    proof: Some(key.sign(&t.with("minutes", signed).text())),
+                }
+            }
+            Call::FolderWait { .. } => folder_state("approved", *self.order.lock().unwrap()),
+            Call::FolderStart { .. } if mood == Mood::RefusesStart => Reply::No {
+                code: "recording_stopped".to_owned(),
+            },
+            Call::FolderRefused { rule, .. } => {
+                note = format!("folder refused {rule}");
+                Reply::Done
+            }
+            Call::FolderReport { report, .. } => {
+                self.told.lock().unwrap().push(report);
+                Reply::Done
+            }
             _ => Reply::Done,
         };
         self.calls.lock().unwrap().push(note);
@@ -169,23 +243,105 @@ impl Ready for Gate {
     }
 }
 
+/// Stands in for the record of what is done with files. It notes when it is called, and whether anyone had access
+/// then.
+#[derive(Debug)]
+struct Eye {
+    calls: Arc<Mutex<Vec<String>>>,
+    folder: PathBuf,
+    broken: AtomicBool,
+}
+
+impl Eye {
+    fn note(&self, what: &str) -> io::Result<()> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let open = is_open(&self.folder);
+        self.calls.lock().unwrap().push(format!("{what} {open}"));
+        Ok(())
+    }
+}
+
+impl Watch for Eye {
+    fn watch(&self, _: &FolderDoc, _: &OwnedFd) -> io::Result<()> {
+        self.note("watch")
+    }
+    fn settle(&self, _: FolderLoanId) -> io::Result<()> {
+        self.note("settle")
+    }
+    fn unwatch(&self, _: FolderLoanId) -> io::Result<()> {
+        self.note("unwatch")
+    }
+}
+
+/// Whether the folder's rights name any account by itself.
+fn is_open(folder: &Path) -> bool {
+    rustix::fs::getxattr(folder, "system.posix_acl_access", &mut [0u8; 1024][..]).is_ok()
+}
+
+/// A folder of an ordinary account's, where the owner could keep one.
+fn sams_folder() -> TempDir {
+    let d = tempfile::Builder::new()
+        .prefix("kh-helper-test-")
+        .tempdir_in("/srv")
+        .unwrap();
+    for (name, text) in [("site/index.html", "hello"), ("site/.env", "KEY=1")] {
+        let p = d.path().join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, text).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        chown(&p, Some(SAM), Some(SAM)).unwrap();
+    }
+    for p in [d.path().to_owned(), d.path().join("site")] {
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o750)).unwrap();
+        chown(&p, Some(SAM), Some(SAM)).unwrap();
+    }
+    d
+}
+
 struct World {
     dir: TempDir,
+    sams: TempDir,
+    eye: Arc<Eye>,
     net: Arc<Fake>,
     service: Arc<Service<Arc<Fake>>>,
     gate: Arc<Gate>,
     _cgroups: Cgroups,
 }
 
+/// The owner of the folder. No such account has to be there.
+const SAM: u32 = 54_050;
+
+/// Where the helper keeps its own things. Only root can enter.
+fn state(dir: &TempDir) -> PathBuf {
+    let d = dir.path().join("state");
+    if !d.exists() {
+        fs::create_dir(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    d
+}
+
+fn folders(dir: &TempDir) -> Folders {
+    Folders {
+        records: state(dir).join("folders"),
+        places: dir.path().join("places"),
+        cgroups: cgroup_mount(),
+    }
+}
+
 impl World {
     fn new(text: &str) -> Self {
         let dir = safe_dir();
+        let sams = sams_folder();
         let program = PathBuf::from(script(dir.path(), "job", text));
         let mut key = Key::new("pk_1");
         let section: Section = serde_json::from_value(json!({
             "host": host(1), "serial": 1,
             "accounts": { "nobody": {
-                "identity": IdentityId::from_parts(1, [1; 10]).unwrap(), "tasks": ["job", "show"], "one_off": true } },
+                "identity": IdentityId::from_parts(1, [1; 10]).unwrap(), "tasks": ["job", "show"], "one_off": true,
+                "folders": { sams.path().to_str().unwrap(): { "write": true, "max_minutes": 60 } } } },
             "tasks": {
                 "job": { "title": "Job", "program": program, "args": ["{who}"],
                     "inputs": { "who": { "type": "name" } }, "timeout_secs": 10 },
@@ -208,7 +364,9 @@ impl World {
         t.take_policy(&key.policy(&[&section]), Some(&section.text()))
             .unwrap();
         t.accept_policy(&t.pending_mark()).unwrap();
-        let trust = TrustFile::new(dir.path().join("trust.json"));
+        let pin = Pin::of(open_real(sams.path().to_str().unwrap()).unwrap()).unwrap();
+        t.pin_folders([(sams.path().to_str().unwrap().to_owned(), pin)].into());
+        let trust = TrustFile::new(state(&dir).join("trust.json"));
         trust.create(&t).unwrap();
         let net = Arc::new(Fake {
             mood: Mutex::new(Mood::Honest),
@@ -216,8 +374,16 @@ impl World {
             section,
             program,
             run: Mutex::default(),
-            calls: Mutex::default(),
+            calls: Arc::default(),
             results: Mutex::default(),
+            folder: Mutex::default(),
+            order: Mutex::new("lend"),
+            told: Mutex::default(),
+        });
+        let eye = Arc::new(Eye {
+            calls: net.calls.clone(),
+            folder: sams.path().join("site"),
+            broken: AtomicBool::default(),
         });
         let cgroups = Cgroups::new();
         let gate = Arc::new(Gate::default());
@@ -230,11 +396,14 @@ impl World {
                 cgroups: cgroups.0.clone(),
                 starter: env!("CARGO_BIN_EXE_kh-hostd").into(),
             },
+            keeper: Keeper::start(folders(&dir), eye.clone(), clock).unwrap(),
             running: Mutex::default(),
             busy: Mutex::default(),
         });
         Self {
             dir,
+            sams,
+            eye,
             net,
             service,
             gate,
@@ -604,4 +773,386 @@ fn a_message_over_the_limit_or_out_of_form_is_refused() {
     let mut m = u32::try_from(extra.len()).unwrap().to_be_bytes().to_vec();
     m.extend(extra);
     assert!(receive::<Ask>(&mut m.as_slice(), MAX_ASK_BYTES).is_err());
+}
+
+fn about(what: What) -> Ask {
+    Ask {
+        reason: "a reason".to_owned(),
+        what,
+        files: BTreeMap::new(),
+    }
+}
+
+impl World {
+    fn site(&self) -> PathBuf {
+        self.sams.path().join("site")
+    }
+
+    fn folder(&self, path: &Path, write: bool, include: &[&str]) -> Say {
+        self.ask(&about(What::Folder {
+            path: path.to_str().unwrap().to_owned(),
+            write,
+            minutes: 60,
+            include: include.iter().map(ToString::to_string).collect(),
+        }))
+    }
+
+    fn lend(&self) -> LentFolder {
+        match self.folder(&self.site(), true, &[]) {
+            Say::Lent { folder } => folder,
+            other => panic!("not lent: {other:?}"),
+        }
+    }
+
+    fn list(&self) -> Vec<LentFolder> {
+        match self.ask(&about(What::FolderList)) {
+            Say::Folders { folders } => folders,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Goes on by some seconds, and returns what Keyholder has heard since the last time.
+    fn later(&self, secs: u64) -> Vec<String> {
+        AHEAD.set(AHEAD.get() + secs);
+        self.service.keep_folders();
+        let told = std::mem::take(&mut *self.net.told.lock().unwrap());
+        told.into_iter()
+            .map(|r| match r {
+                FolderReport::Opened => "opened".to_owned(),
+                FolderReport::Closed { why } => format!("closed {why}"),
+                FolderReport::Stuck => "stuck".to_owned(),
+                FolderReport::Ended {
+                    why, handed_over, ..
+                } => format!("ended {why} {handed_over}"),
+            })
+            .collect()
+    }
+
+    fn order(&self, o: &'static str) {
+        *self.net.order.lock().unwrap() = o;
+    }
+
+    /// The helper ends without a word, and a new one starts.
+    fn again(self) -> Self {
+        let Self {
+            dir,
+            sams,
+            eye,
+            net,
+            service,
+            gate,
+            _cgroups,
+        } = self;
+        let Service {
+            net: way,
+            trust,
+            records,
+            recording,
+            runner,
+            keeper,
+            ..
+        } = Arc::into_inner(service).unwrap();
+        // Two at once would undo each other's work.
+        Keeper::start(folders(&dir), eye.clone(), clock).unwrap_err();
+        drop(keeper);
+        let service = Arc::new(Service {
+            net: way,
+            trust,
+            records,
+            recording,
+            runner,
+            keeper: Keeper::start(folders(&dir), eye.clone(), clock).unwrap(),
+            running: Mutex::default(),
+            busy: Mutex::default(),
+        });
+        Self {
+            dir,
+            sams,
+            eye,
+            net,
+            service,
+            gate,
+            _cgroups,
+        }
+    }
+
+    /// The owner's side of this very machine.
+    fn place(&self) -> Place {
+        let d = self.dir.path();
+        Place {
+            state: state(&self.dir),
+            run: d.join("run"),
+            socket: d.join("sock"),
+            places: d.join("places"),
+            program: d.join("none"),
+            net_program: d.join("none"),
+            net_ids: None,
+            beside_keyholder: true,
+        }
+    }
+}
+
+/// What a command of the AI's prints, or nothing if it fails.
+fn as_ai(script: &str) -> Option<String> {
+    let o = Command::new("/bin/sh")
+        .args(["-c", script])
+        .uid(65534)
+        .gid(65534)
+        .output()
+        .unwrap();
+    o.status
+        .success()
+        .then(|| String::from_utf8(o.stdout).unwrap())
+}
+
+#[test]
+fn a_folder_opens_for_the_approved_time_and_its_owner_gets_the_files() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let f = w.lend();
+    assert!(f.write && !f.closed && f.minutes_left == 30, "{f:?}");
+    assert_eq!(w.list(), std::slice::from_ref(&f));
+    let p = &f.place;
+    assert_eq!(
+        as_ai(&format!("cat {p}/index.html; echo new > {p}/new")).unwrap(),
+        "hello"
+    );
+    assert_eq!(as_ai(&format!("cat {p}/.env")), None);
+    assert_eq!(w.later(1), ["opened"]);
+    assert_eq!(w.later(29 * 60), [""; 0]);
+    assert_eq!(w.later(60), ["ended time_up 1"]);
+    assert_eq!(as_ai(&format!("ls {p}")), None);
+    assert_eq!(fs::metadata(w.site().join("new")).unwrap().uid(), SAM);
+    assert_eq!(w.list(), []);
+    assert_eq!(folders(&w.dir).all().unwrap(), []);
+    // Nothing is open before it is watched and Keyholder has recorded the start, and the last look comes when nobody
+    // can write any more.
+    let calls = w.net.calls.lock().unwrap();
+    let main: Vec<&str> = calls
+        .iter()
+        .map(String::as_str)
+        .filter(|c| c.contains("watch") || c.contains("settle") || *c == "folder_start")
+        .collect();
+    let all = [
+        "watch false",
+        "folder_start",
+        "settle false",
+        "unwatch false",
+    ];
+    assert_eq!(main, all);
+}
+
+#[test]
+fn a_folder_closes_when_something_stops_and_opens_again() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let f = w.lend();
+    let see = format!("cat {}/index.html", f.place);
+    assert_eq!(w.later(1), ["opened"]);
+
+    w.gate.before.store(true, Ordering::SeqCst);
+    assert_eq!(w.later(1), ["closed recording_stopped"]);
+    assert!(as_ai(&see).is_none() && w.list()[0].closed);
+    w.gate.before.store(false, Ordering::SeqCst);
+    // Recording has to pass its whole test, not only the last look.
+    w.gate.stopped.store(true, Ordering::SeqCst);
+    assert_eq!(w.later(40), [""; 0]);
+    w.gate.stopped.store(false, Ordering::SeqCst);
+    assert_eq!(w.later(40), ["opened"]);
+    assert!(as_ai(&see).is_some());
+
+    w.order("close");
+    assert_eq!(w.later(10), ["closed halted"]);
+    w.order("lend");
+    assert_eq!(w.later(40), ["opened"]);
+
+    w.mood(Mood::Away);
+    assert_eq!(w.later(4 * 60), [""; 0]);
+    assert!(as_ai(&see).is_some());
+    assert_eq!(w.later(2 * 60), [""; 0]);
+    assert!(as_ai(&see).is_none());
+    w.mood(Mood::Honest);
+    assert_eq!(
+        w.later(40),
+        ["closed keyholder_unreachable", "opened"],
+        "it hears of both once it is back"
+    );
+
+    w.order("end");
+    assert_eq!(w.later(10), ["ended taken_back 0"]);
+}
+
+#[test]
+fn the_ai_gives_a_folder_back_and_another_cannot() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let f = w.lend();
+    let other = FolderLoanId::from_parts(1, [7; 10]).unwrap();
+    assert_eq!(
+        rule(&w.ask(&about(What::FolderDone { id: other }))),
+        "not_lent"
+    );
+    assert!(!w.service.keeper.give_back("someone", f.id));
+    let (service, over) = (w.service.clone(), Arc::new(AtomicBool::new(false)));
+    let (stop, begun) = (over.clone(), std::time::Instant::now());
+    let keeper = std::thread::spawn(move || {
+        while !stop.load(Ordering::SeqCst) && begun.elapsed().as_secs() < 60 {
+            service.keep_folders();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    let say = w.ask(&about(What::FolderDone { id: f.id }));
+    over.store(true, Ordering::SeqCst);
+    keeper.join().unwrap();
+    assert_eq!(say, Say::GivenBack);
+    assert!(!is_open(&w.site()));
+}
+
+#[test]
+fn a_new_helper_closes_first_and_goes_on_from_there() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let f = w.lend();
+    let see = format!("cat {}/index.html", f.place);
+    let w = w.again();
+    assert!(as_ai(&see).is_none() && !is_open(&w.site()));
+    assert_eq!(w.later(1), ["closed helper_restarted", "opened"]);
+    assert!(as_ai(&see).is_some());
+    // The time went on.
+    assert!(w.list()[0].minutes_left <= 30);
+
+    // After a restart of the machine, it ends.
+    let until = state(&w.dir).join(format!("folders/{}.until", f.id));
+    fs::write(&until, r#"{"boot":"another","secs":99999999999}"#).unwrap();
+    let w = w.again();
+    w.mood(Mood::Away);
+    assert_eq!(w.later(1), [""; 0]);
+    assert_eq!(folders(&w.dir).all().unwrap(), []);
+    // Its end isn't forgotten with the next one.
+    let w = w.again();
+    w.mood(Mood::Honest);
+    assert_eq!(w.later(1), ["ended machine_restarted 0"]);
+    assert_eq!(w.later(1), [""; 0]);
+}
+
+#[test]
+fn a_folder_stays_closed_unless_everything_is_right() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let site = w.site();
+    w.mood(Mood::Forges);
+    assert_eq!(rule(&w.folder(&site, true, &[])), "approval_not_valid");
+    w.mood(Mood::Stretches);
+    assert_eq!(rule(&w.folder(&site, true, &[])), "approval_not_valid");
+    assert!(!w.called("folder_start") && !w.called("watch false"));
+    w.mood(Mood::Declines);
+    assert_eq!(w.folder(&site, true, &[]), Say::Declined);
+    w.mood(Mood::RefusesStart);
+    assert!(matches!(w.folder(&site, true, &[]), Say::Failed { .. }));
+    assert!(w.called("unwatch false") && !is_open(&site));
+    w.mood(Mood::Honest);
+    w.eye.broken.store(true, Ordering::SeqCst);
+    assert!(matches!(w.folder(&site, true, &[]), Say::Failed { .. }));
+    assert!(!w.called("folder_start"));
+    w.eye.broken.store(false, Ordering::SeqCst);
+    w.gate.before.store(true, Ordering::SeqCst);
+    assert!(matches!(w.folder(&site, true, &[]), Say::Failed { .. }));
+    w.gate.before.store(false, Ordering::SeqCst);
+
+    // The owner sees what was tried.
+    assert_eq!(
+        rule(&w.folder(Path::new("/srv"), true, &[])),
+        "folder_not_listed"
+    );
+    assert!(w.called("folder refused folder_not_listed"));
+    assert_eq!(
+        rule(&w.folder(&site.join("none"), true, &[])),
+        "no_such_folder"
+    );
+    assert_eq!(w.later(1), [""; 0]);
+
+    // The one around it holds it, and is as good as lent.
+    let f = w.lend();
+    for p in [&site, w.sams.path()] {
+        assert_eq!(rule(&w.folder(p, false, &[])), "already_lent");
+    }
+    assert!(w.service.keeper.give_back("nobody", f.id));
+    assert_eq!(w.later(1), ["opened", "ended given_back 0"]);
+
+    // Another folder at the same path is not the one that the owner accepted.
+    let top = w.sams.path().to_owned();
+    let aside = top.with_extension("aside");
+    fs::rename(&top, &aside).unwrap();
+    fs::create_dir(&top).unwrap();
+    assert_eq!(rule(&w.folder(&top, false, &[])), "folder_not_accepted");
+    let console = |typed: &str| {
+        let mut out = Vec::new();
+        let r = Console {
+            from: &mut typed.as_bytes(),
+            to: &mut out,
+        }
+        .policy_accept(&w.place());
+        let text = String::from_utf8(out).unwrap();
+        (format!("{text}{r:?}"), r.is_ok())
+    };
+    let (text, _) = console("no\n");
+    assert!(text.contains("ANOTHER folder"), "{text}");
+    assert_eq!(rule(&w.folder(&top, false, &[])), "folder_not_accepted");
+    assert!(console("yes\n").1);
+    assert!(console("").0.contains("Nothing waits."));
+    chown(&top, Some(SAM), Some(SAM)).unwrap();
+    let Say::Lent { folder } = w.folder(&top, false, &[]) else {
+        panic!("not lent");
+    };
+    w.service.keeper.give_back("nobody", folder.id);
+    w.later(1);
+    fs::remove_dir(&top).unwrap();
+    fs::rename(&aside, &top).unwrap();
+}
+
+#[test]
+fn the_owner_takes_folders_back_at_the_console() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let f = w.lend();
+    let see = format!("cat {}/index.html", f.place);
+    let mut out = Vec::new();
+    let mut console = Console {
+        from: &mut &b""[..],
+        to: &mut out,
+    };
+    // While the helper runs, the console leaves the folders to it.
+    console.folder_close(&w.place()).unwrap_err();
+    console.folder_end(&w.place(), "g_none").unwrap_err();
+    folders(&w.dir).ask_to_end(f.id).unwrap();
+    assert_eq!(w.later(1), ["opened", "ended console 0"]);
+
+    // And without one, it does the work itself.
+    w.lend();
+    let place = w.place();
+    let World {
+        dir, sams, service, ..
+    } = w;
+    drop(service);
+    assert!(as_ai(&see).is_some());
+    console.folder_close(&place).unwrap();
+    assert!(as_ai(&see).is_none());
+    console.folder_list(&place).unwrap();
+    console.folder_end(&place, "all").unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let site = sams.path().join("site");
+    assert!(text.contains(site.to_str().unwrap()), "{text}");
+    assert_eq!(folders(&dir).all().unwrap().len(), 1);
 }

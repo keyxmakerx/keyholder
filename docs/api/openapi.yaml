@@ -842,7 +842,8 @@ paths:
       operationId: startFolder
       summary: Record that a folder is about to open
       description: |
-        The helper opens nothing unless this succeeds. A folder opens once, at most 15 minutes after it was asked for.
+        The helper opens nothing unless this succeeds. A folder opens once, at most 15 minutes after it was asked for,
+        and only while the machine says that it records. Otherwise the code is `recording_stopped`.
       security:
         - hostToken: []
       responses:

@@ -3,9 +3,11 @@
 //! Everything from Keyholder is checked here with keys that were pinned at the console. A signature alone never
 //! widens anything: what is new waits as "pending" until someone at the console accepts exactly that.
 
+use crate::folders::walk::Pin;
 use crate::program::{hash, hex};
 use crate::records::{self, Approval};
 use kh_core::id::HostId;
+use kh_core::root::folder::{FolderDoc, FolderError};
 use kh_core::root::{PolicyError, RunDoc, RunError, Section};
 use kh_proof::enrol::{Answer, TrustedKey};
 use kh_proof::passkey::Passkeys;
@@ -47,6 +49,9 @@ pub enum TrustError {
     /// The run isn't allowed.
     #[error(transparent)]
     Run(#[from] RunError),
+    /// The folder isn't allowed.
+    #[error(transparent)]
+    Folder(#[from] FolderError),
     /// Someone else's account has this name now, or it was never added.
     #[error("the account {0:?} was not added at this machine's console")]
     Account(String),
@@ -91,6 +96,9 @@ pub struct Trust {
     pending: Option<Section>,
     /// Passkeys that a trusted one vouched for.
     pending_keys: Vec<TrustedKey>,
+    /// Which real folder each path on the owner's lists was when the console accepted it.
+    #[serde(default)]
+    folders: BTreeMap<String, Pin>,
 }
 
 fn nonce(text: &str) -> Result<[u8; 32], TrustError> {
@@ -132,6 +140,7 @@ impl Trust {
             in_force: Section::empty(a.host),
             pending: None,
             pending_keys: Vec::new(),
+            folders: BTreeMap::new(),
         })
     }
 
@@ -254,6 +263,60 @@ impl Trust {
             .with("run", doc.text());
         self.signer(&a.passkey, &terms.text(), &a.nonce, &a.assertion)?;
         Ok(())
+    }
+
+    /// The same for a folder and the minutes the owner gave.
+    ///
+    /// # Errors
+    ///
+    /// The folder must not be opened.
+    pub fn check_folder(
+        &self,
+        doc: &FolderDoc,
+        minutes: u32,
+        a: &Approval,
+    ) -> Result<(), TrustError> {
+        if doc.host != self.host || !(1..=doc.minutes).contains(&minutes) {
+            return Err(TrustError::Form);
+        }
+        if self.accounts.get(&doc.account) != Some(&doc.uid) {
+            return Err(TrustError::Account(doc.account.clone()));
+        }
+        doc.check(&self.section())?;
+        let key = self
+            .keys
+            .iter()
+            .find(|k| k.id == a.passkey)
+            .ok_or(TrustError::UnknownKey)?;
+        let terms = Terms::new("grant.approve")
+            .with("person", key.person.to_string())
+            .with("folder", doc.text())
+            .with("minutes", minutes.to_string());
+        self.signer(&a.passkey, &terms.text(), &a.nonce, &a.assertion)?;
+        Ok(())
+    }
+
+    /// Every path on the owner's lists that is in force, with the folder it was at the console, if any.
+    #[must_use]
+    pub fn listed_folders(&self) -> BTreeMap<String, Option<Pin>> {
+        let all = self
+            .in_force
+            .accounts
+            .values()
+            .flat_map(|g| g.folders.keys());
+        all.map(|p| (p.clone(), self.folders.get(p).cloned()))
+            .collect()
+    }
+
+    /// The folders that the console accepted, by their paths.
+    #[must_use]
+    pub const fn pinned_folders(&self) -> &BTreeMap<String, Pin> {
+        &self.folders
+    }
+
+    /// The console accepts that these are the folders the owner means.
+    pub fn pin_folders(&mut self, pins: BTreeMap<String, Pin>) {
+        self.folders = pins;
     }
 
     /// Reads signed terms as `[key, value]` pairs, after checking who signed them and for what.
