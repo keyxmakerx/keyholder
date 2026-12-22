@@ -1870,6 +1870,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hkdf",
+ "hmac",
  "http-body-util",
  "kh-core",
  "kh-lend",

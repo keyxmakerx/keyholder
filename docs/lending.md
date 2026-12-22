@@ -13,6 +13,8 @@ How `kh-server` runs the lending core (`kh-lend`) and serves the agent API. The 
 | `KEYHOLDER_CLIENTS_FILE` | The release's `clients.json`, served by `GET /api/v1/client`. The image sets it. |
 | `KEYHOLDER_TRUSTED_PROXIES` | The reverse proxies in front of Keyholder: addresses or ranges, separated by commas, such as `10.0.0.2, 172.18.0.0/16`. Only these may say, in `X-Forwarded-For`, which machine a request came from. |
 | `KEYHOLDER_VAULT_AUDIT_FILE` | The vault's audit file, readable by Keyholder's user. Every read in it is matched with an approved loan, see [the audit match](../deploy/README.md#the-audit-match). Without it the Now page warns that reads are not checked. |
+| `KEYHOLDER_ANCHOR_URL` | The machine that keeps the outside copy of the event log, such as `http://10.0.0.9:8099`. Not this one. See [the outside copy](../deploy/README.md#the-outside-copy-of-the-event-log). |
+| `KEYHOLDER_ANCHOR_KEY_FILE` | The key shared with that machine, 64 hex digits. Set both or neither. |
 | `KEYHOLDER_UTC_OFFSET_MINUTES` | The owner's time zone, as minutes east of UTC, for a ceiling's hours. Default 0. |
 
 The broker's settings are in [broker.md](broker.md). The server refuses to start without the first two above. The host commands (`setup-code`, `recover`, `verify`, …)

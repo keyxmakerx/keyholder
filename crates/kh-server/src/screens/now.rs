@@ -206,6 +206,8 @@ struct NowPage {
     unchecked: Option<&'static str>,
     /// The standing warning while vault reads are not matched with approved loans.
     unmatched: Option<String>,
+    /// Parts of the vault's audit log that were missed, until the owner has seen them.
+    gaps: Option<String>,
     /// AI identities that can't call Keyholder until they get a new token: page and name.
     tokenless: Vec<(String, String)>,
     asks: Vec<Ask>,
@@ -287,6 +289,10 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         halt: halt_note(&app).await,
         unchecked: super::drift_unchecked(&app),
         unmatched: super::audit_unmatched(&app).await?,
+        gaps: match kh_lend::audit::unseen_gaps(&mut *pool.acquire().await?).await? {
+            g if g.is_empty() => None,
+            g => Some(crate::audit::describe(&g, offset)),
+        },
         tokenless: query::tokenless(pool, now)
             .await?
             .into_iter()
@@ -403,6 +409,7 @@ mod tests {
             halt,
             unchecked,
             unmatched: None,
+            gaps: None,
             tokenless: Vec::new(),
             unseal: None,
             asks: Vec::new(),

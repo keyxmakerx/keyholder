@@ -176,11 +176,69 @@ docker compose -f deploy/compose.yaml kill -s HUP openbao
 ```
 
 Keyholder reads the renamed file to its end first, also when it was down meanwhile. Don't empty the file in place
-(logrotate's `copytruncate`): entries can be lost, and Keyholder then alerts that part of the log was missed. That
-alone does not halt lending, and neither does restarting the vault.
+(logrotate's `copytruncate`): entries can be lost. Keyholder then alerts, and the Now page says which part was missed
+until you confirm with your passkey that you have seen it. That alone does not halt lending, and neither does
+restarting the vault.
 
 Restoring an older copy of Keyholder's database halts lending once if a key was read after the copy was made, because
 the copy has no record of those reads.
+
+### The outside copy of the event log
+
+Keyholder's event log is chained, so an edit in the middle shows. Two things a chain can't show by itself: the newest
+events cut off, or the whole log rewritten. For that, a small receiver on **another machine** keeps the log's anchors:
+event numbers and hashes, never the events. Keyholder sends one within a minute of any new event, and compares its
+whole log with every anchor at each start and once a day.
+
+Where you run it decides what it is worth. **It must not share a machine or an account with Keyholder:**
+
+- not the Keyholder host, the vault host, or a virtual machine on the same hypervisor;
+- not a machine that the Keyholder host can log in to, or that the same admin password, SSH key or Ansible user opens;
+- not a folder on a NAS that the Keyholder host mounts.
+
+A Raspberry Pi with its own login, or a small server elsewhere on your mesh, is enough. One receiver serves one
+Keyholder.
+
+1. Make the shared key once, and put the same file on both machines, readable by user 65532 only. On the Keyholder
+   host keep it outside `/data`, so a backup of the data folder doesn't carry it.
+
+   ```sh
+   openssl rand -hex 32 > anchor-key
+   sudo chown 65532:65532 anchor-key && sudo chmod 0400 anchor-key
+   ```
+
+2. On the other machine, run the receiver from the same image, by digest:
+
+   ```sh
+   docker run -d --name keyholder-anchors --init --restart unless-stopped \
+     --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+     -p <its private address>:8099:8099 \
+     -v kh-anchors:/data -v "$PWD/anchor-key:/run/anchor-key:ro" \
+     ghcr.io/keyxmakerx/keyholder@sha256:<digest> \
+     anchor-log --key-file /run/anchor-key
+   ```
+
+   Let only Keyholder reach port 8099. Plain HTTP is fine on a private network: both sides sign every message with the
+   key, and hashes are not secret.
+
+3. In Keyholder's service, set `KEYHOLDER_ANCHOR_URL` to that machine and mount the key file (both are in
+   `compose.yaml`, commented out), then restart it. Settings shows when the copy last confirmed an event.
+
+| What you see | What it means |
+| --- | --- |
+| **Lending halts**, "Keyholder's own event log is not the one it was" | Events were cut off, changed or rewritten since they were sent, or an older copy of the database was restored. The Now page says where the two differ. |
+| Alert: the outside copy can't be reached | It has been away for 15 minutes. Lending goes on, and new events are not protected until it is back. |
+| Alert: the outside copy lost an anchor | The receiver no longer has something it confirmed. Look at that machine. Lending goes on. |
+
+If you restored a backup of Keyholder yourself, the halt is expected: acknowledge it with your passkey. That starts a
+new run of anchors. The old ones stay in the receiver's file, `anchors.jsonl`, and so does the point where the new run
+began. If you did not restore anything, press "Shut it all down" and find out who can write to Keyholder's database.
+
+`keyholder verify` makes the same comparison by hand.
+
+**If you audit the receiver's file**, look at every change of `epoch`. It stays there forever, and each one must match an
+`anchor.restarted` event in Keyholder's log, whose `proof` names the passkey approval (`anchor.ack`). A new epoch without
+one means someone with the shared key started it, not an owner.
 
 ### Backups
 

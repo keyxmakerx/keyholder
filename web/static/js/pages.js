@@ -151,19 +151,21 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // The halt banner's button: "Reopen lending" after a shut-down, "Acknowledge" after vault drift. Both give
-  // access back, so both need a passkey. The action name comes from the server's own page.
-  const haltAction = $("halt-action");
-  if (haltAction) {
-    haltAction.addEventListener("click", async () => {
+  // access back, so both need a passkey. So does "I have seen this" on a missed part of the vault's log. The action
+  // name comes from the server's own page.
+  for (const name of ["halt", "gap"]) {
+    const btn = $(`${name}-action`);
+    if (!btn) continue;
+    btn.addEventListener("click", async () => {
       KH.clearError();
-      busy(haltAction, true);
+      busy(btn, true);
       try {
-        await stepUp(haltAction.dataset.action, null, {}, { box: "halt-terms", list: "halt-terms-list" });
+        await stepUp(btn.dataset.action, null, {}, { box: `${name}-terms`, list: `${name}-terms-list` });
         window.location.reload();
       } catch (e) {
         KH.showError(e);
       } finally {
-        busy(haltAction, false);
+        busy(btn, false);
       }
     });
   }

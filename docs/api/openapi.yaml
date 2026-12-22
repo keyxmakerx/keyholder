@@ -736,8 +736,16 @@ components:
             down"), `revocations_pending` (take-backs are still queued for the vault), `vault_drift`
             (the vault's policies or settings changed and no person has checked them yet), `audit_mismatch`
             (the vault's log shows something Keyholder did not approve, or can't be read, and no person has
-            checked it yet).
-          enum: [sealed, vault_unreachable, shut_down, revocations_pending, vault_drift, audit_mismatch]
+            checked it yet), `log_mismatch` (Keyholder's own event log was changed, and no person has checked
+            it yet).
+          enum:
+            - sealed
+            - vault_unreachable
+            - shut_down
+            - revocations_pending
+            - vault_drift
+            - audit_mismatch
+            - log_mismatch
         message:
           type: string
 

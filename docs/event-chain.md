@@ -45,10 +45,14 @@ Changing any part of the encoding means changing the domain string to `v2`.
 - **The chain** makes any edit, insertion, deletion or reordering visible, because every later hash changes.
   `verify` recomputes every hash.
 - **Outside anchors** catch what the chain cannot: the newest events being cut off, or the whole log being
-  rewritten. The head (`seq` and `hash`) is sent to every alert channel and the log stack, and `verify` is given
-  those copies. A log shorter than an anchor, or with a different hash at an anchor's position, fails. Keyholder
-  also notes each anchor it sends in `event_anchors`, but only copies read back from outside count against
-  someone who controls the database.
+  rewritten. The head (`seq` and `hash`) is sent to `keyholder anchor-log` on another machine, which only ever adds
+  to its file, and the whole log is compared with what it kept at every start and once a day. A log shorter than an
+  anchor, or with a different hash at an anchor's position, halts lending. Keyholder also notes each anchor it sends
+  in `event_anchors`, but only copies read back from outside count against someone who controls the database. See
+  [the outside copy](../deploy/README.md#the-outside-copy-of-the-event-log).
+- **Runs of anchors.** After a mismatch, a person's passkey (`anchor.ack`) writes `anchor.restarted` and starts a new
+  run (`epoch`) from the current log. The receiver marks where it began and keeps the earlier runs. Anchors of an
+  earlier run count up to that point; a new run that the log has no signed `anchor.restarted` for is a mismatch.
 
 ## Writing events
 
