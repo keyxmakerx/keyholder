@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use kh_core::desk::{self, Answer, Ask, Begin, Refused};
 use kh_lend::BrokerAsk;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -18,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::api::{ApiError, lend_error};
 use crate::config::BrokerConfig;
-use crate::web::AppState;
+use crate::web::{AppState, client};
 
 /// How long the broker may take to ask, and to take its answer.
 const EXCHANGE_WITHIN: Duration = Duration::from_secs(10);
@@ -125,11 +126,7 @@ fn lending(app: &AppState) -> Result<&Arc<dyn crate::lending::Lending>, ApiError
 }
 
 async fn begin(app: &AppState, b: Begin) -> Result<Answer, ApiError> {
-    // Only the socket address counts here for now: the forwarding headers follow.
-    let caller = kh_lend::Caller {
-        ip: b.peer,
-        known: true,
-    };
+    let caller = client::caller(b.peer, &forwarded(&b.forwarded)?, &app.cfg.trusted_proxies);
     let identity = crate::api::identify(app, caller, Some(b.token.expose())).await?;
     let ask = BrokerAsk {
         loan: &b.loan,
@@ -143,6 +140,20 @@ async fn begin(app: &AppState, b: Begin) -> Result<Answer, ApiError> {
         .await
         .map_err(lend_error)?;
     Ok(Answer::Go(Box::new(grant)))
+}
+
+/// The forwarding headers the broker saw, so that a token is bound to the same machine as on the
+/// main API. One that does not read back is refused: left out, it would change who seems to call.
+fn forwarded(pairs: &[(String, String)]) -> Result<HeaderMap, ApiError> {
+    let mut out = HeaderMap::new();
+    for (name, value) in pairs {
+        let (Ok(name), Ok(value)) = (name.parse::<HeaderName>(), value.parse::<HeaderValue>())
+        else {
+            return Err(ApiError::bad("a forwarding header is malformed"));
+        };
+        out.append(name, value);
+    }
+    Ok(out)
 }
 
 fn refused(e: &ApiError) -> Refused {
