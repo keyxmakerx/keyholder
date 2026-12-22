@@ -261,7 +261,8 @@ in the root process, and the agent's socket, gets a fuzz target.
 ## Running it
 
 1. The helper asks Keyholder to record the start. Keyholder refuses if the identity is paused, everything is shut
-   down, the vault's log shows a use that nobody approved, or the run isn't approved. No recorded start, no run.
+   down, the vault's log shows a use that nobody approved, its event log doesn't match the copy outside, or the run
+   isn't approved. No recorded start, no run.
 2. It checks the account and the program again. The file, and every folder on its real path, must belong to root and be
    writable by nobody else, counting POSIX ACLs as well as mode bits. Programs on network or FUSE file systems, or on
    one the account can mount, are refused. The SHA-256 must match the run document.

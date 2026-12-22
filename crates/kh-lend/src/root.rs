@@ -285,6 +285,15 @@ async fn not_stopped(conn: &mut SqliteConnection) -> Result<(), LendError> {
     if shut {
         return Err(LendError::Halted(Halt::ShutDown));
     }
+    // Without a log that can be trusted, nobody can say what was run.
+    let log: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM anchor_state WHERE halted_at IS NOT NULL)",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if log {
+        return Err(LendError::Halted(Halt::LogMismatch));
+    }
     if crate::audit::halted_by_finding(conn).await? {
         return Err(LendError::Halted(Halt::AuditMismatch));
     }

@@ -555,23 +555,31 @@ async fn pausing_and_shutting_down_stop_the_next_run() {
 }
 
 #[tokio::test]
-async fn a_use_of_the_vault_that_nobody_approved_stops_root_too() {
-    let w = World::new().await;
-    let approved = w.asked().await;
-    w.approve(approved).await.unwrap();
-    let waiting = w.asked().await;
-    let mut tx = w.lender.store().begin_write().await.unwrap();
-    sqlx::query("INSERT INTO audit_findings (at, kind, what) VALUES (1, 'read', 'a key')")
-        .execute(tx.conn())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    let stopped = |r: Result<(), LendError>| {
-        assert!(matches!(r, Err(LendError::Halted(Halt::AuditMismatch))));
-    };
-    stopped(w.lender.root_start(w.host, approved).await);
-    stopped(w.approve(waiting).await.map(|_| ()));
-    stopped(w.send(&w.restart()).await.map(|_| ()));
+async fn logs_that_do_not_match_stop_root_too() {
+    for (what, halt) in [
+        (
+            "INSERT INTO audit_findings (at, kind, what) VALUES (1, 'read', 'a key')",
+            Halt::AuditMismatch,
+        ),
+        (
+            "UPDATE anchor_state SET halted_at = 1, finding = 'x', next_epoch = 2, next_from = 1",
+            Halt::LogMismatch,
+        ),
+    ] {
+        let w = World::new().await;
+        let approved = w.asked().await;
+        w.approve(approved).await.unwrap();
+        let waiting = w.asked().await;
+        let mut tx = w.lender.store().begin_write().await.unwrap();
+        sqlx::query(what).execute(tx.conn()).await.unwrap();
+        tx.commit().await.unwrap();
+        let stopped = |r: Result<(), LendError>| {
+            assert!(matches!(r, Err(LendError::Halted(h)) if h == halt), "{r:?}");
+        };
+        stopped(w.lender.root_start(w.host, approved).await);
+        stopped(w.approve(waiting).await.map(|_| ()));
+        stopped(w.send(&w.restart()).await.map(|_| ()));
+    }
 }
 
 #[tokio::test]
