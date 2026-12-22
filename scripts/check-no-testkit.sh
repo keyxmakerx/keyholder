@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # kh-testkit carries a software passkey. It must never be a normal or build dependency of a shipped
-# binary (kh-server, kh-cli), or it would be an approval bypass. Dev-dependencies are fine.
+# binary (kh-server, kh-cli, kh-broker), or it would be an approval bypass. Dev-dependencies are fine.
 set -euo pipefail
-pkgs=(-p kh-server -p kh-cli)
+pkgs=(-p kh-server -p kh-cli -p kh-broker)
 # Whole trees first: a pipe into grep -q could kill cargo tree with SIGPIPE and, under pipefail,
 # turn a match into a miss.
 full=$(cargo tree --locked "${pkgs[@]}" --prefix none)
