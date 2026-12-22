@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>{{ title }} · Keyholder</title>
+<link rel="stylesheet" href="/static/css/keyholder.css">
+<script src="/static/js/theme.js" defer></script>
+</head>
+<body>
+<main class="kh-page kh-page--narrow">
+  <h1>{{ title }}</h1>
+  {% if !text.is_empty() %}<p>{{ text }}</p>{% endif %}
+  <div class="kh-row"><a class="kh-btn kh-btn--solid" href="/">Go to Keyholder</a></div>
+</main>
+</body>
+</html>

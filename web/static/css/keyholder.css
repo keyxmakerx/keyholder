@@ -44,22 +44,27 @@
 :root {
   color-scheme: light dark;
 
+  /*
+   * Contrast (tests/web/check_static.py checks these pairs, light and dark): text is at least 7:1 on every surface
+   * it sits on, and the edge of anything you can press or type in is at least 3:1.
+   */
+
   /* Surfaces */
   --kh-bg:        light-dark(#fbf8f5, #100d0b);
   --kh-surface:   light-dark(#ffffff, #1a1512);
   --kh-sunk:      light-dark(#f3ece5, #241d18);
-  --kh-line:      light-dark(#e6dcd3, #33291f);
-  --kh-line-firm: light-dark(#cbbdb1, #4a3d32);
+  --kh-line:      light-dark(#d9ccc0, #43372b);
+  --kh-line-firm: light-dark(#8a7a6d, #85735f);
 
   /* Text */
   --kh-ink:   light-dark(#1b1410, #f4ece6);
   --kh-body:  light-dark(#3f3530, #cfc3bb);
-  --kh-muted: light-dark(#6f6158, #a09187);
+  --kh-muted: light-dark(#54473f, #bdb0a6);
 
   /* The one accent: "needs you" */
-  --kh-accent:      light-dark(#c2410c, #ff8a3d);
+  --kh-accent:      light-dark(#983006, #ff9a57);
   --kh-accent-soft: light-dark(#fdeadd, #2e1a0d);
-  --kh-accent-line: light-dark(#f2b48c, #7a3a12);
+  --kh-accent-line: light-dark(#c4622c, #b0602c);
   --kh-on-accent:   light-dark(#ffffff, #1a0e05);
 
   /* Solid neutral for primary actions (Approve is not orange) */
@@ -257,7 +262,11 @@ pre {
 .kh-btn--big { min-height: 56px; font-size: var(--kh-t-lg); padding: 0 var(--kh-s5); border-radius: var(--kh-r2); }
 .kh-btn--block { width: 100%; }
 .kh-btn--small { min-height: 36px; padding: 0 var(--kh-s3); font-size: var(--kh-t-sm); }
-.kh-btn:disabled, .kh-btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+/* Off, but still readable: no fading, a dashed edge and no fill of its own. */
+.kh-btn:disabled, .kh-btn[aria-disabled="true"] {
+  background: var(--kh-sunk); border: 1px dashed var(--kh-line-firm); color: var(--kh-muted);
+  cursor: not-allowed;
+}
 
 /* Shut it all down: a hold button on every page (JS adds the hold). */
 .kh-halt {
@@ -496,6 +505,7 @@ select, textarea {
   background: var(--kh-surface);
   color: var(--kh-ink);
 }
+::placeholder { color: var(--kh-muted); opacity: 1; }
 textarea { resize: vertical; min-height: 88px; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--kh-ink); width: 20px; height: 20px; margin: 2px 0 0; flex: none; }
