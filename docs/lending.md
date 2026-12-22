@@ -36,8 +36,9 @@ fails if one appears in an answer.
 and bearer tokens before the UI. Bodies are JSON with no unknown fields, at most 16 KiB, read by the API itself
 so every failure keeps the contract's error shape. Every answer is `Cache-Control: no-store`.
 
-An address gets 600 calls a minute. After 20 calls with a missing or unknown token in 10 minutes, every call
-from it gets `429` until the window passes. Behind a reverse proxy the address is the proxy's, unless
+A token gets 600 calls a minute, and as many again through the broker. After 20 calls with a missing or refused token
+in 10 minutes, an address gets `429` for the next ones until the window passes. A good token from that address keeps
+working, because programs on one machine or behind one router share it. Behind a reverse proxy the address is the proxy's, unless
 `KEYHOLDER_TRUSTED_PROXIES` names it.
 
 ### Agent tokens
