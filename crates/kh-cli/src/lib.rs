@@ -26,6 +26,7 @@ pub mod error;
 pub mod output;
 pub mod secret;
 pub mod secretlike;
+pub mod sudo;
 pub mod transport;
 pub mod wait;
 

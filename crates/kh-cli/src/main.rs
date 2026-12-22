@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
 use kh_cli::wait::Waited;
-use kh_cli::{Error, broker, duration, output};
+use kh_cli::{Error, broker, duration, output, sudo};
 use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
@@ -91,6 +91,15 @@ enum Cmd {
         /// What git asks: get, store or erase.
         action: String,
     },
+    /// Ask to run something as root on this machine: one of the owner's tasks, or with --once an exact command.
+    /// The owner approves each run. You get its exit code, never its output.
+    #[command(after_help = "Examples:\n  \
+        kh sudo restart-site unit=nginx.service --why 'The new site config is in place'\n  \
+        kh sudo --once --file conf=./app.conf --why '…' -- /usr/bin/install -m 644 {conf} /etc/app/app.conf\n\n\
+        Exit codes: the command's own if it ran. 120 refused, 121 declined, 122 not approved in time, 123 the\n\
+        helper or Keyholder failed (nothing ran in any of these), 124 it ran but was ended, or its result isn't\n\
+        known. With --json, one object on standard output says which it was.")]
+    Sudo(SudoCmd),
     /// Give a loan back early.
     Return {
         /// The loan id, l_….
@@ -126,6 +135,25 @@ struct SendCmd {
     /// Also show the answer's headers, on standard error.
     #[arg(short = 'i', long)]
     include: bool,
+}
+
+#[derive(Args, Debug)]
+struct SudoCmd {
+    /// The task's name and its inputs as name=value. With --once: -- and then the program's whole path and its
+    /// arguments, where {name} stands for a file given with --file.
+    #[arg(required = true, value_name = "TASK")]
+    words: Vec<String>,
+    /// Ask for one exact command. Only if the owner allows this identity to.
+    #[arg(long)]
+    once: bool,
+    /// An input file, as name=path. The owner sees all of it, and the command gets a copy. May be repeated.
+    #[arg(long = "file", value_name = "NAME=PATH")]
+    files: Vec<String>,
+    /// Why, in at least 15 characters. Shown to the owner as your claim.
+    #[arg(long)]
+    why: String,
+    #[arg(long, hide = true)]
+    socket: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -209,10 +237,22 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
                 )));
             }
         }
+        // The helper on this machine takes this, not Keyholder, and it goes by the account. So no token is needed.
+        Cmd::Sudo(s) => {
+            check_text(TextField::Reason, &s.why)?;
+            let ask = sudo::ask(&sudo::Asked {
+                words: &s.words,
+                once: s.once,
+                files: &s.files,
+                why: &s.why,
+            })?;
+            return Ok(sudo::run(&ask, s.socket.clone(), cli.json));
+        }
         _ => {}
     }
     let api = connect(&cli)?;
     match &cli.cmd {
+        Cmd::Sudo(_) => Ok(0),
         Cmd::Whoami => {
             show_value(cli.json, &api.whoami()?);
             Ok(0)

@@ -230,6 +230,17 @@ impl Resp {
     }
 }
 
+/// Where `path` is reached. The clients here speak no TLS, so a test with an `https` origin has a front on that port
+/// which also passes plain connections on.
+fn address(base: &Url, path: &str) -> anyhow::Result<Url> {
+    let mut url = base.join(path)?;
+    if url.scheme() == "https" {
+        let set = url.set_scheme("http");
+        anyhow::ensure!(set.is_ok(), "no plain address for {url}");
+    }
+    Ok(url)
+}
+
 /// A browser: keeps the session cookie and the page's CSRF token, and sends the configured
 /// `Origin` on every change.
 #[derive(Debug)]
@@ -289,7 +300,9 @@ impl Browser {
     }
 
     fn req(&self, method: Method, path: &str) -> anyhow::Result<reqwest::RequestBuilder> {
-        let mut b = self.http.request(method.clone(), self.base.join(path)?);
+        let mut b = self
+            .http
+            .request(method.clone(), address(&self.base, path)?);
         if method != Method::GET {
             b = b.header(header::ORIGIN, self.base.origin().ascii_serialization());
             if let Some(t) = &self.csrf {
@@ -640,7 +653,7 @@ impl Agent {
     ) -> anyhow::Result<Resp> {
         let mut rb = self
             .http
-            .request(method, self.base.join(path)?)
+            .request(method, address(&self.base, path)?)
             .bearer_auth(&self.token);
         if let Some(b) = body {
             rb = rb.json(b);

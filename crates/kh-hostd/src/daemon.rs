@@ -1,0 +1,166 @@
+//! The service itself: starts clean, listens for agents, and looks after things now and then.
+
+use crate::account;
+use crate::netproc::{NetProcess, Source};
+use crate::records::Records;
+use crate::run::Runner;
+use crate::service::{Service, clear_inputs};
+use crate::trust::TrustFile;
+use kh_core::root::talk::SOCKET;
+use std::collections::BTreeMap;
+use std::fs::{self, DirBuilder, Permissions};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How often the policy is fetched when nobody asks for anything.
+const TICK: Duration = Duration::from_secs(60);
+/// How many connections may be open at once, over all accounts.
+const MOST: usize = 64;
+/// The account of the network process.
+pub const NET_ACCOUNT: &str = "kh-hostd-net";
+
+/// Where things are on this machine.
+#[derive(Debug, Clone)]
+pub struct Place {
+    /// What must survive a restart. Only root can open it.
+    pub state: PathBuf,
+    /// The socket for agents.
+    pub socket: PathBuf,
+    /// The network process's program.
+    pub net_program: PathBuf,
+    /// Its uid and gid, or `None` to run it as the caller, which only a test without root does.
+    pub net_ids: Option<(u32, u32)>,
+    /// Whether Keyholder may be on this very machine. Only in a test.
+    pub beside_keyholder: bool,
+}
+
+impl Place {
+    /// Where an installed helper has them. The network process's program is beside this one.
+    ///
+    /// # Errors
+    ///
+    /// The network process's account is missing.
+    pub fn installed() -> io::Result<Self> {
+        let ids = account::numbers(NET_ACCOUNT).map_err(io::Error::other)?;
+        Ok(Self {
+            state: "/var/lib/kh-hostd".into(),
+            socket: SOCKET.into(),
+            net_program: std::env::current_exe()?.with_file_name("kh-hostd-net"),
+            net_ids: Some(ids),
+            beside_keyholder: false,
+        })
+    }
+
+    /// What this machine trusts.
+    #[must_use]
+    pub fn trust(&self) -> TrustFile {
+        TrustFile::new(self.state.join("trust.json"))
+    }
+
+    /// The file with Keyholder's address and the machine's token.
+    #[must_use]
+    pub fn connect(&self) -> PathBuf {
+        self.state.join("connect.json")
+    }
+
+    /// The way to the Keyholder that this machine was added to.
+    #[must_use]
+    pub fn net(&self) -> NetProcess {
+        self.net_to(Source::File(self.connect()))
+    }
+
+    /// The way to a given Keyholder.
+    #[must_use]
+    pub fn net_to(&self, to: Source) -> NetProcess {
+        NetProcess::new(self.net_program.clone(), self.net_ids, to)
+    }
+
+    /// The machine's records.
+    ///
+    /// # Errors
+    ///
+    /// The folder can't be made, or isn't root's alone.
+    pub fn records(&self) -> io::Result<Records> {
+        Records::open(&self.state)
+    }
+}
+
+/// The socket that any account may connect to. Who it is gets checked on each connection.
+fn listen(at: &Path) -> io::Result<UnixListener> {
+    if let Some(dir) = at.parent() {
+        DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
+    }
+    match fs::remove_file(at) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let l = UnixListener::bind(at)?;
+    fs::set_permissions(at, Permissions::from_mode(0o666))?;
+    Ok(l)
+}
+
+/// Runs the service, with programs under `runner`. Only comes back if it can't.
+///
+/// # Errors
+///
+/// Something that it needs isn't there. Then nothing can be run as root through it.
+pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
+    runner.clear()?;
+    clear_inputs(Path::new("/run/kh-hostd/in"))?;
+    let records = place.records()?;
+    records.recover()?;
+    let service = Arc::new(Service {
+        net: place.net(),
+        trust: place.trust(),
+        records,
+        runner,
+        running: Mutex::new(()),
+        busy: Mutex::new(BTreeMap::new()),
+    });
+    let ticker = service.clone();
+    std::thread::Builder::new().spawn(move || {
+        loop {
+            ticker.tick();
+            std::thread::sleep(TICK);
+        }
+    })?;
+    let open = Arc::new(AtomicUsize::new(0));
+    for s in listen(&place.socket)?.incoming() {
+        let s = match s {
+            Ok(s) => s,
+            Err(e) => {
+                // Such as too many open files. It passes, and spinning wouldn't help.
+                eprintln!("kh-hostd: a connection could not be taken: {e}");
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        if open.fetch_add(1, Ordering::SeqCst) >= MOST {
+            open.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let (service, count) = (service.clone(), Count(open.clone()));
+        let begun = std::thread::Builder::new().spawn(move || {
+            service.serve(s);
+            drop(count);
+        });
+        if let Err(e) = begun {
+            eprintln!("kh-hostd: a request could not be taken: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// One open connection. Counted back even if its thread never began, or broke.
+struct Count(Arc<AtomicUsize>);
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
