@@ -265,6 +265,17 @@ prefixed_id!(
     "t_"
 );
 
+prefixed_id!(
+    /// A machine with a root helper.
+    HostId,
+    "h_"
+);
+prefixed_id!(
+    /// One request to run something as root.
+    RootRunId,
+    "x_"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

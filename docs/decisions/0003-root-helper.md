@@ -366,10 +366,9 @@ Tested on Ubuntu 24.04 on 2026-12-21, with stand-in files:
 | Start a `#!` script from a close-on-exec handle through `/proc/self/fd` | fails: the interpreter can't open it |
 | The same through `/proc/<helper pid>/fd` | runs. `$0` is that path, so a script can't rely on its own name |
 | A process whose live groups differ from its account's, over a Unix socket | `SO_PEERGROUPS` shows the live groups |
-| `sudo -n -l -U <account>`, sudo 1.9.15 | exits 0 whether or not the account has sudo, so the helper must match the text, in the C locale. Anything unexpected counts as "has sudo" |
+| `sudo -n -l -U <account>`, sudo 1.9.15 and sudo-rs 0.2.13 (Ubuntu 26.04's package) | both exit 0 whether or not the account has sudo, and both print `User <account> is not allowed to run sudo on <host>.` when it has none. With a broken sudoers file both still print that line, with an error on standard error. So only that exact line with no error counts as "no sudo"; anything else counts as "has sudo" |
 
-sudo-rs documents the same `-l -U` options. Its exact wording is not tested yet. It must be before `kh-hostd`
-merges, and an unknown wording counts as "has sudo".
+sudo-rs before `-l` was added prints an error instead, which counts as "has sudo".
 
 ## Alternatives
 
