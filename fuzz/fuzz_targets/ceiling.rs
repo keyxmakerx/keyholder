@@ -57,6 +57,9 @@ fuzz_target!(|i: Input| {
         allow_ssh: i.allow_ssh,
         allow_admin: i.allow_admin,
         hours: i.hours.and_then(|(s, e)| Hours::new(s, e)),
+        // The broker applies these. This check does not read them.
+        max_requests_per_hour: None,
+        max_refusals_per_hour: None,
     };
     let asked = match i.existing {
         Some(k) => Asked::Existing(k.map(|(id, f, k, t, admin, canary)| KeyFacts {
