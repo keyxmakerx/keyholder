@@ -1,9 +1,9 @@
-//! The four step-ups for root. A machine's helper checks each of these signatures itself, so they are for owners
+//! The step-ups for root and for folders on a machine. A machine's helper checks each of these signatures itself, so they are for owners
 //! only, always need the passkey's PIN or fingerprint, and name nothing in their terms that a helper can't know.
 
 use std::collections::BTreeMap;
 
-use kh_core::id::{HostId, RootRunId};
+use kh_core::id::{FolderLoanId, HostId, RootRunId};
 use kh_lend::LendError;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -308,6 +308,87 @@ impl StepUpAction for RootApprove {
             let id = run_id(ctx.subject.as_deref())?;
             lending(ctx)?
                 .root_approve_in(tx, id, ctx.person, proof_id)
+                .await
+                .map_err(root_error)?;
+            Ok(json!({ "request": id.to_string(), "state": "approved" }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            lending(ctx)?.root_decided();
+            Ok(reply)
+        })
+    }
+}
+
+/// Approve one folder loan, for as long as was asked or less.
+#[derive(Debug)]
+pub struct FolderApprove;
+
+fn folder_id(s: Option<&str>) -> AppResult<FolderLoanId> {
+    s.and_then(|s| FolderLoanId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+fn minutes(input: &Value) -> AppResult<u32> {
+    input
+        .get("minutes")
+        .and_then(Value::as_u64)
+        .and_then(|m| u32::try_from(m).ok())
+        .ok_or_else(|| AppError::bad("For how many minutes?"))
+}
+
+impl StepUpAction for FolderApprove {
+    fn name(&self) -> &'static str {
+        kh_lend::FOLDER_APPROVE_ACTION
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        Ok((
+            Some(folder_id(subject.as_deref())?.to_string()),
+            json!({ "minutes": minutes(&input)? }),
+        ))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = folder_id(ctx.subject.as_deref())?;
+            let minutes = minutes(&ctx.input)?;
+            let (_, doc) = lending(ctx)?
+                .folder_approvable(conn, id, minutes)
+                .await
+                .map_err(root_error)?;
+            Ok(vec![
+                ("folder", doc.text()),
+                ("minutes", minutes.to_string()),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let id = folder_id(ctx.subject.as_deref())?;
+            lending(ctx)?
+                .folder_approve_in(tx, id, minutes(&ctx.input)?, ctx.person, proof_id)
                 .await
                 .map_err(root_error)?;
             Ok(json!({ "request": id.to_string(), "state": "approved" }))

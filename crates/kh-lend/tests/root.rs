@@ -134,6 +134,7 @@ impl World {
                 identity: bot,
                 tasks: ["restart".into(), "install-conf".into()].into(),
                 one_off: true,
+                folders: BTreeMap::new(),
             },
         )]
         .into();

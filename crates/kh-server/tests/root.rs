@@ -256,6 +256,109 @@ async fn a_run_is_signed_by_the_owner_and_checked_by_the_machine() {
 }
 
 #[tokio::test]
+async fn a_folder_is_lent_for_the_minutes_the_owner_signed_and_taken_back() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let other = w.machine("db").await;
+    w.sign_policy(&m, false).await;
+    let section = m.section().await.unwrap();
+    let ask = async |doc: &kh_core::root::folder::FolderDoc| {
+        let body = json!({ "folder": doc.text(), "reason": WHY });
+        m.api.post("/api/v1/root/folders", &body).await.unwrap()
+    };
+    let doc = m.folder(&section, "agent", "/srv/projects/site").unwrap();
+    let id = doc.id.to_string();
+    assert_eq!(
+        ask(&doc).await.ok_json().unwrap(),
+        json!({ "id": id, "state": "pending", "order": "wait" })
+    );
+    let outside = m.folder(&section, "agent", "/srv/other").unwrap();
+    assert_eq!(ask(&outside).await.status, StatusCode::FORBIDDEN);
+
+    let path = format!("/api/v1/root/folders/{id}");
+    let post = async |part: &str, body: Value| {
+        m.api
+            .post(&format!("{path}/{part}"), &body)
+            .await
+            .unwrap()
+            .status
+    };
+    assert_eq!(post("start", json!({})).await, StatusCode::CONFLICT);
+    // More minutes than were asked for can't be approved, nor none.
+    for minutes in [json!({ "minutes": 61 }), json!({ "minutes": 0 }), json!({})] {
+        assert!(
+            w.owner
+                .step_up("grant.approve", Some(&id), minutes, None)
+                .await
+                .is_err()
+        );
+    }
+    let (_, r) = w
+        .owner
+        .step_up("grant.approve", Some(&id), json!({ "minutes": 30 }), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let v = m
+        .api
+        .get(&format!("{path}?wait=5"))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!((&v["order"], &v["minutes"]), (&json!("lend"), &json!(30)));
+    let own = |minutes: u32| {
+        Terms::new("grant.approve")
+            .with("person", m.answer.passkeys[0].person.to_string())
+            .with("folder", doc.text())
+            .with("minutes", minutes.to_string())
+            .text()
+    };
+    verify(&m, &own(30), &v["proof"]).unwrap();
+    // Keyholder can't stretch the time: the number is signed.
+    assert!(verify(&m, &own(60), &v["proof"]).is_err());
+
+    assert_eq!(
+        other.api.get(&path).await.unwrap().status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        w.agent.get(&path).await.unwrap().status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(post("start", json!({})).await, StatusCode::OK);
+    for bad in [
+        json!({ "state": "opened", "extra": 1 }),
+        json!({ "state": "closed" }),
+        json!({ "state": "open" }),
+    ] {
+        assert_eq!(post("report", bad).await, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        post("report", json!({ "state": "opened" })).await,
+        StatusCode::OK
+    );
+    let bad = m.api.get(&format!("{path}?known=end")).await.unwrap();
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    // Nothing new, so it waits its second and says the same.
+    let v = m
+        .api
+        .get(&format!("{path}?wait=1&known=lend"))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(v["order"], "lend");
+    let ended = json!({ "state": "ended", "why": "time_up", "handed_over": 2, "programs_ended": 0, "linked_outside": 0, "not_found": 0 });
+    assert_eq!(post("report", ended).await, StatusCode::OK);
+    let v = m.api.get(&path).await.unwrap().ok_json().unwrap();
+    assert_eq!(v["order"], "end");
+    for k in ["grant.approved", "grant.opened", "grant.ended"] {
+        assert_eq!(w.events(k).await, 1, "{k}");
+    }
+}
+
+#[tokio::test]
 async fn a_code_works_once_and_only_for_who_knows_it() {
     let mut w = world().await;
     let code = w.code("web").await;

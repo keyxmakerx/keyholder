@@ -275,6 +275,11 @@ prefixed_id!(
     RootRunId,
     "x_"
 );
+prefixed_id!(
+    /// One request for a folder on a machine, and the loan it becomes.
+    FolderLoanId,
+    "g_"
+);
 
 #[cfg(test)]
 mod tests {

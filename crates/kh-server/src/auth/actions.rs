@@ -34,6 +34,7 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &crate::root::actions::HostTrust,
     &crate::root::actions::RootPolicy,
     &crate::root::actions::RootApprove,
+    &crate::root::actions::FolderApprove,
 ];
 
 pub fn find(name: &str) -> Option<&'static dyn StepUpAction> {

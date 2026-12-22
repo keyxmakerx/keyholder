@@ -382,7 +382,8 @@ pub fn clean_path(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-fn under(path: &str, dir: &str) -> bool {
+/// Whether a clean path is this folder or inside it.
+pub(crate) fn under(path: &str, dir: &str) -> bool {
     path.strip_prefix(dir)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
