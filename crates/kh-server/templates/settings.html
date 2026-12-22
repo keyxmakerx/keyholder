@@ -57,6 +57,67 @@
   </form>
 </section>
 
+<section class="kh-stack" aria-labelledby="al-h" id="alerts">
+  <div class="kh-panel__head">
+    <h2 id="al-h">Alert channels</h2>
+    <span class="kh-small kh-muted">Every alert goes to every channel.</span>
+  </div>
+  {% if channels.is_empty() %}
+  <div class="kh-flag"><p>There is no channel, so no alert can reach you.</p></div>
+  {% else %}
+  <div class="kh-table-wrap">
+    <table class="kh-table" id="channels">
+      <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Where</th><th scope="col">Last message</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
+      <tbody>
+      {% for ch in channels %}
+        <tr{% if ch.status == "failed" || ch.status == "unreadable" %} class="kh-needs"{% endif %}>
+          <th scope="row">{{ ch.name }}</th>
+          <td>{{ ch.kind }}</td>
+          <td class="kh-mono">{{ ch.url }}</td>
+          <td>{% if ch.status == "ok" %}<span class="kh-status">Arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">Failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span class="kh-muted">Not sent</span>{% endif %}</td>
+          <td>
+            {% if owner %}
+            <div class="kh-row">
+              <form method="post" action="/settings/alerts/test">
+                <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+                <button type="submit" class="kh-btn kh-btn--small">Send a test<span class="kh-visually-hidden"> to {{ ch.name }}</span></button>
+              </form>
+              <button type="button" class="kh-btn kh-btn--small kh-btn--quiet remove-channel" data-id="{{ ch.id }}">Remove<span class="kh-visually-hidden"> {{ ch.name }}</span></button>
+            </div>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% if owner && can_add_channel %}
+  <form id="add-channel" class="kh-panel kh-stack" autocomplete="off">
+    <h3 class="kh-h3">Add a channel</h3>
+    <fieldset>
+      <legend>Kind</legend>
+      <div class="kh-choices">
+        <label class="kh-choice"><span class="kh-choice__top"><input type="radio" name="kind" value="webhook" checked> Webhook</span><small>Discord, Slack or any JSON receiver</small></label>
+        <label class="kh-choice"><span class="kh-choice__top"><input type="radio" name="kind" value="ntfy"> ntfy topic</span><small>A topic on your own ntfy server</small></label>
+      </div>
+    </fieldset>
+    <div class="kh-field">
+      <label for="ch-name">Channel name</label>
+      <input type="text" id="ch-name" required maxlength="64" placeholder="My phone">
+    </div>
+    <div class="kh-field">
+      <label for="ch-url">URL</label>
+      <input type="url" id="ch-url" required maxlength="2000" class="kh-mono" spellcheck="false" placeholder="https://ntfy.example.internal/keyholder">
+      <p class="kh-hint">Use https. Plain http is accepted only to a private IP address. The URL is stored encrypted and never shown again in full.</p>
+    </div>
+    <div class="kh-row"><button type="submit" class="kh-btn" id="add-channel-btn">Add channel with passkey</button></div>
+  </form>
+  {% elif owner %}
+  <p class="kh-small kh-muted">A channel can't be added without a vault: its URL is encrypted with a key from the vault token.</p>
+  {% endif %}
+</section>
+
 <section class="kh-stack" aria-labelledby="rc-h">
   <h2 id="rc-h">Recovery code</h2>
   <p>Make a new recovery code. The old one stops working.</p>

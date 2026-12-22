@@ -32,6 +32,7 @@ document.addEventListener("DOMContentLoaded", () => {
         list.append(row);
       }
       box.hidden = false;
+      box.scrollIntoView({ block: "nearest" });
     }
     const credential = await KH.get(start.options);
     const finish = { action, ceremony: start.ceremony, credential };
@@ -798,6 +799,37 @@ document.addEventListener("DOMContentLoaded", () => {
         KH.clearError();
         try {
           const r = await stepUp("passkey.remove", btn.dataset.id);
+          window.location.assign(r.next);
+        } catch (e) {
+          KH.showError(e);
+        }
+      });
+    }
+    // The URL is a secret: only its server is in the signed terms, and the URL goes in the finish.
+    const addChannel = $("add-channel");
+    if (addChannel) {
+      addChannel.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        KH.clearError();
+        const btn = $("add-channel-btn");
+        busy(btn, true);
+        try {
+          const value = $("ch-url").value.trim();
+          const kind = addChannel.querySelector('input[name="kind"]:checked').value;
+          const r = await stepUp("alerts.add", null, { kind, name: $("ch-name").value, server: new URL(value).origin }, { value });
+          window.location.assign(r.next);
+        } catch (e) {
+          KH.showError(e);
+        } finally {
+          busy(btn, false);
+        }
+      });
+    }
+    for (const btn of document.querySelectorAll(".remove-channel")) {
+      btn.addEventListener("click", async () => {
+        KH.clearError();
+        try {
+          const r = await stepUp("alerts.remove", btn.dataset.id);
           window.location.assign(r.next);
         } catch (e) {
           KH.showError(e);

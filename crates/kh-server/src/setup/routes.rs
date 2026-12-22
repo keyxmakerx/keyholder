@@ -12,7 +12,7 @@ use serde_json::json;
 use time::Duration;
 
 use super::{CodeError, Progress, redeem_code};
-use crate::alerts::{self, ChannelKind};
+use crate::alerts::{self, ChannelKind, ChannelView};
 use crate::auth::people;
 use crate::auth::routes::FinishRegistration;
 use crate::db::settings;
@@ -306,16 +306,6 @@ async fn owner_finish(
     Ok(resp)
 }
 
-#[derive(Debug)]
-pub struct ChannelView {
-    pub id: String,
-    pub kind: String,
-    pub name: String,
-    pub url: String,
-    /// `ok`, `failed` or `untested`.
-    pub status: &'static str,
-}
-
 #[derive(Template)]
 #[template(path = "setup_alerts.html")]
 struct AlertsPage {
@@ -337,18 +327,7 @@ async fn render_alerts(
     let channels = alerts::list(app.store.pool(), app.alert_key.as_ref())
         .await?
         .into_iter()
-        .map(|c| ChannelView {
-            url: c.safe_url(),
-            status: match c.last_test_ok {
-                _ if !c.readable() => "unreadable",
-                Some(true) => "ok",
-                Some(false) => "failed",
-                None => "untested",
-            },
-            id: c.id,
-            kind: c.kind,
-            name: c.name,
-        })
+        .map(ChannelView::from)
         .collect();
     page(&AlertsPage {
         c: Chrome::new("Set up alerts", "setup-alerts", s),
@@ -400,8 +379,7 @@ async fn alerts_add(
         Err(e) => return render_alerts(&app, &s, p, None, Some(e.into())).await,
     };
     let Some(key) = app.alert_key.as_ref() else {
-        let msg = "Keyholder needs its vault token to store a channel: the URL is encrypted with a key from it.";
-        return render_alerts(&app, &s, p, None, Some(msg.into())).await;
+        return render_alerts(&app, &s, p, None, Some(alerts::NO_KEY.into())).await;
     };
     let mut tx = app.store.begin_write().await?;
     let id = alerts::add(tx.conn(), key, kind, &name, &url).await?;
@@ -430,25 +408,13 @@ async fn alerts_test(
         Ok(v) => v,
         Err(r) => return Ok(r),
     };
-    let ch = alerts::get(app.store.pool(), app.alert_key.as_ref(), &f.id)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let result = alerts::send(
-        &app.http,
-        &ch,
-        "Keyholder test alert",
+    let (name, result) = alerts::test(
+        &app,
+        person,
+        &f.id,
         "This is a test from the Keyholder setup wizard. Real alerts will look like this.",
     )
-    .await;
-    alerts::record_test(app.store.pool(), &ch.id, result.is_ok()).await?;
-    app.store
-        .append_event(ev(
-            "alerts.test_sent",
-            Actor::Person(person),
-            Some(ch.id.clone()),
-            json!({ "ok": result.is_ok() }),
-        ))
-        .await?;
+    .await?;
     let p = progress(&app).await?;
     match result {
         Ok(()) => {
@@ -456,10 +422,7 @@ async fn alerts_test(
                 &app,
                 &s,
                 p,
-                Some(format!(
-                    "Sent a test to {}. Check that it arrived.",
-                    ch.name
-                )),
+                Some(format!("Sent a test to {name}. Check that it arrived.")),
                 None,
             )
             .await
@@ -470,7 +433,7 @@ async fn alerts_test(
                 &s,
                 p,
                 None,
-                Some(format!("The test to {} failed: {e}.", ch.name)),
+                Some(format!("The test to {name} failed: {e}.")),
             )
             .await
         }
