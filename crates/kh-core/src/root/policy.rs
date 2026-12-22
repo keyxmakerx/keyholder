@@ -474,8 +474,11 @@ impl Section {
         Ok(())
     }
 
-    /// What applies at once when `new` arrives while `self` is accepted at the console: everything `new` takes away,
-    /// and nothing it adds. `new` waits for the console if the result differs from it.
+    /// What applies at once when `new` arrives while `self` is accepted at the console: the tasks, accounts and
+    /// permissions `new` removes, its narrower folders, its shorter timeouts, and its added alarms and left-out
+    /// names. Nothing it adds applies yet. A task changed in any other way keeps its old form, even where the new one
+    /// allows less, because telling narrower from wider for every input is easy to get wrong. `new` waits for the
+    /// console if the result differs from it.
     #[must_use]
     pub fn in_force(&self, new: &Self) -> Self {
         let mut tasks = BTreeMap::new();
