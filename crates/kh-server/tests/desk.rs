@@ -97,6 +97,7 @@ struct Whole {
     base: url::Url,
     socket: std::path::PathBuf,
     tokens: Vec<String>,
+    store: kh_server::events::Store,
     _dir: tempfile::TempDir,
 }
 
@@ -153,6 +154,7 @@ async fn whole(trusted: &[&str]) -> Whole {
         base,
         socket: b.socket,
         tokens: ids.into_iter().map(|i| i.token).collect(),
+        store,
         _dir: dir,
     }
 }
@@ -285,6 +287,13 @@ async fn each_token_has_its_own_limit() {
         assert_eq!(calls, 600);
     }
     assert_eq!(s.broker(busy, &[]).await, (429, "rate_limited".to_owned()));
+    // Asking for a loan that isn't its own, over and over, is recorded once.
+    let noted: Vec<String> =
+        sqlx::query_scalar("SELECT data FROM events WHERE kind = 'broker.wrong_loans'")
+            .fetch_all(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(noted.len(), 1);
     // The main API counts apart, and so does the other AI.
     assert_eq!(s.main_api(busy, &[]).await.0, 200);
     assert_eq!(s.broker(quiet, &[]).await.0, 409);

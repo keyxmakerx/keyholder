@@ -11,7 +11,9 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use kh_core::desk::{self, Answer, Ask, Begin, Refused};
-use kh_lend::BrokerAsk;
+use kh_core::id::IdentityId;
+use kh_lend::{BrokerAsk, LendError};
+use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
@@ -19,6 +21,8 @@ use zeroize::Zeroizing;
 
 use crate::api::{ApiError, lend_error};
 use crate::config::BrokerConfig;
+use crate::events::{Actor, ev};
+use crate::web::ratelimit::Who;
 use crate::web::{AppState, client};
 
 /// How long the broker may take to ask, and to take its answer.
@@ -26,6 +30,9 @@ const EXCHANGE_WITHIN: Duration = Duration::from_secs(10);
 /// Questions answered at once. The broker carries 256 requests and asks about each every few
 /// seconds.
 const MAX_OPEN: usize = 512;
+/// Requests on loans that are not the caller's, or don't exist, before that is worth an event.
+const WRONG_LOANS: usize = 20;
+const WRONG_LOAN_WINDOW: Duration = Duration::from_secs(600);
 
 /// Opens the socket and answers the broker until the process ends.
 ///
@@ -135,11 +142,36 @@ async fn begin(app: &AppState, b: Begin) -> Result<Answer, ApiError> {
         path: &b.path,
         query: b.query.as_deref(),
     };
-    let grant = lending(app)?
-        .broker_begin(identity, ask)
+    match lending(app)?.broker_begin(identity, ask).await {
+        Ok(grant) => Ok(Answer::Go(Box::new(grant))),
+        Err(e) => {
+            if matches!(e, LendError::NoUsableLoan) {
+                note_wrong_loan(app, identity, Who::token(caller.ip, b.token.expose())).await?;
+            }
+            Err(lend_error(e))
+        }
+    }
+}
+
+/// Writes an event when an AI keeps asking for loans that are not its own, once per [`WRONG_LOAN_WINDOW`]. What it asked
+/// for is not stored: it could put anything there.
+async fn note_wrong_loan(app: &AppState, identity: IdentityId, who: Who) -> Result<(), ApiError> {
+    let l = &app.limiter;
+    if l.allow("broker_wrong_loan", who, WRONG_LOANS - 1, WRONG_LOAN_WINDOW)
+        || !l.allow("broker_wrong_loan_event", who, 1, WRONG_LOAN_WINDOW)
+    {
+        return Ok(());
+    }
+    app.store
+        .append_event(ev(
+            "broker.wrong_loans",
+            Actor::Identity(identity),
+            Some(identity.to_string()),
+            json!({ "at_least": WRONG_LOANS, "within_secs": WRONG_LOAN_WINDOW.as_secs() }),
+        ))
         .await
-        .map_err(lend_error)?;
-    Ok(Answer::Go(Box::new(grant)))
+        .map_err(|e| lend_error(e.into()))?;
+    Ok(())
 }
 
 /// The forwarding headers the broker saw, so that a token is bound to the same machine as on the
