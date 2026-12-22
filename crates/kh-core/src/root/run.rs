@@ -1,11 +1,13 @@
 //! The run document: exactly what will run, written by the helper and signed by the owner.
 
-use super::command::{Alarm, CommandRefusal, alarm, base_name, check_command};
+use super::command::{
+    Alarm, CommandRefusal, Warning, alarm, base_name, check_command, check_real_file,
+};
 use super::policy::{Input, ONE_OFF, ONE_OFF_TIMEOUT_SECS, Section, is_slug, template};
 use super::shown::{MAX_FILE_BYTES, MAX_FILES_BYTES, ShownError, check_args, check_line};
 use crate::id::{HostId, IdentityId, RootRunId};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The most bytes a run document may have.
@@ -188,16 +190,24 @@ pub fn base_env() -> BTreeMap<String, String> {
     .into()
 }
 
-/// The last checks, on the arguments as the program gets them. The alarm looks at them without the helper's own copies
-/// of input files, whose folder is on the alarm list.
+/// Refuses what sets off the alarm. It looks at the arguments without the helper's own copies of input files, whose
+/// folder is on the alarm list.
+fn not_alarming(
+    section: &Section,
+    run: RootRunId,
+    program: &str,
+    args: &[String],
+) -> Result<(), RunError> {
+    let own = file_path(run, "");
+    let seen: Vec<String> = args.iter().map(|a| a.replace(&own, "")).collect();
+    alarm(program, &seen, &section.alarms).map_or(Ok(()), |a| Err(RunError::Alarm(a)))
+}
+
+/// The last checks, on the arguments as the program gets them.
 fn finish(section: &Section, run: RootRunId, p: Planned) -> Result<Planned, RunError> {
     check_line(&p.program).map_err(RunError::Shown)?;
     check_args(&p.args).map_err(RunError::Shown)?;
-    let own = file_path(run, "");
-    let seen: Vec<String> = p.args.iter().map(|a| a.replace(&own, "")).collect();
-    if let Some(a) = alarm(&p.program, &seen, &section.alarms) {
-        return Err(RunError::Alarm(a));
-    }
+    not_alarming(section, run, &p.program, &p.args)?;
     check_command(&p.program, &p.args).map_err(RunError::Command)?;
     Ok(p)
 }
@@ -354,6 +364,14 @@ impl RunDoc {
         self.task == ONE_OFF
     }
 
+    /// What the approval card must warn about, by the name asked for and by the real file.
+    #[must_use]
+    pub fn warnings(&self) -> BTreeSet<Warning> {
+        let mut w = check_command(&self.program.asked, &self.args).unwrap_or_default();
+        w.extend(check_real_file(&self.program.path, &self.args).unwrap_or_default());
+        w
+    }
+
     /// Checks the document against a policy by working out again what would run. The server does this before a person
     /// sees it, and the helper before it runs.
     ///
@@ -426,7 +444,13 @@ impl RunDoc {
             && plan.dir == self.dir
             && plan.env == self.env
             && plan.timeout_secs == self.timeout_secs;
-        same.then_some(()).ok_or(RunError::Mismatch)
+        if !same {
+            return Err(RunError::Mismatch);
+        }
+        // The plan was checked by the name asked for. Its real file must pass the same rules.
+        not_alarming(section, self.id, &p.path, &self.args)?;
+        check_real_file(&p.path, &self.args).map_err(RunError::Command)?;
+        Ok(())
     }
 }
 
@@ -648,6 +672,51 @@ pub(crate) mod tests {
             Err(RunError::Shown(_))
         ));
         assert!(plan_one_off(&s, run(), "agent", "install", &[], &[]).is_err());
+    }
+
+    #[test]
+    fn the_real_file_is_checked_like_the_name() {
+        let mut s = section();
+        s.alarms.insert("iptables".into());
+        let one = |asked: &str, path: &str, args: &[&str]| {
+            let p = plan_one_off(&s, run(), "agent", asked, &strs(args), &[]).unwrap();
+            let mut d = doc(&s, ONE_OFF, "agent", p, &[]);
+            d.program.path = path.into();
+            d
+        };
+        let shell = one(
+            "/usr/bin/other",
+            "/usr/bin/setarch",
+            &["x86_64", "/bin/bash", "-c", "x"],
+        );
+        assert!(matches!(
+            shell.check(&s),
+            Err(RunError::Command(CommandRefusal::Shell(_)))
+        ));
+        assert!(matches!(
+            one("/usr/bin/other", "/usr/bin/dash", &["/x"]).check(&s),
+            Err(RunError::Command(CommandRefusal::Shell(_)))
+        ));
+        assert!(matches!(
+            one("/usr/bin/other", "/usr/bin/python3.13", &["-c", "x"]).check(&s),
+            Err(RunError::Command(CommandRefusal::InlineCode(_)))
+        ));
+        for real in ["/usr/sbin/usermod", "/usr/sbin/iptables"] {
+            assert!(matches!(
+                one("/usr/bin/other", real, &["x"]).check(&s),
+                Err(RunError::Alarm(_))
+            ));
+        }
+
+        let vim = one("/usr/bin/other", "/usr/bin/vim.basic", &["/etc/hosts"]);
+        vim.check(&s).unwrap();
+        assert_eq!(vim.warnings(), [Warning::StartsPrograms].into());
+        // Where many tools are one file, a tool is still allowed under its own name.
+        for real in ["/bin/busybox", "/usr/bin/coreutils"] {
+            let ls = one("/bin/ls", real, &["/srv"]);
+            ls.check(&s).unwrap();
+            assert!(ls.warnings().is_empty());
+        }
     }
 
     #[test]

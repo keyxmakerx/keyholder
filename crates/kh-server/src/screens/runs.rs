@@ -7,7 +7,7 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use kh_core::id::RootRunId;
-use kh_core::root::command::{Warning, base_name, check_command};
+use kh_core::root::command::{Warning, base_name};
 use kh_core::root::policy::Section;
 use kh_core::root::run::{RunDoc, base_env, file_path};
 use kh_core::root::shown::has_lookalike_risk;
@@ -186,8 +186,13 @@ fn flags(doc: &RunDoc, files: &[File], before: i64) -> Vec<Flag> {
             "",
         ));
     }
-    let name = base_name(&doc.program.asked);
-    let warnings = check_command(&doc.program.asked, &doc.args).unwrap_or_default();
+    let (asked, real) = (base_name(&doc.program.asked), base_name(&doc.program.path));
+    let name = if asked == real {
+        asked.to_owned()
+    } else {
+        format!("{asked} (really {real})")
+    };
+    let warnings = doc.warnings();
     if warnings.contains(&Warning::StartsPrograms) {
         out.push(flag(
             format!("{name} can start other programs."),
