@@ -23,6 +23,8 @@
   <div><dt>Loans, 30 days</dt><dd>{{ i.loans_30d }}</dd></div>
 </dl>
 
+<p><a href="/identities/{{ id }}/timeline" id="timeline-link">What {{ i.name }} did</a></p>
+
 <section class="kh-panel{% if i.token.needs %} kh-panel--needs{% endif %} kh-stack" aria-labelledby="tok-h" id="token">
   <h2 id="tok-h">Token</h2>
   {% if i.token.exists %}
