@@ -298,7 +298,7 @@ pub(crate) async fn identify(
         } => {
             tracing::warn!(%identity, address = %ip, "a live agent token was used from another machine");
             if first {
-                alert_wrong_machine(app.clone(), name, ip);
+                alert_wrong_machine(app, &name, ip);
             }
         }
     }
@@ -306,21 +306,15 @@ pub(crate) async fn identify(
 }
 
 /// Tells the owner, without holding up the answer.
-fn alert_wrong_machine(app: AppState, name: String, ip: std::net::IpAddr) {
-    tokio::spawn(async move {
-        let message = format!(
+fn alert_wrong_machine(app: &AppState, name: &str, ip: std::net::IpAddr) {
+    crate::alerts::notify_soon(
+        app,
+        "Keyholder: an AI's token was used from another machine",
+        format!(
             "The token of {name} was used from {ip}, which is not the machine it is bound to, and was refused. \
              Someone may have copied it. If you did not move this AI, replace or revoke its token on its page."
-        );
-        crate::alerts::notify_all(
-            app.store.pool(),
-            app.alert_key.as_ref(),
-            &app.http,
-            "Keyholder: an AI's token was used from another machine",
-            &message,
-        )
-        .await;
-    });
+        ),
+    );
 }
 
 /// A JSON body: at most 16 KiB, no unknown fields. Read by hand so every failure is in the
