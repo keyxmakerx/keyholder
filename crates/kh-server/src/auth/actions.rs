@@ -19,6 +19,7 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &super::lend_actions::LendingReopen,
     &super::lend_actions::VaultDriftAck,
     &super::lend_actions::AuditAck,
+    &super::lend_actions::AuditGapSeen,
     &super::lend_actions::AnchorAck,
     &super::vault_actions::VaultUnseal,
     &super::lend_actions::IdentityResume,

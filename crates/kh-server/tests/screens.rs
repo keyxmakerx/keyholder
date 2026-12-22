@@ -1100,6 +1100,23 @@ async fn a_vault_read_nobody_approved_halts_until_acknowledged_with_a_passkey() 
     assert_eq!(event_count(&s, "audit.acknowledged").await, 1);
     let now = page(&mut owner, "/").await;
     assert!(!now.contains(r#"data-action="audit.ack""#));
+
+    // A part of the log that is lost does not halt. It stays on Now until the owner has seen it.
+    assert!(!now.contains(r#"data-audit="gap""#));
+    std::fs::write(&path, "").unwrap();
+    let report = m.step().await.unwrap().unwrap();
+    assert!(report.gap.is_some() && report.findings.is_empty());
+    let now = page(&mut owner, "/").await;
+    at(&now, "emptied in place, and anything after byte");
+    at(&now, r#"data-action="audit.gap_seen""#);
+    let (terms, fin) = owner
+        .step_up("audit.gap_seen", None, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(terms.to_string().contains("emptied in place"), "{terms}");
+    let now = page(&mut owner, "/").await;
+    assert!(!now.contains(r#"data-audit="gap""#));
     s.store.verify(&[]).await.unwrap();
 }
 

@@ -511,6 +511,63 @@ impl StepUpAction for AuditAck {
     }
 }
 
+/// Say that a person has seen which parts of the vault's audit log were missed. Lending was never halted by it; the
+/// notice on Now goes away. It takes a passkey so that a stolen session can't hide it.
+#[derive(Debug)]
+pub struct AuditGapSeen;
+
+impl StepUpAction for AuditGapSeen {
+    fn name(&self) -> &'static str {
+        "audit.gap_seen"
+    }
+
+    fn prepare(
+        &self,
+        _subject: Option<String>,
+        _input: Value,
+    ) -> AppResult<(Option<String>, Value)> {
+        Ok((None, json!({})))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        _ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let gaps = kh_lend::audit::unseen_gaps(conn).await?;
+            let Some(last) = gaps.last() else {
+                return Err(AppError::Conflict(NO_GAP.into()));
+            };
+            // As for findings: one that came in after the page was read is not signed away unseen.
+            Ok(vec![
+                ("parts_missed", gaps.len().to_string()),
+                ("last_event", last.id.to_string()),
+                ("missed_utc", crate::audit::describe(&gaps, 0)),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let n = kh_lend::audit::gaps_seen_in(tx, ctx.person, proof_id)
+                .await
+                .map_err(app_error)?;
+            if n == 0 {
+                return Err(AppError::Conflict(NO_GAP.into()));
+            }
+            Ok(json!({ "seen": n }))
+        })
+    }
+}
+
+const NO_GAP: &str = "Nothing in the vault's log is waiting to be seen.";
+
 /// Accept that the event log and its outside copy differ, as after restoring a backup, and let lending go on. The outside
 /// copy keeps what it had, and this approval is what later checks look for.
 #[derive(Debug)]

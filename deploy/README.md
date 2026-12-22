@@ -176,8 +176,9 @@ docker compose -f deploy/compose.yaml kill -s HUP openbao
 ```
 
 Keyholder reads the renamed file to its end first, also when it was down meanwhile. Don't empty the file in place
-(logrotate's `copytruncate`): entries can be lost, and Keyholder then alerts that part of the log was missed. That
-alone does not halt lending, and neither does restarting the vault.
+(logrotate's `copytruncate`): entries can be lost. Keyholder then alerts, and the Now page says which part was missed
+until you confirm with your passkey that you have seen it. That alone does not halt lending, and neither does
+restarting the vault.
 
 Restoring an older copy of Keyholder's database halts lending once if a key was read after the copy was made, because
 the copy has no record of those reads.
