@@ -204,6 +204,8 @@ struct NowPage {
     unseal: Option<UnsealView>,
     /// The standing warning when the drift check is not running.
     unchecked: Option<&'static str>,
+    /// AI identities that can't call Keyholder until they get a new token: page and name.
+    tokenless: Vec<(String, String)>,
     asks: Vec<Ask>,
     out: Vec<Out>,
     hero_s: String,
@@ -282,6 +284,11 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
             .and_then(|rx| crate::seal::banner(*rx.borrow())),
         halt: halt_note(&app).await,
         unchecked: super::drift_unchecked(&app),
+        tokenless: query::tokenless(pool, now)
+            .await?
+            .into_iter()
+            .map(|(id, name)| (format!("/identities/{id}"), name))
+            .collect(),
         unseal: unseal_view(&app).await,
         asks,
         out,
@@ -392,6 +399,7 @@ mod tests {
             vault,
             halt,
             unchecked,
+            tokenless: Vec::new(),
             unseal: None,
             asks: Vec::new(),
             out: Vec::new(),

@@ -125,7 +125,12 @@ fn lending(app: &AppState) -> Result<&Arc<dyn crate::lending::Lending>, ApiError
 }
 
 async fn begin(app: &AppState, b: Begin) -> Result<Answer, ApiError> {
-    let identity = crate::api::identify(app, b.peer, Some(b.token.expose())).await?;
+    // Only the socket address counts here for now: the forwarding headers follow.
+    let caller = kh_lend::Caller {
+        ip: b.peer,
+        known: true,
+    };
+    let identity = crate::api::identify(app, caller, Some(b.token.expose())).await?;
     let ask = BrokerAsk {
         loan: &b.loan,
         host: &b.host,

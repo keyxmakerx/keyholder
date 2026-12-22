@@ -29,6 +29,13 @@
   <p>{{ why }}</p>
 </section>
 {% endif %}
+{% if !tokenless.is_empty() %}
+<section class="kh-panel kh-panel--needs" role="status" aria-labelledby="tokenless-h" id="tokenless">
+  <h2 id="tokenless-h" class="kh-h">{% if tokenless.len() == 1 %}One AI identity needs a new token{% else %}{{ tokenless.len() }} AI identities need a new token{% endif %}</h2>
+  <p>They can't ask for anything until you issue one. Tokens now expire and work from one machine only, so tokens from before this version stopped working.</p>
+  <ul>{% for t in tokenless %}<li><a href="{{ t.0 }}">{{ t.1 }}</a></li>{% endfor %}</ul>
+</section>
+{% endif %}
 
 {% for a in asks %}
 <a class="kh-ask" href="{{ a.href }}">

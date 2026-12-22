@@ -259,7 +259,7 @@ pub(crate) fn check_ceiling(c: &Ceiling) -> AppResult<()> {
     Ok(())
 }
 
-fn identity_id(ctx: &StepUpCtx) -> AppResult<IdentityId> {
+pub(super) fn identity_id(ctx: &StepUpCtx) -> AppResult<IdentityId> {
     ctx.subject
         .as_deref()
         .and_then(|s| IdentityId::parse(s).ok())

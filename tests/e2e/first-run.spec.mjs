@@ -126,6 +126,13 @@ test.afterAll(async () => {
   hook?.close();
 });
 
+/** Saves the ceiling and waits for the page to reload, so the next step doesn't navigate into the reload. */
+async function saveCeiling(page) {
+  const reloaded = page.waitForEvent("framenavigated");
+  await page.getByRole("button", { name: "Save" }).click();
+  await reloaded;
+}
+
 test("a new vault set up from the wizard, a loan, and an unseal from Now", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
@@ -192,7 +199,7 @@ test("a new vault set up from the wizard, a loan, and an unseal from Now", async
   await page.getByLabel("Most uses per loan").fill("2");
   await page.getByLabel("Most open loans").fill("1");
   await page.locator('input[name="kind"][value="api_key"]').check();
-  await page.getByRole("button", { name: "Save" }).click();
+  await saveCeiling(page);
   await expect.poll(async () => (await ai.get("/api/v1/whoami")).json.ceiling.new_key_kinds).toEqual(["api_key"]);
   const asked = await ai.post("/api/v1/requests/new", {
     service: "Webhooks",

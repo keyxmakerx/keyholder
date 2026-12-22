@@ -922,3 +922,101 @@ async fn a_key_is_lent_only_once_its_owner_says_where_it_may_be_sent() {
     assert!(!page(&mut owner, "/").await.contains("Let it go on"));
     s.store.verify(&[]).await.unwrap();
 }
+
+#[tokio::test]
+async fn identities_and_tokens_after_setup() {
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, _) = Owner::set_up(s.base.clone(), &code, "Sam", &[])
+        .await
+        .unwrap();
+    assert!(!page(&mut owner, "/").await.contains(r#"id="tokenless""#));
+
+    // Added after setup, with no passkey: closed ceiling, no token.
+    page(&mut owner, "/identities").await;
+    let made = owner
+        .browser
+        .post_form("/identities", &[("name", "Build bot")])
+        .await
+        .unwrap();
+    assert_eq!(made.status, StatusCode::SEE_OTHER, "{}", made.body);
+    let path = made.location().to_owned();
+    let id = path.strip_prefix("/identities/").unwrap().to_owned();
+    let again = owner
+        .browser
+        .post_form("/identities", &[("name", "Build bot")])
+        .await
+        .unwrap();
+    at(&again.body, "already exists");
+    at(
+        &page(&mut owner, "/").await,
+        "One AI identity needs a new token",
+    );
+
+    // A token needs the passkey, which signs how long it lasts and where it works from.
+    let issue = |days: u32, machine: Value| json!({ "days": days, "machine": machine });
+    for bad in [
+        issue(91, Value::Null),
+        issue(30, json!("10.0.0.0/24")),
+        issue(30, json!("host")),
+    ] {
+        assert!(
+            owner
+                .step_up("token.issue", Some(&id), bad, None)
+                .await
+                .is_err()
+        );
+    }
+    let (terms, fin) = owner
+        .step_up("token.issue", Some(&id), issue(30, Value::Null), None)
+        .await
+        .unwrap();
+    let terms = terms.to_string();
+    for part in ["Build bot", "the first address that uses it", "none"] {
+        at(&terms, part);
+    }
+    let token = fin.ok_json().unwrap()["token"].as_str().unwrap().to_owned();
+    let agent = Agent::new(s.base.clone(), &token).unwrap();
+    assert_eq!(agent.id().await.unwrap(), id);
+    let who = agent
+        .get("/api/v1/whoami")
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let bound = who["token"]["bound_to"].as_str().unwrap().to_owned();
+    assert!(bound == "127.0.0.1" || bound == "::1", "{bound}");
+    let shown = page(&mut owner, &path).await;
+    at(&shown, &bound);
+    at(&shown, "in 29 days");
+    assert!(!shown.contains(&token) && !page(&mut owner, "/").await.contains("tokenless"));
+
+    // Replaced by one for another machine: the old one is dead, and the new one is refused here.
+    let (_, fin) = owner
+        .step_up("token.issue", Some(&id), issue(7, json!("192.0.2.7")), None)
+        .await
+        .unwrap();
+    let moved = fin.ok_json().unwrap()["token"].as_str().unwrap().to_owned();
+    let moved = Agent::new(s.base.clone(), &moved).unwrap();
+    let old = agent.get("/api/v1/whoami").await.unwrap();
+    let copied = moved.get("/api/v1/whoami").await.unwrap();
+    assert_eq!(old.status, StatusCode::UNAUTHORIZED);
+    assert_eq!((old.status, &old.body), (copied.status, &copied.body));
+    let shown = page(&mut owner, &path).await;
+    at(&shown, r#"id="token-refused""#);
+    at(&shown, "192.0.2.7");
+    assert_eq!(event_count(&s, "token.refused").await, 1);
+
+    // Revoking needs no passkey, and the owner is not nagged about a token they revoked.
+    let r = owner
+        .browser
+        .post_form(&format!("{path}/token/revoke"), &[])
+        .await
+        .unwrap();
+    assert_eq!(r.location(), path);
+    at(&page(&mut owner, &path).await, "Issue token with passkey");
+    assert!(!page(&mut owner, "/").await.contains(r#"id="tokenless""#));
+    assert_eq!(event_count(&s, "token.issued").await, 2);
+    assert_eq!(event_count(&s, "token.revoked").await, 1);
+    s.store.verify(&[]).await.unwrap();
+}

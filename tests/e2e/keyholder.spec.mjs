@@ -167,6 +167,22 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await page.getByRole("button", { name: "Log in with a passkey" }).click();
   await expect(page.getByText("Keys out")).toBeVisible();
 
+  // An identity added after setup, and a token for it: issued with a tap, shown once, then revoked.
+  await page.getByRole("link", { name: "Identities" }).click();
+  await page.getByLabel("New identity's name").fill("Build bot");
+  await page.getByRole("button", { name: "Add identity" }).click();
+  await expect(page.getByRole("heading", { name: "Build bot" })).toBeVisible();
+  await page.getByLabel("Works only from this address").fill("192.0.2.7");
+  await page.getByRole("button", { name: "Issue token with passkey" }).click();
+  await expect(page.locator("#enrollment-token")).toHaveText(/^kh_[\w-]{43}$/);
+  secrets.push((await page.locator("#enrollment-token").textContent()).trim());
+  await page.reload();
+  await expect(page.locator("#token")).toContainText("192.0.2.7");
+  await expect(page.locator("#enrollment-token")).toHaveText("");
+  if (process.env.KH_E2E_SHOTS) await page.screenshot({ path: `${process.env.KH_E2E_SHOTS}/identity-token.png`, fullPage: true });
+  await page.getByRole("button", { name: "Revoke token" }).click();
+  await expect(page.getByRole("button", { name: "Issue token with passkey" })).toBeVisible();
+
   // A step-up: the exact terms are shown, and a fresh tap replaces the recovery code.
   await page.getByRole("link", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Make a new recovery code" }).click();
@@ -203,7 +219,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   // The chain is intact and the step-up signature re-verifies from the database alone.
   const verify = cli(["verify"]);
   expect(verify).toContain("all links intact");
-  expect(verify).toContain("Step-ups: 1 checked, 0 failed.");
+  expect(verify).toContain("Step-ups: 2 checked, 0 failed.");
 
   // Nothing secret reached the server log.
   const log = readFileSync(LOG, "utf8");

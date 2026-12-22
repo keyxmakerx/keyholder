@@ -442,8 +442,9 @@ components:
             $ref: "#/components/schemas/Error"
     Unauthorized:
       description: |
-        No token, an unknown or rotated token, or a token used from somewhere it is not bound to. Code:
-        `unauthorized`. The answer is the same for each, and says nothing more.
+        No token, or one that is unknown, expired, replaced, revoked, not used within an hour of being issued, or
+        used from a machine it is not bound to. Code: `unauthorized`. The answer is the same for each, and says
+        nothing more; the owner sees which it was. Do not retry: ask the owner for a new token.
       content:
         application/json:
           schema:
@@ -753,7 +754,7 @@ components:
 
     WhoAmI:
       type: object
-      required: [identity, ceiling, paused, lending, requests_per_hour]
+      required: [identity, ceiling, paused, lending, requests_per_hour, token]
       properties:
         identity:
           type: object
@@ -783,6 +784,23 @@ components:
             `{broker}/broker/{loan id}/{host}/{path}` with this `kh_` token as a bearer token, or as the password
             of basic auth. The broker adds the key and answers with what the service said. `null` when this
             Keyholder has no broker.
+        token:
+          description: The token this call used. `null` only if it was ended while the call ran.
+          oneOf:
+            - $ref: "#/components/schemas/TokenInfo"
+            - type: "null"
+
+    TokenInfo:
+      type: object
+      required: [expires_at, bound_to]
+      properties:
+        expires_at:
+          type: string
+          format: date-time
+          description: When the token stops working. Only the owner can issue another.
+        bound_to:
+          description: The only address, or IPv6 /64, the token works from.
+          type: [string, "null"]
 
     KeyRequestBody:
       type: object

@@ -13,9 +13,9 @@ use kh_core::desk::{Finish, Grant};
 use kh_core::event::Actor;
 use kh_core::id::{IdentityId, KeyId, LoanId, PersonId, RequestId, UseId};
 use kh_lend::{
-    AddKey, ApprovalInput, Approved, Backend, BrokerAsk, DrainReport, Halt, KeyRequest, LendError,
-    Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
-    ShutdownReport, Status, WhoAmI,
+    AddKey, ApprovalInput, Approved, AuthOutcome, Backend, BrokerAsk, Caller, DrainReport, Halt,
+    KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation,
+    Revocation, ShutdownReport, Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use sqlx::SqliteConnection;
@@ -28,8 +28,8 @@ type R<'a, T> = BoxFut<'a, Result<T, LendError>>;
 
 /// Everything the server asks of the lending core.
 pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
-    /// The identity a `kh_` token belongs to.
-    fn authenticate<'a>(&'a self, token: &'a str) -> R<'a, Option<IdentityId>>;
+    /// Checks a `kh_` token used from `caller`.
+    fn authenticate<'a>(&'a self, token: &'a str, caller: Caller) -> R<'a, AuthOutcome>;
     /// Why lending is stopped, if it is.
     fn halted(&self) -> R<'_, Option<Halt>>;
     /// `GET /api/v1/whoami`.
@@ -142,8 +142,8 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
 }
 
 impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
-    fn authenticate<'a>(&'a self, token: &'a str) -> R<'a, Option<IdentityId>> {
-        Box::pin(Lender::authenticate(self, token))
+    fn authenticate<'a>(&'a self, token: &'a str, caller: Caller) -> R<'a, AuthOutcome> {
+        Box::pin(Lender::authenticate(self, token, caller))
     }
     fn halted(&self) -> R<'_, Option<Halt>> {
         Box::pin(Lender::halted(self))

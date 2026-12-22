@@ -1398,23 +1398,6 @@ async fn shut_it_all_down() {
     w.store.verify(&[]).await.unwrap();
 }
 
-#[tokio::test]
-async fn authenticate_by_token_hash() {
-    use sha2::{Digest, Sha256};
-    let w = world().await;
-    let token = "kh_test-token-value";
-    let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-    sqlx::query("UPDATE identities SET token_hash = ? WHERE id = ?")
-        .bind(&hash[..])
-        .bind(w.bot.to_string())
-        .execute(w.store.pool())
-        .await
-        .unwrap();
-    assert_eq!(w.lender.authenticate(token).await.unwrap(), Some(w.bot));
-    assert_eq!(w.lender.authenticate("kh_other").await.unwrap(), None);
-    assert_eq!(w.lender.authenticate("nope").await.unwrap(), None);
-}
-
 fn new_key_ask() -> NewKeyRequest {
     NewKeyRequest {
         service: "Grafana on the lab network".into(),

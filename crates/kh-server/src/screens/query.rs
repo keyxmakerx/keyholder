@@ -6,6 +6,7 @@
 
 use kh_core::ceiling::Ceiling;
 use kh_core::model::{ExposureTier, KeyKind};
+use kh_lend::TokenFacts;
 use sqlx::{Row, SqlitePool};
 
 use crate::web::error::AppResult;
@@ -483,14 +484,26 @@ pub struct IdentityRow {
     pub open_loans: i64,
     pub pending: i64,
     pub loans_30d: i64,
+    /// Its current token, if it has one. It may have expired.
+    pub token: Option<TokenFacts>,
+}
+
+impl IdentityRow {
+    /// Whether it can call Keyholder at `now`.
+    #[must_use]
+    pub fn has_live_token(&self, now: i64) -> bool {
+        self.token.as_ref().is_some_and(|t| t.is_live(now))
+    }
 }
 
 const IDENTITY_SQL: &str =
     "SELECT i.id, i.name, i.ceiling, i.paused_at, i.paused_reason, i.created_at, i.last_seen_at,
         (SELECT count(*) FROM loans WHERE identity_id = i.id AND state <> 'ended') AS open_loans,
         (SELECT count(*) FROM requests WHERE identity_id = i.id AND state = 'pending') AS pending,
-        (SELECT count(*) FROM loans WHERE identity_id = i.id AND created_at >= ?) AS loans_30d
-   FROM identities i";
+        (SELECT count(*) FROM loans WHERE identity_id = i.id AND created_at >= ?) AS loans_30d,
+        t.id AS token_id, t.issued_at AS token_issued, t.expires_at AS token_expires, t.bound_to, t.claim_by
+   FROM identities i
+   LEFT JOIN identity_tokens t ON t.identity_id = i.id AND t.ended_at IS NULL";
 
 fn identity_row(r: &sqlx::sqlite::SqliteRow) -> AppResult<IdentityRow> {
     Ok(IdentityRow {
@@ -504,7 +517,51 @@ fn identity_row(r: &sqlx::sqlite::SqliteRow) -> AppResult<IdentityRow> {
         open_loans: r.try_get("open_loans")?,
         pending: r.try_get("pending")?,
         loans_30d: r.try_get("loans_30d")?,
+        token: match r.try_get::<Option<String>, _>("token_id")? {
+            None => None,
+            Some(id) => {
+                let bound_to: Option<String> = r.try_get("bound_to")?;
+                Some(TokenFacts {
+                    id,
+                    issued_ms: r.try_get("token_issued")?,
+                    expires_ms: r.try_get("token_expires")?,
+                    claim_by_ms: r
+                        .try_get::<Option<i64>, _>("claim_by")?
+                        .filter(|_| bound_to.is_none()),
+                    bound_to,
+                })
+            }
+        },
     })
+}
+
+/// Addresses that tried an identity's current token from the wrong machine: address, tries, last.
+pub async fn token_refusals(pool: &SqlitePool, token: &str) -> AppResult<Vec<(String, i64, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT address, tries, last_at FROM identity_token_refusals
+         WHERE token_id = ? ORDER BY last_at DESC LIMIT 10",
+    )
+    .bind(token)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Identities that cannot call Keyholder until they get a token: never had one, or it ran out.
+/// One whose token the owner revoked is left out, because that was the point. Id and name.
+pub async fn tokenless(pool: &SqlitePool, now_ms: i64) -> AppResult<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT i.id, i.name FROM identities i
+         WHERE NOT EXISTS (
+                 SELECT 1 FROM identity_tokens t
+                 WHERE t.identity_id = i.id AND t.ended_at IS NULL AND t.expires_at > ?1
+                   AND (t.bound_to IS NOT NULL OR t.claim_by > ?1))
+           AND coalesce((SELECT t.end_reason FROM identity_tokens t WHERE t.identity_id = i.id
+                         ORDER BY t.issued_at DESC, t.id DESC LIMIT 1), '') <> 'revoked'
+         ORDER BY i.name",
+    )
+    .bind(now_ms)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Every identity, by name.

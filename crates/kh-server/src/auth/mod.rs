@@ -6,4 +6,5 @@ pub mod passkey;
 pub mod people;
 pub mod routes;
 pub mod stepup;
+pub mod token_actions;
 pub mod vault_actions;

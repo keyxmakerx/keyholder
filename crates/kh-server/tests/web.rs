@@ -834,7 +834,7 @@ async fn wizard_steps_four_to_six() {
     let i = done.body.find(r#"id="enrollment-token">"#).unwrap() + 22;
     let token = &done.body[i..i + 46];
     assert!(token.starts_with("kh_"));
-    let hash: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM identities")
+    let hash: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM identity_tokens")
         .fetch_one(&pool)
         .await
         .unwrap();

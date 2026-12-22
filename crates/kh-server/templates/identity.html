@@ -23,6 +23,57 @@
   <div><dt>Loans, 30 days</dt><dd>{{ i.loans_30d }}</dd></div>
 </dl>
 
+<section class="kh-panel{% if i.token.needs %} kh-panel--needs{% endif %} kh-stack" aria-labelledby="tok-h" id="token">
+  <h2 id="tok-h">Token</h2>
+  {% if i.token.exists %}
+  <dl class="kh-facts kh-small">
+    <div><dt>Works from</dt><dd>{{ i.token.works_from }}</dd></div>
+    <div><dt>Expires</dt><dd>{{ i.token.expires }}</dd></div>
+  </dl>
+  {% endif %}
+  {% if i.token.needs %}<p>This identity needs a new token before it can ask for anything.</p>{% endif %}
+  {% if !refused.is_empty() %}
+  <div class="kh-flag" role="status" id="token-refused">
+    <p>This token was used from another machine and refused. If you did not move this AI, replace or revoke it.</p>
+    <ul>
+      {% for r in refused %}<li><code>{{ r.address }}</code>, {{ r.tries }} {% if r.tries == 1 %}try{% else %}tries{% endif %}, last {{ r.last }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  <form id="issue-token" class="kh-form-grid" data-identity="{{ id }}" autocomplete="off">
+    <div class="kh-field">
+      <label for="t-days">New token lasts</label>
+      <select id="t-days">
+        <option value="1">1 day</option>
+        <option value="7">7 days</option>
+        <option value="30" selected>30 days</option>
+        <option value="90">90 days</option>
+      </select>
+    </div>
+    <div class="kh-field">
+      <label for="t-machine">Works only from this address</label>
+      <input id="t-machine" type="text" class="kh-mono" maxlength="49" placeholder="10.0.0.5" autocapitalize="off" spellcheck="false">
+      <p class="kh-hint">Leave it empty to use the first address that uses the token, within an hour.</p>
+    </div>
+    <div class="kh-row"><button type="submit" class="kh-btn kh-btn--solid" id="issue-token-btn">{% if i.token.exists %}Replace token with passkey{% else %}Issue token with passkey{% endif %}</button></div>
+  </form>
+  <section id="token-terms" aria-labelledby="tok-signs-h" hidden>
+    <h3 id="tok-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
+    <dl class="kh-facts kh-small" id="token-terms-list"></dl>
+  </section>
+  <section id="new-token" class="kh-stack" aria-labelledby="new-tok-h" hidden>
+    <h3 id="new-tok-h">New token</h3>
+    <p role="status">Copy it to the AI's machine now. It is shown only once, and the old one no longer works.</p>
+    <pre><code class="kh-secret" id="enrollment-token"></code></pre>
+  </section>
+  {% if i.token.exists %}
+  <form method="post" action="/identities/{{ id }}/token/revoke">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <button type="submit" class="kh-btn kh-btn--small" id="revoke-token">Revoke token</button>
+  </form>
+  {% endif %}
+</section>
+
 <form class="kh-panel" id="ceiling" data-identity="{{ id }}" aria-labelledby="ceil-h">
   <div class="kh-stack">
     <h2 id="ceil-h">Ceiling</h2>
@@ -56,8 +107,8 @@
     </div>
     <div class="kh-field">
       <label for="c-refused">Most refused requests an hour</label>
-      <span class="kh-inline"><input id="c-refused" type="number" min="1" max="{{ refused_all }}" value="{{ refused }}" placeholder="{{ refused_all }}"> <span>per loan</span></span>
-      <p class="kh-hint">At this many the loan pauses. Empty means {{ refused_all }}.</p>
+      <span class="kh-inline"><input id="c-refused" type="number" min="1" max="{{ refusals_all }}" value="{{ refusals }}" placeholder="{{ refusals_all }}"> <span>per loan</span></span>
+      <p class="kh-hint">At this many the loan pauses. Empty means {{ refusals_all }}.</p>
     </div>
     <div class="kh-field kh-field--wide">
       <label class="kh-check"><input id="c-any" type="checkbox"{% if any_time %} checked{% endif %}><span>May ask at any time</span></label>

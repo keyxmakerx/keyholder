@@ -25,6 +25,7 @@ pub mod redact;
 mod requests;
 mod retry;
 mod takeback;
+pub mod tokens;
 mod vault;
 mod views;
 
@@ -38,6 +39,7 @@ pub use keys::{AddKey, DESTINATION_ACTION, REPLACE_ACTION};
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
 pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};
 pub use takeback::{DrainReport, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
+pub use tokens::{AuthOutcome, Caller, TokenFacts, TokenTerms};
 pub use vault::VaultBackend;
 pub use views::{
     CeilingView, LoanView, Named, NewKeyAsk, Paused, RequestView, RetryView, Revocation, Status,
@@ -49,7 +51,6 @@ use kh_core::event::{Actor, EventKind};
 use kh_core::id::{FolderId, IdentityId, KeyId, Ulid};
 use kh_core::model::{ExposureTier, KeyKind};
 use kh_store::{NewEvent, Store, WriteTx};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use sqlx::sqlite::SqliteConnection;
 use std::sync::Arc;
@@ -167,33 +168,6 @@ impl<B: Backend> Lender<B> {
 
     fn minute(&self) -> u16 {
         self.inner.clock.local_minute_of_day()
-    }
-
-    /// Finds the identity a `kh_` bearer token belongs to, and notes that it was seen. Only the
-    /// token's SHA-256 is compared; the token itself is never stored.
-    ///
-    /// # Errors
-    ///
-    /// A database error.
-    pub async fn authenticate(&self, token: &str) -> Result<Option<IdentityId>, LendError> {
-        if !token.starts_with("kh_") || token.len() > 200 {
-            return Ok(None);
-        }
-        let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let row = sqlx::query("SELECT id FROM identities WHERE token_hash = ?")
-            .bind(&hash[..])
-            .fetch_optional(self.store().pool())
-            .await?;
-        let Some(row) = row else { return Ok(None) };
-        let id: String = row.try_get("id")?;
-        let id = IdentityId::parse(&id)
-            .map_err(|_| LendError::Store(kh_store::StoreError::Corrupt("identity id")))?;
-        sqlx::query("UPDATE identities SET last_seen_at = ? WHERE id = ?")
-            .bind(self.now())
-            .bind(id.to_string())
-            .execute(self.store().pool())
-            .await?;
-        Ok(Some(id))
     }
 
     /// Why lending is stopped, if it is: the switch, then the revocation queue, then the vault.

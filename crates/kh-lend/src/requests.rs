@@ -608,6 +608,7 @@ impl<B: Backend> Lender<B> {
             .ceiling
             .max_requests_per_hour
             .map_or(all, |n| n.min(all));
+        let token = crate::tokens::current_token(&mut conn, identity).await?;
         Ok(WhoAmI {
             identity: Named {
                 id: identity,
@@ -621,6 +622,7 @@ impl<B: Backend> Lender<B> {
             paused: who.paused,
             halted,
             requests_per_hour,
+            token,
         })
     }
 

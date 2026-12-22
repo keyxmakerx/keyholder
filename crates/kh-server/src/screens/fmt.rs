@@ -54,6 +54,27 @@ pub fn ago(then_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// "in 40 min", "in 5 h", "in 12 days".
+#[must_use]
+pub fn ahead(then_ms: i64, now_ms: i64) -> String {
+    let s = (then_ms - now_ms).max(0) / 1000;
+    match s {
+        0..60 => "in under a minute".into(),
+        60..3600 => format!("in {} min", s / 60),
+        3600..172_800 => format!("in {} h", s / 3600),
+        _ => format!("in {} days", s / 86_400),
+    }
+}
+
+/// "2026-12-21" for a timestamp, in the owner's time zone.
+#[must_use]
+pub fn date(ms: i64, utc_offset_minutes: i32) -> String {
+    time::OffsetDateTime::from_unix_timestamp(
+        ms.div_euclid(1000) + i64::from(utc_offset_minutes) * 60,
+    )
+    .map_or_else(|_| "unknown".into(), |t| t.date().to_string())
+}
+
 /// The local minute of the day for a timestamp, in the owner's time zone.
 #[must_use]
 pub fn local_minute(ms: i64, utc_offset_minutes: i32) -> u16 {
@@ -117,6 +138,16 @@ mod tests {
         // 00:30 UTC is 23:30 the day before at UTC-1.
         assert_eq!(clock(30 * 60_000, -60), "23:30");
         assert_eq!(clock(30 * 60_000, 120), "02:30");
+    }
+
+    #[test]
+    fn dates_and_times_ahead() {
+        // 23:30 UTC on 1 January is already 2 January at UTC+1.
+        assert_eq!(date(84_600_000, 0), "1970-01-01");
+        assert_eq!(date(84_600_000, 60), "1970-01-02");
+        assert_eq!(ahead(30 * 86_400_000, 0), "in 30 days");
+        assert_eq!(ahead(59 * 60_000, 0), "in 59 min");
+        assert_eq!(ahead(0, 5), "in under a minute");
     }
 
     #[test]

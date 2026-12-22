@@ -26,6 +26,9 @@ pub struct Config {
     /// Set when the vault is configured but Keyholder has no tokens yet: the setup wizard initialises and lays out
     /// the vault, and writes the tokens into the secrets folder.
     pub vault_setup: Option<VaultSetupConfig>,
+    /// The reverse proxies whose `X-Forwarded-For` is believed, from `KEYHOLDER_TRUSTED_PROXIES`. Agent tokens are
+    /// bound to an address, so behind a proxy Keyholder has to know which hop to believe.
+    pub trusted_proxies: Vec<kh_core::net::Net>,
     /// The release's `clients.json`: the SHA-256 of each `kh` build, served at `/api/v1/client`.
     pub clients_file: Option<PathBuf>,
     /// The HTTP broker, when `KEYHOLDER_BROKER_ORIGIN` is set.
@@ -50,6 +53,9 @@ impl Config {
         let bind = std::env::var("KEYHOLDER_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
         let data_dir = std::env::var("KEYHOLDER_DATA_DIR").unwrap_or_else(|_| "/data".into());
         let mut cfg = Self::new(&origin, &bind, data_dir.into())?;
+        if let Ok(v) = std::env::var("KEYHOLDER_TRUSTED_PROXIES") {
+            cfg.trusted_proxies = trusted_proxies(&v)?;
+        }
         let secrets = secrets_dir(&cfg.data_dir)?;
         match vault_from_env(&cfg.data_dir, secrets.as_deref())? {
             VaultEnv::None => {}
@@ -107,6 +113,7 @@ impl Config {
             snapshots: None,
             vault_setup: None,
             utc_offset_minutes: 0,
+            trusted_proxies: Vec::new(),
             clients_file: None,
             broker: None,
         })
@@ -391,6 +398,19 @@ impl Config {
     }
 }
 
+/// Addresses or ranges, separated by commas.
+fn trusted_proxies(s: &str) -> anyhow::Result<Vec<kh_core::net::Net>> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            kh_core::net::Net::parse(p).with_context(|| {
+                format!("KEYHOLDER_TRUSTED_PROXIES: {p:?} is not an address or range, such as 10.0.0.2 or 172.18.0.0/16")
+            })
+        })
+        .collect()
+}
+
 fn parse_origin(s: &str) -> anyhow::Result<Url> {
     bare_origin("KEYHOLDER_ORIGIN", s)
 }
@@ -416,6 +436,14 @@ fn bare_origin(name: &str, s: &str) -> anyhow::Result<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxies() {
+        assert!(trusted_proxies("").unwrap().is_empty());
+        assert_eq!(trusted_proxies("10.0.0.2, 172.18.0.0/16").unwrap().len(), 2);
+        assert!(trusted_proxies("0.0.0.0/0").is_err());
+        assert!(trusted_proxies("proxy.internal").is_err());
+    }
 
     #[test]
     fn origins() {

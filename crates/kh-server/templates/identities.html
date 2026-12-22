@@ -6,17 +6,31 @@
   <p class="kh-muted">Each AI that may ask for keys has its own identity, token and ceiling.</p>
 </div>
 
+{% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
+<form method="post" action="/identities" class="kh-row" id="add-identity">
+  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+  <div class="kh-field">
+    <label for="new-name">New identity's name</label>
+    <span class="kh-inline">
+      <input type="text" id="new-name" name="name" maxlength="64" required placeholder="CI bot">
+      <button type="submit" class="kh-btn">Add identity</button>
+    </span>
+    <p class="kh-hint">It starts with a closed ceiling and no token. You set both on its page, with your passkey.</p>
+  </div>
+</form>
+
 {% if identities.is_empty() %}
 <p class="kh-muted">No identities yet.</p>
 {% else %}
 <div class="kh-table-wrap" tabindex="0" role="region" aria-label="AI identities">
   <table class="kh-table">
-    <thead><tr><th scope="col">Identity</th><th scope="col">Status</th><th scope="col">Open loans</th><th scope="col">Waiting</th><th scope="col">Loans, 30 days</th><th scope="col">Last seen</th></tr></thead>
+    <thead><tr><th scope="col">Identity</th><th scope="col">Status</th><th scope="col">Token</th><th scope="col">Open loans</th><th scope="col">Waiting</th><th scope="col">Loans, 30 days</th><th scope="col">Last seen</th></tr></thead>
     <tbody>
       {% for i in identities %}
-      <tr{% if i.paused %} class="kh-needs"{% endif %}>
+      <tr{% if i.paused || i.token.needs %} class="kh-needs"{% endif %}>
         <th scope="row"><span class="kh-keyname"><a href="{{ i.href }}">{{ i.name }}</a><span>Ceiling: {{ i.ceiling }}</span></span></th>
         <td>{{ i.status }}</td>
+        <td>{{ i.token.line }}</td>
         <td class="kh-num">{{ i.open }}</td>
         <td class="kh-num">{{ i.pending }}</td>
         <td class="kh-num">{{ i.loans_30d }}</td>

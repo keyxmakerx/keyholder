@@ -163,6 +163,8 @@ pub struct WhoAmI {
     pub halted: Option<Halt>,
     /// Requests one loan may make through the broker in an hour.
     pub requests_per_hour: u32,
+    /// The token it calls with: when it expires and where it works from.
+    pub token: Option<crate::TokenFacts>,
 }
 
 /// `GET /api/v1/status`.

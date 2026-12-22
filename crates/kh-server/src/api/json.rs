@@ -144,6 +144,10 @@ pub fn whoami(w: &WhoAmI, broker: Option<&str>) -> Value {
         "lending": lending(w.halted),
         "requests_per_hour": w.requests_per_hour,
         "broker": broker,
+        "token": w.token.as_ref().map_or(Value::Null, |t| json!({
+            "expires_at": time(t.expires_ms),
+            "bound_to": t.bound_to,
+        })),
     })
 }
 

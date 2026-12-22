@@ -131,6 +131,13 @@ test.afterAll(async () => {
   hook?.close();
 });
 
+/** Saves the ceiling and waits for the page to reload, so the next step doesn't navigate into the reload. */
+async function saveCeiling(page) {
+  const reloaded = page.waitForEvent("framenavigated");
+  await page.getByRole("button", { name: "Save" }).click();
+  await reloaded;
+}
+
 test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
@@ -175,7 +182,7 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.getByLabel("Most open loans").fill("1");
   await page.locator('input[name="kind"][value="api_key"]').check();
   const before = await signs();
-  await page.getByRole("button", { name: "Save" }).click();
+  await saveCeiling(page);
   await expect.poll(async () => (await ceiling()).new_key_kinds).toEqual(["api_key"]);
   expect(await signs()).toBe(before + 1);
   const raised = await ceiling();
@@ -185,7 +192,7 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   // Lower it: saved at once, with no tap.
   await expect(page.getByLabel("Most uses per loan")).toHaveValue("3");
   await page.getByLabel("Most uses per loan").fill("2");
-  await page.getByRole("button", { name: "Save" }).click();
+  await saveCeiling(page);
   await expect.poll(async () => (await ceiling()).max_terms.uses).toBe(2);
   expect(await signs()).toBe(before + 1);
 
@@ -295,7 +302,7 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.getByRole("link", { name: "Identities" }).click();
   await page.getByRole("link", { name: "Build box" }).click();
   await page.getByLabel(/e2e\/forge/).check();
-  await page.getByRole("button", { name: "Save" }).click();
+  await saveCeiling(page);
   await expect.poll(async () => (await ceiling()).scope.keys.length).toBe(1);
   expect(await signs()).toBe(before + 5);
   const forge = await ai.post("/api/v1/requests/key", { key: "e2e/forge", duration_secs: 300, uses: 1, reason: REASON });

@@ -454,6 +454,26 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       });
     }
+    // Issue or replace the token. It comes back once, in the finish's answer, and is shown until the page is left.
+    const issue = $("issue-token");
+    issue.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      const btn = $("issue-token-btn");
+      busy(btn, true);
+      try {
+        const input = { days: Number($("t-days").value), machine: $("t-machine").value.trim() || null };
+        const r = await stepUp("token.issue", issue.dataset.identity, input, { box: "token-terms", list: "token-terms-list" });
+        $("enrollment-token").textContent = r.token;
+        $("token-terms").hidden = true;
+        $("new-token").hidden = false;
+        issue.hidden = true;
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
     const form = $("ceiling");
     const minute = (t) => {
       const [h, m] = (t || "00:00").split(":").map(Number);
