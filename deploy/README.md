@@ -236,6 +236,10 @@ began. If you did not restore anything, press "Shut it all down" and find out wh
 
 `keyholder verify` makes the same comparison by hand.
 
+**If you audit the receiver's file**, look at every change of `epoch`. It stays there forever, and each one must match an
+`anchor.restarted` event in Keyholder's log, whose `proof` names the passkey approval (`anchor.ack`). A new epoch without
+one means someone with the shared key started it, not an owner.
+
 ### Backups
 
 Keyholder takes a Raft snapshot on a schedule with the backup token, into `KEYHOLDER_SNAPSHOT_DIR` (`/snapshots`
