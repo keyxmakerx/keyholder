@@ -739,13 +739,18 @@ impl Target {
             return Err(Denied::Ambiguous);
         }
         let (action, repo_len) = classify(method, &segments, &params)?;
-        Ok(Self {
+        let target = Self {
             action,
             segments,
             trailing_slash,
             query: query.map(str::to_owned),
             repo_len,
-        })
+        };
+        // A bare `*` is sent encoded, so what is sent can be longer than what came.
+        if target.path().len() > MAX_PATH {
+            return Err(Denied::Ambiguous);
+        }
+        Ok(target)
     }
 
     /// What the request does.
@@ -972,6 +977,16 @@ mod tests {
             &Host::parse("forge.example").unwrap(),
             &Target::new(method, path, query)?,
         )
+    }
+
+    #[test]
+    fn the_path_that_is_sent_keeps_to_the_limit_too() {
+        let fits = format!("/{}", "*".repeat((MAX_PATH - 1) / 3));
+        let t = Target::new("GET", &fits, None).unwrap();
+        assert_eq!(Target::new("GET", &t.path(), None), Ok(t));
+        let grows = format!("/{}", "*".repeat(MAX_PATH / 3 + 1));
+        assert!(grows.len() < MAX_PATH);
+        assert_eq!(Target::new("GET", &grows, None), Err(Denied::Ambiguous));
     }
 
     #[test]
