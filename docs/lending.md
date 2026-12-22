@@ -12,6 +12,7 @@ How `kh-server` runs the lending core (`kh-lend`) and serves the agent API. The 
 | `KEYHOLDER_VAULT_CA_FILE` | The CA that signed the vault's certificate. Required for `https`; the system roots are not trusted. |
 | `KEYHOLDER_CLIENTS_FILE` | The release's `clients.json`, served by `GET /api/v1/client`. The image sets it. |
 | `KEYHOLDER_TRUSTED_PROXIES` | The reverse proxies in front of Keyholder: addresses or ranges, separated by commas, such as `10.0.0.2, 172.18.0.0/16`. Only these may say, in `X-Forwarded-For`, which machine a request came from. |
+| `KEYHOLDER_VAULT_AUDIT_FILE` | The vault's audit file, readable by Keyholder's user. Every read in it is matched with an approved loan, see [the audit match](../deploy/README.md#the-audit-match). Without it the Now page warns that reads are not checked. |
 | `KEYHOLDER_UTC_OFFSET_MINUTES` | The owner's time zone, as minutes east of UTC, for a ceiling's hours. Default 0. |
 
 The server refuses to start without the first two. The host commands (`setup-code`, `recover`, `verify`, …)

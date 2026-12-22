@@ -22,12 +22,16 @@ listener "tcp" {
   tls_min_version = "tls12"
 }
 
-# The local audit trail, kept with the vault.
+# The local audit trail, kept with the vault. Keyholder reads it and matches every key read with an
+# approved loan (deploy/README.md, "The audit match"). For that the group can read the file, and token
+# accessors are written plainly: an accessor names a token but cannot use it. Tokens and values are
+# still hashed.
 audit "file" "file/" {
   description = "Local audit log"
   options {
-    file_path = "/openbao/logs/audit.log"
-    mode      = "0600"
+    file_path     = "/openbao/logs/audit.log"
+    mode          = "0640"
+    hmac_accessor = "false"
   }
 }
 

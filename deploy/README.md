@@ -144,6 +144,44 @@ halts lending again within a minute.
 Replacing the lending token (not renewing it) makes existing token files unreadable. Their loans can still be taken
 back, because that needs only the accessor in Keyholder's database.
 
+### The audit match
+
+Keyholder reads the vault's own audit file (`KEYHOLDER_VAULT_AUDIT_FILE`) and compares it with what was approved.
+Every key read must be a use Keyholder recorded in the minute before it, made with that loan's own token, and every
+loan token made must belong to a loan. Anything else **halts lending**, alerts every channel, and shows on the Now
+page: which key was read, when, from which address and with whose token. A loan's stolen token is revoked at once.
+So is a loan token nobody asked for.
+
+If you can't explain what it shows, someone may hold Keyholder's vault token. Halting does not lock them out:
+press "Shut it all down", replace the vault token, and replace the values of the keys named. Reading a key yourself
+with the vault's own tools shows up the same way. Acknowledge it with your passkey and lending goes on.
+
+It needs three things, which the compose file and `config.hcl` already have:
+
+- the audit file mounted read-only where Keyholder can see it, with the rotated files beside it;
+- read access for Keyholder's user: `mode = "0640"` on the audit device, and the vault's group (`group_add`);
+- `hmac_accessor = "false"` on the file device. An accessor names a token and cannot use it. Values and tokens
+  stay hashed.
+
+Coming from an earlier version, copy the `file/` block of `config.hcl` into yours and restart the vault. The Now page
+says "Vault reads are not checked" until the match runs. Once it has run, it also halts if the file can't be read for
+two minutes, or if a loan never appears in it: a check that sees nothing must not look like a clean one.
+
+**Rotating the file.** Rename it, then tell the vault to reopen it. Keep the newest renamed file uncompressed and in
+the same folder until the next rotation:
+
+```sh
+docker compose -f deploy/compose.yaml exec openbao mv /openbao/logs/audit.log /openbao/logs/audit.log.1
+docker compose -f deploy/compose.yaml kill -s HUP openbao
+```
+
+Keyholder reads the renamed file to its end first, also when it was down meanwhile. Don't empty the file in place
+(logrotate's `copytruncate`): entries can be lost, and Keyholder then alerts that part of the log was missed. That
+alone does not halt lending, and neither does restarting the vault.
+
+Restoring an older copy of Keyholder's database halts lending once if a key was read after the copy was made, because
+the copy has no record of those reads.
+
 ### Backups
 
 Keyholder takes a Raft snapshot on a schedule with the backup token, into `KEYHOLDER_SNAPSHOT_DIR` (`/snapshots`

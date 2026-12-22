@@ -204,6 +204,8 @@ struct NowPage {
     unseal: Option<UnsealView>,
     /// The standing warning when the drift check is not running.
     unchecked: Option<&'static str>,
+    /// The standing warning while vault reads are not matched with approved loans.
+    unmatched: Option<String>,
     /// AI identities that can't call Keyholder until they get a new token: page and name.
     tokenless: Vec<(String, String)>,
     asks: Vec<Ask>,
@@ -284,6 +286,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
             .and_then(|rx| crate::seal::banner(*rx.borrow())),
         halt: halt_note(&app).await,
         unchecked: super::drift_unchecked(&app),
+        unmatched: super::audit_unmatched(&app).await?,
         tokenless: query::tokenless(pool, now)
             .await?
             .into_iter()
@@ -399,6 +402,7 @@ mod tests {
             vault,
             halt,
             unchecked,
+            unmatched: None,
             tokenless: Vec::new(),
             unseal: None,
             asks: Vec::new(),
@@ -424,6 +428,7 @@ mod tests {
         let halt = crate::screens::HaltView {
             text: "The vault no longer matches.",
             detail: Some("policy kh-loan-read: text differs".into()),
+            detail_label: "What differs:",
             action: Some(crate::screens::HaltAction {
                 name: "vault.drift_ack",
                 label: "I checked the vault: acknowledge with passkey",

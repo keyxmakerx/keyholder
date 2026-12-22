@@ -4,6 +4,7 @@
 
 pub mod alerts;
 pub mod api;
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod db;
@@ -23,11 +24,12 @@ pub mod web;
 
 use std::net::SocketAddr;
 
-/// Starts the drift check and scheduled snapshots, where their tokens are configured.
+/// Starts the drift check, the audit match and scheduled snapshots, where they are configured.
 fn start_ops(
     cfg: &config::Config,
     store: &events::Store,
     seal: &tokio::sync::watch::Receiver<kh_vault::health::SealState>,
+    lending: &std::sync::Arc<dyn lending::Lending>,
 ) -> anyhow::Result<()> {
     let http = alerts::http_client()?;
     let alert_key = cfg.alert_key()?.map(std::sync::Arc::new);
@@ -48,6 +50,18 @@ fn start_ops(
         }),
         None => tracing::warn!(
             "KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE is not set, so the vault's layout is never checked for drift"
+        ),
+    }
+    match &cfg.audit_file {
+        Some(path) => audit::start(audit::AuditMatch::new(
+            path.clone(),
+            lending.clone(),
+            store.clone(),
+            http.clone(),
+            alert_key.clone(),
+        )),
+        None => tracing::warn!(
+            "KEYHOLDER_VAULT_AUDIT_FILE is not set, so vault reads are never matched with approved loans"
         ),
     }
     match &cfg.snapshots {
@@ -136,7 +150,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
              (and KEYHOLDER_VAULT_CA_FILE for https)"
         );
     };
-    start_ops(&cfg, &store, &built.seal)?;
+    start_ops(&cfg, &store, &built.seal, &built.lending)?;
     let app = web::App::with_vault(
         cfg,
         store,

@@ -29,6 +29,12 @@
   <p>{{ why }}</p>
 </section>
 {% endif %}
+{% if let Some(why) = unmatched %}
+<section class="kh-panel kh-panel--needs" role="status" aria-labelledby="audit-h" data-audit="unmatched">
+  <h2 id="audit-h" class="kh-h">Vault reads are not checked</h2>
+  <p>{{ why }}</p>
+</section>
+{% endif %}
 {% if !tokenless.is_empty() %}
 <section class="kh-panel kh-panel--needs" role="status" aria-labelledby="tokenless-h" id="tokenless">
   <h2 id="tokenless-h" class="kh-h">{% if tokenless.len() == 1 %}One AI identity needs a new token{% else %}{{ tokenless.len() }} AI identities need a new token{% endif %}</h2>
