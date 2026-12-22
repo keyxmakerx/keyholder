@@ -176,9 +176,10 @@ At the end of the time, on `kh folder done`, "Take back", a pause, "Shut it all 
 3. **End the programs that hold a file from the folder open.** An open file keeps working whatever its ACL says. The
    helper freezes the cgroups that the account's processes are in, looks for open and mapped files of the folder in
    `/proc`, ends the processes that have one, or that have a socket with a file handle in transit, and lets the others
-   go on. It repeats this until a round finds nothing. The freeze also holds an owner's terminal that the AI was started
-   from, for some milliseconds. A shell or an AI that only has its working folder there isn't ended, since the handle of
-   a folder gives nothing once the entries are gone.
+   go on. It repeats this until a round finds nothing. It freezes a cgroup only if the account is alone in it, or if it
+   is a login session, where the owner's terminal then stands still for some milliseconds. It never freezes a service
+   or its own cgroup. A shell or an AI that only has its working folder there isn't ended, since the handle of a folder
+   gives nothing once the entries are gone.
 4. Call `settle(loan)`, so that recording takes its last look while the files still show who made them.
 5. **Hand over what the AI made.** Each entry owned by the account, or by its ranges in `/etc/subuid`, goes to the owner
    and group of the lent folder. Then its ACL and mode are written anew: no entry for the account, no setuid or setgid
@@ -243,8 +244,8 @@ checks it before each loan, and so does `kh-hostd doctor`.
 - **A full disk.** The AI can fill the file system that the folder is on. The helper has no quota.
 - **Programs that check modes.** During a loan a file shows its mask as the group's rights, so `0600` looks like
   `0660`. Some programs, such as `ssh`, then refuse the file. It is right again afterwards.
-- **A program that passes a file handle around, in a cgroup that can't be frozen**, such as the top one or the helper's
-  own. The helper looks five times then, but not at one moment.
+- **A program that passes a file handle around, in a cgroup that isn't frozen**, such as a service that others share.
+  The helper looks five times then, but not at one moment.
 - **A file or folder that the owner moves out during a loan.** It keeps the entry for the account. The end of the loan
   says how many of the first files weren't found.
 - **What the AI may do anyway**, through groups or "everyone".

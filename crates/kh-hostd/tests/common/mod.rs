@@ -145,19 +145,23 @@ pub fn copy(from: &Path, to: &Path) {
     assert!(done.success());
 }
 
+/// Where cgroup v2 is.
+pub fn cgroup_mount() -> PathBuf {
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap();
+    mounts
+        .lines()
+        .map(|l| l.split(' ').collect::<Vec<_>>())
+        .find(|f| f[2] == "cgroup2")
+        .map(|f| PathBuf::from(f[1]))
+        .expect("these tests need cgroup v2")
+}
+
 /// A cgroup of the test's own.
 pub struct Cgroups(pub PathBuf);
 
 impl Cgroups {
     pub fn new() -> Self {
-        let mounts = fs::read_to_string("/proc/self/mounts").unwrap();
-        let base = mounts
-            .lines()
-            .map(|l| l.split(' ').collect::<Vec<_>>())
-            .find(|f| f[2] == "cgroup2")
-            .map(|f| PathBuf::from(f[1]))
-            .expect("these tests need cgroup v2");
-        let dir = base.join(format!("kh-test-{}", unique()));
+        let dir = cgroup_mount().join(format!("kh-test-{}", unique()));
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }
