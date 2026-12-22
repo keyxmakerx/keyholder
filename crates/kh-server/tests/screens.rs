@@ -18,6 +18,7 @@ struct Server {
     base: Url,
     vault: FakeVault,
     store: kh_store::Store,
+    alert_key: Arc<kh_server::sealed::AlertKey>,
 }
 
 async fn server() -> Server {
@@ -46,6 +47,7 @@ async fn server() -> Server {
         kh_lend::Config::default(),
     );
     let lending = kh_server::lending::start(Arc::new(lender)).await.unwrap();
+    let alert_key = Arc::new(cfg.alert_key().unwrap().unwrap());
     let app = App::with_lending(cfg, store.clone(), Some(lending), None).unwrap();
     tokio::spawn(async move {
         axum::serve(
@@ -59,6 +61,7 @@ async fn server() -> Server {
         base: Url::parse(&origin).unwrap(),
         vault,
         store,
+        alert_key,
     }
 }
 
@@ -1213,4 +1216,126 @@ async fn a_cut_log_halts_until_a_passkey_starts_a_new_run_of_anchors() {
     assert_eq!((state.epoch, state.confirmed_seq), (1, Some(head.seq)));
     let settings = page(&mut owner, "/settings").await;
     at(&settings, "Outside copy of the event log");
+}
+
+#[tokio::test]
+async fn asking_for_a_decoy_pauses_the_ai_and_tells_the_owner() {
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot", "Other"])
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}/hook", listener.local_addr().unwrap());
+    let (tx, mut alerts) = tokio::sync::mpsc::unbounded_channel();
+    let receiver = axum::Router::new().fallback(move |body: String| {
+        let _ = tx.send(body);
+        async { "ok" }
+    });
+    tokio::spawn(async move { axum::serve(listener, receiver).await });
+    kh_server::alerts::add(
+        s.store.pool(),
+        &s.alert_key,
+        kh_server::alerts::ChannelKind::Webhook,
+        "Hook",
+        &hook.parse().unwrap(),
+    )
+    .await
+    .unwrap();
+
+    // Whatever else the form says, a decoy has a random value, no destination and no admin mark.
+    at(&page(&mut owner, "/keys/new").await, "It is a decoy");
+    let r = owner
+        .browser
+        .post_form(
+            "/keys",
+            &[
+                ("name", "prod/admin"),
+                ("kind", "login"),
+                ("lend", "decoy"),
+                ("hosts", "forge.example"),
+                ("sent_as", "basic"),
+                ("allow", "GET /**"),
+                ("admin", "on"),
+                ("value_source", "entered"),
+                ("username", "a-real-name"),
+                ("password", "a-real-password"),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let (key, canary, admin, tier): (String, bool, bool, String) =
+        sqlx::query_as("SELECT id, canary, admin, tier FROM keys WHERE name = 'prod/admin'")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert!(canary && !admin && tier == "exposed");
+    let stored = s.vault.value(&key).unwrap();
+    assert!(!stored.contains("a-real"), "{stored}");
+    let sent: i64 = sqlx::query_scalar("SELECT count(*) FROM key_destinations")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(sent, 0);
+    let keys = page(&mut owner, "/keys").await;
+    at(&keys, "decoy");
+    assert!(!keys.contains(&format!("/keys/{key}/replace")));
+
+    let mut pauses = kh_server::pauses::Pauses::new(
+        s.store.clone(),
+        Some(s.alert_key.clone()),
+        kh_server::alerts::http_client().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pauses.step().await.unwrap(), 0);
+
+    // The answer is the one for a key that does not exist; the next call is refused as paused.
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let r = agent
+        .post(
+            "/api/v1/requests/key",
+            &json!({ "key": "prod/admin", "duration_secs": 600, "uses": 1, "reason": REASON }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(
+        r.json().unwrap()["error"]["refusal"]["rule"],
+        "key_not_allowed",
+        "{}",
+        r.body
+    );
+    let r = agent
+        .post("/api/v1/requests/new", &new_key_body(1))
+        .await
+        .unwrap();
+    assert!(r.body.contains("identity_paused"), "{}", r.body);
+
+    // One alert, and only one.
+    assert_eq!(pauses.step().await.unwrap(), 1);
+    let got = alerts.recv().await.unwrap();
+    assert!(got.contains(kh_server::pauses::DECOY), "{got}");
+    assert!(
+        got.contains("CI bot") && got.contains("prod/admin"),
+        "{got}"
+    );
+    assert_eq!(pauses.step().await.unwrap(), 0);
+
+    // Asking too often pauses and tells the owner as well.
+    let other = Agent::new(s.base.clone(), &ids[1].token).unwrap();
+    for _ in 0..100 {
+        let r = other
+            .post("/api/v1/requests/new", &new_key_body(1))
+            .await
+            .unwrap();
+        if r.body.contains("identity_paused") {
+            break;
+        }
+    }
+    assert_eq!(pauses.step().await.unwrap(), 1);
+    let got = alerts.recv().await.unwrap();
+    assert!(got.contains(kh_server::pauses::PAUSED), "{got}");
+    assert!(got.contains("Other") && got.contains("too many"), "{got}");
 }

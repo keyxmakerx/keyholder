@@ -303,7 +303,7 @@ fn flags(card: &RequestCard, offset: i32) -> Vec<Flag> {
             }
             if k.canary {
                 out.push(flag(
-                    "This is a canary key.",
+                    "This is a decoy key.",
                     Some("It is never lent. Something asked for a key nobody should use.".into()),
                 ));
             }

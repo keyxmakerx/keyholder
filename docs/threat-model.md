@@ -91,7 +91,7 @@ There is no Exposed tier for agents. How the broker works, and what it does not 
 | Token files encrypted with a key derived from Keyholder's token, which is not in `/data` | A4 reading loan tokens from a copy of `/data` | A4 holding both `/data` and the token file |
 | Strict CSP, CSRF tokens, `SameSite=Strict`, origin checks; the API ignores cookies | A3 cross-site attacks | an attacker with the approver's unlocked device |
 | Text from agents is bounded, single-line, and refused if it holds control, zero-width or direction characters | A1 spoofing the interface with crafted text | persuasive but plain text |
-| Canaries and flood brakes pause the identity and alert | A1 probing or flooding | A1 causing an outage on purpose; that is accepted, because it fails closed |
+| Decoy keys, which the owner adds and nothing should ask for, and the flood and decline brakes pause the identity and alert | A1 probing or flooding | an owner who adds no decoy; A1 causing an outage on purpose; that is accepted, because it fails closed |
 | Signed releases, SBOM, `cargo deny`, `cargo audit`, digest pinning in the docs | A6 tampering after release | a malicious change that passes review |
 
 ## Rules that follow from this

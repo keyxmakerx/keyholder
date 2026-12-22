@@ -259,7 +259,15 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   // Only the fields that fit are shown: an SSH key has nowhere it can be sent on the web.
   await page.getByLabel("Kind").selectOption("ssh_key");
   await expect(page.getByLabel("Hosts")).toBeHidden();
+  await expect(page.getByLabel("Agents may ask for it")).toBeHidden();
   await page.getByLabel("Kind").selectOption("api_key");
+  await expect(page.getByLabel("Agents may ask for it")).toBeChecked();
+  // A decoy needs no destination and no value.
+  await page.getByLabel("It is a decoy").check();
+  await expect(page.getByLabel("Hosts")).toBeHidden();
+  await expect(page.getByLabel("Value", { exact: true })).toBeHidden();
+  await shot(page, "key-new-decoy");
+  await page.getByLabel("Agents may ask for it").check();
   await expect(page.getByLabel("Username sent with it")).toBeHidden();
   await page.getByLabel("Sent as").selectOption("basic");
   await expect(page.getByLabel("Username sent with it")).toBeVisible();

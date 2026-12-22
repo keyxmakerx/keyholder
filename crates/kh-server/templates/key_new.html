@@ -37,19 +37,24 @@
   <fieldset class="kh-stack" id="k-lend">
     <legend class="kh-eyebrow">Use</legend>
     <div class="kh-choices">
-      <label class="kh-choice">
-        <span class="kh-choice__top"><input type="radio" name="lend" value="broker"{% if !store_only %} checked{% endif %}> Agents may ask for it</span>
+      <label class="kh-choice" id="k-broker">
+        <span class="kh-choice__top"><input type="radio" name="lend" value="broker"{% if !store_only && !decoy %} checked{% endif %}> Agents may ask for it</span>
         <small>Keyholder adds it to their requests. No agent ever sees the value.</small>
       </label>
       <label class="kh-choice">
         <span class="kh-choice__top"><input type="radio" name="lend" value="store"{% if store_only %} checked{% endif %}> Only keep it</span>
         <small>No agent can use it until you say where it may be sent.</small>
       </label>
+      <label class="kh-choice">
+        <span class="kh-choice__top"><input type="radio" name="lend" value="decoy"{% if decoy %} checked{% endif %}> It is a decoy</span>
+        <small>A trap, never lent. An agent that asks for it is paused, loses every loan, and you get an alert.</small>
+      </label>
     </div>
   </fieldset>
+  <p class="kh-hint" id="k-decoy" hidden>Give it a tempting name, such as <code>prod/admin</code>, and mention that name only where an agent has no reason to look. Keyholder makes up its value, so there is nothing to steal.</p>
   <p class="kh-flag" id="k-not-web" hidden>This kind of key cannot be sent with a web request. Keyholder keeps it, and no agent can use it.</p>
   {% include "destination_fields.html" %}
-  <fieldset class="kh-stack">
+  <fieldset class="kh-stack" id="k-value-set">
     <legend class="kh-eyebrow">Value</legend>
     <div class="kh-choices">
       <label class="kh-choice">
@@ -74,7 +79,7 @@
       <input id="k-pass" name="password" type="password" autocomplete="off" spellcheck="false">
     </div>
   </fieldset>
-  <label class="kh-check"><input name="admin" type="checkbox"{% if admin %} checked{% endif %}><span>This is admin access<small>Only identities allowed admin keys can be lent it.</small></span></label>
+  <label class="kh-check" id="k-admin"><input name="admin" type="checkbox"{% if admin %} checked{% endif %}><span>This is admin access<small>Only identities allowed admin keys can be lent it.</small></span></label>
   <div class="kh-row"><button class="kh-btn kh-btn--solid" type="submit" id="add-key">Add the key</button><a class="kh-btn kh-btn--quiet" href="/keys">Cancel</a></div>
 </form>
 {% endblock %}

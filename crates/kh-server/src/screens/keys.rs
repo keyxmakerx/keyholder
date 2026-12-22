@@ -27,7 +27,7 @@ pub struct KeyView {
     /// last rotation.
     pub replace: bool,
     pub rotate_needed: bool,
-    /// Offer "Where it may be sent": a kind the broker can carry, and not a canary.
+    /// Offer "Where it may be sent": a kind the broker can carry, and not a decoy.
     pub sendable: bool,
     pub name: String,
     pub description: String,
@@ -89,7 +89,7 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
             tags.push(("admin", false));
         }
         if k.canary {
-            tags.push(("canary", false));
+            tags.push(("decoy", false));
         }
         let view = KeyView {
             id: k.id.clone(),
@@ -174,6 +174,8 @@ struct NewKeyPage {
     kinds: Vec<KindOpt>,
     /// Keep the key without saying where it may be sent. No agent can use it until then.
     store_only: bool,
+    /// Never lent. An identity that asks for it is paused.
+    decoy: bool,
     dest: DestinationForm,
 }
 
@@ -198,7 +200,7 @@ pub struct NewKeyForm {
     username: String,
     #[serde(default)]
     password: String,
-    /// `store` to keep the key without a destination.
+    /// `store` to keep the key without a destination, `decoy` for a decoy.
     #[serde(default)]
     lend: String,
     #[serde(flatten)]
@@ -247,6 +249,7 @@ async fn new_key_page(
             })
             .collect(),
         store_only: form.is_some_and(|f| f.lend == "store"),
+        decoy: form.is_some_and(|f| f.lend == "decoy"),
         dest: form.map_or_else(DestinationForm::read_only, |f| f.dest.clone()),
     })
 }
@@ -333,12 +336,15 @@ pub async fn add(
             }
         }
     };
-    let generated = f.value_source == "generated";
-    let value = match form_value(kind, generated, &entered, f.username.trim(), &password) {
+    let decoy = f.lend == "decoy";
+    // A decoy's value is always random, so a real one can't end up behind it.
+    let generated = decoy || f.value_source == "generated";
+    let username = if decoy { "admin" } else { f.username.trim() };
+    let value = match form_value(kind, generated, &entered, username, &password) {
         Ok(v) => v,
         Err(m) => return new_key_page(&app, &s, Some(&f), Some(m.into())).await,
     };
-    let dest = if destination::brokerable(kind) && f.lend != "store" {
+    let dest = if destination::brokerable(kind) && f.lend != "store" && !decoy {
         match f.dest.read(Some(kind)) {
             Ok(d) => Some(d),
             Err(m) => return new_key_page(&app, &s, Some(&f), Some(m)).await,
@@ -356,7 +362,8 @@ pub async fn add(
             ExposureTier::Exposed
         },
         destination: dest,
-        admin: f.admin.is_some(),
+        admin: !decoy && f.admin.is_some(),
+        decoy,
         description: f.description.trim().to_owned(),
         generated,
     };
