@@ -8,12 +8,18 @@
 <section class="kh-stack" aria-labelledby="pk-h">
   <div class="kh-panel__head">
     <h2 id="pk-h">Your passkeys</h2>
-    <span class="kh-small kh-muted">Adding or removing a passkey needs a fresh tap.</span>
+    <span class="kh-small kh-muted">Adding or removing a passkey needs a fresh tap. Removing one logs out every other browser.</span>
   </div>
   {% if require_uv %}
   <p class="kh-small kh-muted">Every tap needs a PIN or fingerprint.</p>
   {% else %}
   <div class="kh-flag"><p>PIN and fingerprint checks are off on this instance (keyholder no-pin).</p></div>
+  {% endif %}
+  {% if !before_recovery.is_empty() %}
+  <div class="kh-flag" id="before-recovery">
+    <p>You got back in through recovery. These passkeys were there before, and still log in: {{ before_recovery|join(", ") }}.</p>
+    <p>Remove each one you lost or don't recognize.</p>
+  </div>
   {% endif %}
   <div class="kh-table-wrap">
     <table class="kh-table" id="passkeys">
@@ -39,6 +45,15 @@
         <button type="submit" class="kh-btn">Add a passkey</button>
       </span>
     </div>
+  </form>
+</section>
+
+<section class="kh-stack" aria-labelledby="se-h" id="sessions">
+  <h2 id="se-h">Where you are logged in</h2>
+  <p>{% if sessions > 1 %}On {{ sessions }} browsers, counting this one.{% else %}Only on this browser.{% endif %} Logging out everywhere includes this browser, and drops any approval or new passkey that is half done.</p>
+  <form method="post" action="/logout/everywhere" class="kh-row">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <button type="submit" class="kh-btn">Log out everywhere</button>
   </form>
 </section>
 

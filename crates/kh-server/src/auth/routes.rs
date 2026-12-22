@@ -27,6 +27,7 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/login/start", post(login_start))
         .route("/auth/login/finish", post(login_finish))
         .route("/logout", post(logout))
+        .route("/logout/everywhere", post(logout_everywhere))
         .route("/auth/step-up/finish", post(step_up_finish))
         .route("/settings", get(settings_page))
         .route("/settings/passkeys/register/start", post(add_passkey_start))
@@ -159,6 +160,11 @@ async fn login_finish(
         Err(_) => return Err(login_failed(&app, ip, "assertion refused").await),
     };
     let mut tx = app.store.begin_write().await?;
+    // It may have been removed since it was checked.
+    if !people::has_passkey(tx.conn(), &person.id, &key.id).await? {
+        tx.rollback().await?;
+        return Err(login_failed(&app, ip, "passkey removed").await);
+    }
     session::delete(tx.conn(), &s.id_hash).await?;
     let (_, raw) = session::create(tx.conn(), Kind::Person, Some(&person.id)).await?;
     tx.append_event(ev(
@@ -188,6 +194,32 @@ async fn logout(State(app): State<AppState>, s: Session) -> AppResult<Response> 
             .await?;
     }
     Ok(see_other_with_cookie("/login", session::clear_cookie()))
+}
+
+/// Ends every session of the signed-in person, this one included. It takes access away, so it needs no passkey.
+async fn logout_everywhere(State(app): State<AppState>, s: Session) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let mut tx = app.store.begin_write().await?;
+    let ended = session::end_for_person(tx.conn(), &person, None).await?;
+    tx.append_event(ev(
+        "auth.logout_everywhere",
+        Actor::Person(person),
+        Some(person.to_string()),
+        json!({ "sessions_ended": ended }),
+    ))
+    .await?;
+    tx.commit().await?;
+    Ok(see_other_with_cookie("/login", session::clear_cookie()))
+}
+
+/// Refuses if the session ended after the request came in, for example because a passkey was removed. Call it
+/// in the write transaction that makes a lasting change.
+async fn still_signed_in(conn: &mut sqlx::SqliteConnection, s: &Session) -> AppResult<()> {
+    if session::is_live(conn, &s.id_hash).await? {
+        Ok(())
+    } else {
+        Err(AppError::forbidden("You were logged out. Log in again."))
+    }
 }
 
 /// The signed-in person, or a refusal.
@@ -337,6 +369,10 @@ async fn step_up_finish(
         _ => {}
     }
     let mut tx = app.store.begin_write().await?;
+    still_signed_in(tx.conn(), &s).await?;
+    if !people::has_passkey(tx.conn(), &person, &key.id).await? {
+        return Err(AppError::forbidden("That passkey is not registered here."));
+    }
     let terms = stepup::build_terms(action, tx.conn(), &ctx).await?;
     if terms.hash() != stored_th {
         tx.rollback().await?;
@@ -395,6 +431,10 @@ struct SettingsPage {
     name: String,
     passkeys: Vec<StoredPasskey>,
     require_uv: bool,
+    /// The nicknames of passkeys that were there before this person last got back in through recovery.
+    before_recovery: Vec<String>,
+    /// How many browsers this person is logged in on, this one included.
+    sessions: i64,
     /// How the outside copy of the event log is doing, in a sentence.
     outside: String,
 }
@@ -423,6 +463,35 @@ async fn outside_copy(app: &AppState) -> AppResult<String> {
     })
 }
 
+/// The passkeys that were there before the person last got back in through recovery. Each still logs in, and one of
+/// them may be the passkey that was lost.
+async fn before_recovery(
+    app: &AppState,
+    person: &PersonId,
+    passkeys: &[StoredPasskey],
+) -> AppResult<Vec<String>> {
+    let last: Option<(i64, String)> = sqlx::query_as(
+        "SELECT at_ms, coalesce(json_extract(data, '$.passkey'), '') FROM events
+         WHERE kind = 'recovery.passkey_added' AND subject = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(person.to_string())
+    .fetch_optional(app.store.pool())
+    .await?;
+    let Some((at_ms, added)) = last else {
+        return Ok(Vec::new());
+    };
+    let older = |k: &&StoredPasskey| {
+        k.id != added
+            && crate::util::parse_rfc3339(&k.created_at)
+                .is_none_or(|t| t.unix_timestamp_nanos() / 1_000_000 <= i128::from(at_ms))
+    };
+    Ok(passkeys
+        .iter()
+        .filter(older)
+        .map(|k| k.nickname.clone())
+        .collect())
+}
+
 async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Response> {
     let Some(person) = s.person() else {
         return Ok(see_other("/login"));
@@ -430,10 +499,13 @@ async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Res
     let me = people::get(app.store.pool(), person)
         .await?
         .ok_or(AppError::NotFound)?;
+    let passkeys = people::passkeys_for(app.store.pool(), person).await?;
     page(&SettingsPage {
         c: Chrome::new("Settings", "settings", &s),
         name: me.display_name,
-        passkeys: people::passkeys_for(app.store.pool(), person).await?,
+        before_recovery: before_recovery(&app, person, &passkeys).await?,
+        sessions: session::count_for_person(app.store.pool(), person).await?,
+        passkeys,
         require_uv: settings::require_uv(app.store.pool()).await?,
         outside: outside_copy(&app).await?,
     })
@@ -518,6 +590,7 @@ async fn add_passkey_finish(
         .finish_registration(&body.credential, &state, require_uv)?;
     let nickname = c.subject.unwrap_or_else(|| "Passkey".into());
     let mut tx = app.store.begin_write().await?;
+    still_signed_in(tx.conn(), &s).await?;
     let id = people::insert_passkey(tx.conn(), &person, &nickname, &cred, uv)
         .await
         .map_err(|_| AppError::Conflict("That passkey is already registered.".into()))?;
@@ -529,5 +602,13 @@ async fn add_passkey_finish(
     ))
     .await?;
     tx.commit().await?;
+    crate::alerts::notify_soon(
+        &app,
+        "Keyholder: passkey added",
+        format!(
+            "A new passkey, {nickname}, can now log in and approve. If this was not you, remove it in Settings now. \
+             That also logs out every other browser."
+        ),
+    );
     Ok(Json(json!({ "next": "/settings" })).into_response())
 }

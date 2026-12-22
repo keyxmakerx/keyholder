@@ -53,6 +53,7 @@ pub const KINDS: &[&str] = &[
     "auth.login",
     "auth.login_failed",
     "auth.logout",
+    "auth.logout_everywhere",
     "auth.passkey_added",
     "auth.passkey_removed",
     "auth.pin_not_required",

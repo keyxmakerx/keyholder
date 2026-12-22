@@ -257,12 +257,14 @@ async fn recover_finish(
         .await
         .map_err(|_| AppError::Conflict("That passkey is already registered.".into()))?;
     session::delete(tx.conn(), &s.id_hash).await?;
+    // Whoever holds a lost passkey may be logged in with it.
+    let ended = session::end_for_person(tx.conn(), &person, None).await?;
     let (_, raw) = session::create(tx.conn(), Kind::Person, Some(&person)).await?;
     tx.append_event(ev(
         "recovery.passkey_added",
         Actor::Recovery,
         Some(person.to_string()),
-        json!({ "passkey": id, "user_verified": uv }),
+        json!({ "passkey": id, "user_verified": uv, "sessions_ended": ended }),
     ))
     .await?;
     tx.commit().await?;
