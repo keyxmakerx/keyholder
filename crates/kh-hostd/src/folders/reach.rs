@@ -14,9 +14,13 @@ use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-/// How many folders up from a handle are looked at. Whoever is deeper counts as inside.
-const MAX_UP: u32 = 100_000;
+/// How many folders up from a handle are looked at. The account decides how deep its folders are, so whoever is deeper
+/// counts as inside.
+const MAX_UP: usize = 4096;
+/// How long one process is looked at. Whoever has so much open that it takes longer counts as inside.
+const ONE_TIME: Duration = Duration::from_secs(1);
 /// The kind of file system that shows the files of others as its own.
 const OVERLAY: u32 = 0x794C_7630;
 
@@ -117,9 +121,14 @@ pub struct Look<'a> {
     mounts: HashSet<u64>,
     /// The folder as `mountinfo` would name it: its file system, and the path on that.
     named: (Vec<u8>, PathBuf),
-    /// Folders that were looked at before, by mount, file system and number.
-    known: HashMap<(u64, u64, u64), bool>,
+    /// Folders that were looked at before, also on the way up from others.
+    known: HashMap<Spot, bool>,
+    /// When the look at the present process has to be over.
+    until: Instant,
 }
+
+/// A folder as one mount shows it: the mount, the file system and the number.
+type Spot = (u64, u64, u64);
 
 fn spaces(task: &Path) -> io::Result<(PathBuf, PathBuf)> {
     Ok((
@@ -155,16 +164,19 @@ impl<'a> Look<'a> {
             mounts: all.iter().map(|m| m.id).collect(),
             named,
             known: HashMap::new(),
+            until: Instant::now(),
         })
     }
 
     /// Whether a process can still get at the folder: with something open in any of its threads, in its memory, or on
-    /// its way through a socket, with the folder it works in, or through a mount of its own.
+    /// its way through a socket, with the folder it works in, or through a mount of its own. One that would take too
+    /// long to look at counts as inside, or it could hold up the end of the loan.
     ///
     /// # Errors
     ///
     /// It can't be looked at.
     pub fn reaches(&mut self, pid: i32) -> io::Result<bool> {
+        self.until = Instant::now() + ONE_TIME;
         let base = Path::new("/proc").join(pid.to_string());
         if self.any_of(&base.join("map_files"), None)? {
             return Ok(true);
@@ -180,6 +192,10 @@ impl<'a> Look<'a> {
             }
         }
         Ok(false)
+    }
+
+    fn is_late(&self) -> bool {
+        Instant::now() > self.until
     }
 
     fn task(&mut self, task: &Path) -> io::Result<bool> {
@@ -201,7 +217,7 @@ impl<'a> Look<'a> {
             }
             theirs = Some(all.iter().map(|m| m.id).collect::<HashSet<u64>>());
         }
-        if has_handle_under_way(task) {
+        if self.has_handle_under_way(task) {
             return Ok(true);
         }
         for at in ["cwd", "root"] {
@@ -219,7 +235,7 @@ impl<'a> Look<'a> {
             l => l?,
         };
         for e in list.flatten() {
-            if self.leads_in(&e.path(), theirs)? {
+            if self.is_late() || self.leads_in(&e.path(), theirs)? {
                 return Ok(true);
             }
         }
@@ -249,13 +265,7 @@ impl<'a> Look<'a> {
         if !listed && !self.is_mounted(mount)? {
             return Ok(true);
         }
-        let key = (mount, seen.dev, seen.inode);
-        if let Some(known) = self.known.get(&key) {
-            return Ok(*known);
-        }
-        let inside = self.is_inside(fd, seen);
-        self.known.insert(key, inside);
-        Ok(inside)
+        self.is_inside(fd, seen, mount)
     }
 
     fn is_mounted(&mut self, id: u64) -> io::Result<bool> {
@@ -270,25 +280,53 @@ impl<'a> Look<'a> {
     }
 
     /// Whether a folder that wasn't there when the files were listed is in the lent one all the same.
-    fn is_inside(&self, mut fd: OwnedFd, mut seen: Seen) -> bool {
+    fn is_inside(&mut self, mut fd: OwnedFd, mut seen: Seen, mut mount: u64) -> io::Result<bool> {
         let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        for _ in 0..MAX_UP {
+        let mut way = Vec::new();
+        let inside = loop {
+            let spot = (mount, seen.dev, seen.inode);
+            if let Some(known) = self.known.get(&spot) {
+                break *known;
+            }
+            if way.len() == MAX_UP || self.is_late() {
+                // Not kept: another program's folder may be on this way too, and nearer to the top.
+                return Ok(true);
+            }
+            way.push(spot);
             let up = rustix::fs::openat(&fd, "..", flags, Mode::empty())
                 .map_err(io::Error::from)
                 .and_then(|up| Seen::of(&up).map(|s| (up, s)));
             let Ok((up, above)) = up else {
                 // It was removed, or it is a file system that closes itself to root.
-                return false;
+                break false;
             };
             if self.files.has(&above) {
-                return true;
+                break true;
             }
             if (above.dev, above.inode) == (seen.dev, seen.inode) {
-                return false;
+                break false;
             }
+            mount = mount_of(&up)?;
             (fd, seen) = (up, above);
-        }
-        true
+        };
+        self.known
+            .extend(way.into_iter().map(|spot| (spot, inside)));
+        Ok(inside)
+    }
+
+    /// Whether a socket of this thread has a handle under way that nobody took out yet.
+    fn has_handle_under_way(&self, task: &Path) -> bool {
+        let Ok(list) = fs::read_dir(task.join("fdinfo")) else {
+            return false;
+        };
+        list.flatten().any(|e| {
+            self.is_late()
+                || fs::read_to_string(e.path()).is_ok_and(|t| {
+                    t.lines()
+                        .filter_map(|l| l.strip_prefix("scm_fds:"))
+                        .any(|n| n.trim() != "0")
+                })
+        })
     }
 }
 
@@ -303,20 +341,6 @@ fn is_way_in(link: &Path, own: &Path) -> bool {
 
 fn is_overlay(fd: impl AsFd) -> io::Result<bool> {
     Ok(u32::try_from(rustix::fs::fstatfs(fd)?.f_type).is_ok_and(|t| t == OVERLAY))
-}
-
-/// Whether a socket of this thread has a handle under way that nobody took out yet.
-fn has_handle_under_way(task: &Path) -> bool {
-    let Ok(list) = fs::read_dir(task.join("fdinfo")) else {
-        return false;
-    };
-    list.flatten()
-        .filter_map(|e| fs::read_to_string(e.path()).ok())
-        .any(|t| {
-            t.lines()
-                .filter_map(|l| l.strip_prefix("scm_fds:"))
-                .any(|n| n.trim() != "0")
-        })
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::acl::Rights;
-use kh_hostd::folders::holders::{Uids, only};
+use kh_hostd::folders::holders::{Uids, end_holders, only};
 use kh_hostd::folders::keeper::{Keeper, Watch};
 use kh_hostd::folders::reach::{Files, Look};
 use kh_hostd::folders::survey::{Found, Refusal, check_not_run, reachable, survey};
@@ -21,7 +21,7 @@ use kh_hostd::folders::walk::{Names, Order, Seen, open_inside, open_real, walk};
 use kh_hostd::folders::{Folders, Loan, OpenError, Undo};
 use kh_hostd::paths::Who;
 use kh_hostd::records::Approval;
-use rustix::fs::{CWD, FileType, Mode};
+use rustix::fs::{CWD, FileType, Mode, OFlags};
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader, Read};
@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const SAM: u32 = 54_000;
@@ -676,6 +676,91 @@ fn nobody_stays_inside_after_the_end() {
     }
 }
 
+/// How far up a program's folders reach is the AI's to decide, and so is how many it has open.
+#[test]
+fn very_deep_folders_elsewhere_hold_up_no_end() {
+    if !root() {
+        return;
+    }
+    let (w, other) = (World::new(), World::new());
+    let deep = w.dir.path().join("deep");
+    fs::create_dir(&deep).unwrap();
+    let mut at = open_real(deep.to_str().unwrap()).unwrap();
+    let mut held = Vec::new();
+    for i in 0..10_000 {
+        rustix::fs::mkdirat(&at, "d", Mode::from_raw_mode(0o755)).unwrap();
+        let flags = OFlags::DIRECTORY | OFlags::CLOEXEC;
+        at = rustix::fs::openat(&at, "d", flags, Mode::empty()).unwrap();
+        if i % 500 == 499 {
+            held.push(at.try_clone().unwrap());
+        }
+    }
+    let mut decoys: Vec<Child> = held
+        .chunks(2)
+        .map(|h| {
+            let mut c = w.command("exec sleep 60");
+            c.stdin(h[0].try_clone().unwrap());
+            c.stdout(h[1].try_clone().unwrap());
+            c.spawn().unwrap()
+        })
+        .collect();
+    let mut loans = [w.open(false), other.open(false)];
+    let mut inside = [w.start("cd $P"), other.start("cd $P")];
+    let mut outside = other.start("true");
+    let began = Instant::now();
+    let took = std::thread::scope(|s| {
+        let all = loans.each_mut().map(|u| {
+            s.spawn(|| {
+                assert!(end(u).programs_ended >= 1);
+                began.elapsed()
+            })
+        });
+        all.map(|t| t.join().unwrap())
+    });
+    assert!(took.iter().all(|t| t.as_secs() < 20), "{took:?}");
+    println!("closed after {took:?}");
+    for c in &mut inside {
+        assert_eq!(c.wait().unwrap().signal(), Some(9));
+    }
+    assert!(outside.try_wait().unwrap().is_none());
+    outside.kill().unwrap();
+    outside.wait().unwrap();
+    // Those that are too deep to be sure of count as inside.
+    assert!(decoys.last_mut().unwrap().try_wait().unwrap().is_some());
+    for c in &mut decoys {
+        let _ = c.kill();
+        c.wait().unwrap();
+    }
+    Command::new("rm").arg("-rf").arg(&deep).status().unwrap();
+}
+
+/// When the time for the look is up, nobody of the account goes on, and everyone else does.
+#[test]
+fn a_look_that_takes_too_long_ends_all_of_the_account() {
+    if !root() {
+        return;
+    }
+    let (w, other) = (World::new(), World::new());
+    let top = open_real(w.folder.to_str().unwrap()).unwrap();
+    let mut freezer = w.folders.freezer();
+    freezer.look_at_most = Duration::ZERO;
+    // One that has stopped itself, and one that keeps starting others.
+    let mut theirs = [
+        w.start("kill -STOP $$"),
+        w.start("while :; do sleep 0.01 & done"),
+    ];
+    let mut others = other.start("true");
+    let uids = Uids::of("agent", w.ai).unwrap();
+    let n = end_holders(&uids, &top, &Files::default(), &freezer).unwrap();
+    assert!(n >= 2, "{n}");
+    for c in &mut theirs {
+        assert_eq!(c.wait().unwrap().signal(), Some(9));
+    }
+    assert!(others.try_wait().unwrap().is_none());
+    others.kill().unwrap();
+    others.wait().unwrap();
+}
+
 /// Folders that came in after the files were listed, seen from inside.
 #[test]
 fn a_folder_that_is_not_on_the_list_is_inside_too() {
@@ -1067,6 +1152,39 @@ fn what_a_killed_helper_left_frozen_goes_on() {
         a.becomes(false);
         assert!(!list.exists());
     }
+}
+
+/// Two accounts are looked at together, and one list names what is frozen for both.
+#[test]
+fn what_is_frozen_for_one_account_stays_so_when_another_is_done() {
+    if !root() {
+        return;
+    }
+    let (w, w2) = (World::new(), World::new());
+    let (a, b) = (Alone::new(&w), Alone::new(&w2));
+    fs::create_dir_all(&w.folders.records).unwrap();
+    let freezer = w.folders.freezer();
+    let list = || fs::read_to_string(&freezer.list).unwrap();
+    let all_of = |w: &World| {
+        let frozen = freezer.start(Duration::from_secs(60));
+        let still = frozen.all_of(&Uids::of("agent", w.ai).unwrap()).unwrap().1;
+        (frozen, still)
+    };
+    let (first, second) = (all_of(&w), all_of(&w2));
+    assert!(first.1 && second.1 && a.is_frozen() && b.is_frozen());
+    assert_eq!(list().lines().count(), 2);
+    // What another look froze may go on at any time, so it doesn't count.
+    let third = all_of(&w2);
+    assert!(!third.1);
+    drop(third);
+    assert!(b.is_frozen());
+    drop(first);
+    a.becomes(false);
+    assert!(b.is_frozen());
+    assert_eq!(Path::new(&list()), b.group.0);
+    drop(second);
+    b.becomes(false);
+    assert!(!freezer.list.exists());
 }
 
 #[test]

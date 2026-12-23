@@ -7,11 +7,17 @@
 //!
 //! Nothing stays frozen for long. A thread of its own lets everything go on when the time is up, also while the look
 //! itself hangs on a disk. If the helper dies, the next one, or `kh-hostd folder close`, reads what was frozen.
+//!
+//! The account decides how many programs it has and what they hold, so it could make the look last. Whoever takes too
+//! long to look at is ended, and when all the rounds together take too long, every program of the account is. One
+//! account's look never waits for another's.
 
 use super::reach::{Files, Look};
 use crate::records::replace;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
@@ -27,6 +33,10 @@ const CLEAN_ROUNDS: u32 = 5;
 const FREEZE_TIME: Duration = Duration::from_millis(500);
 /// How long things may be frozen in all while one folder's files are looked for. After that it goes on without.
 const FROZEN_AT_MOST: Duration = Duration::from_secs(2);
+/// How long all rounds together may take, for [`Freezer::look_at_most`].
+pub const LOOK_AT_MOST: Duration = Duration::from_secs(5);
+/// How long the programs that were ended may take to be gone.
+const GONE_TIME: Duration = Duration::from_secs(5);
 /// How many rounds there are at most.
 const MAX_ROUNDS: u32 = 50;
 
@@ -79,6 +89,8 @@ pub struct Freezer {
     pub cgroups: PathBuf,
     /// The list of what is frozen now. Only root can write there.
     pub list: PathBuf,
+    /// How long the look for programs may take in all. After that every program of the account is ended.
+    pub look_at_most: Duration,
 }
 
 /// What is frozen now. Everything goes on when this is dropped, or when its time is up.
@@ -89,6 +101,10 @@ pub struct Frozen<'a> {
     /// Dropping it ends the thread that watches the time.
     clock: Option<(Sender<()>, JoinHandle<()>)>,
 }
+
+/// What this process has frozen now, by the list that it is in. Looks at several accounts go on at the same time, and
+/// they share the list, but never a cgroup: one of them would let it go on while the other still looks.
+static TAKEN: Mutex<BTreeMap<PathBuf, BTreeSet<PathBuf>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Default)]
 struct Groups {
@@ -106,7 +122,7 @@ impl Groups {
     }
 }
 
-fn locked(now: &Mutex<Groups>) -> MutexGuard<'_, Groups> {
+fn locked<T>(now: &Mutex<T>) -> MutexGuard<'_, T> {
     now.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -119,10 +135,7 @@ impl Drop for Frozen<'_> {
         let now = locked(&self.now);
         // Before the list, which may be on a disk that hangs.
         now.melt();
-        if !now.frozen.is_empty() {
-            // A list that stays behind is read by the next helper.
-            let _ = fs::remove_file(&self.freezer.list);
-        }
+        self.freezer.give_back(&now.frozen);
     }
 }
 
@@ -131,9 +144,47 @@ fn set_frozen(group: &Path, yes: bool) -> io::Result<()> {
 }
 
 impl Freezer {
+    /// Puts these on the list, before they are frozen. Returns those that nobody else in this process has frozen.
+    fn take(&self, new: BTreeSet<PathBuf>) -> io::Result<BTreeSet<PathBuf>> {
+        let mut taken = locked(&TAKEN);
+        let own = taken.entry(self.list.clone()).or_default();
+        let new: BTreeSet<PathBuf> = new.difference(own).cloned().collect();
+        if !new.is_empty() {
+            let all: Vec<&str> = own.union(&new).filter_map(|g| g.to_str()).collect();
+            replace(&self.list, all.join("\n").as_bytes())?;
+            own.extend(new.iter().cloned());
+        }
+        Ok(new)
+    }
+
+    /// Takes these off the list, after they go on.
+    fn give_back(&self, old: &BTreeSet<PathBuf>) {
+        if old.is_empty() {
+            return;
+        }
+        let mut taken = locked(&TAKEN);
+        let Some(own) = taken.get_mut(&self.list) else {
+            return;
+        };
+        own.retain(|g| !old.contains(g));
+        // A list that stays behind is read by the next helper, and letting something go on twice does no harm.
+        if own.is_empty() {
+            taken.remove(&self.list);
+            let _ = fs::remove_file(&self.list);
+        } else {
+            let all: Vec<&str> = own.iter().filter_map(|g| g.to_str()).collect();
+            let _ = replace(&self.list, all.join("\n").as_bytes());
+        }
+    }
+
     /// The cgroup of a process, if it may be frozen: not the top one, not one that this process is in, and none with
-    /// anyone else's program in it unless it is a login session.
-    fn group(&self, pid: &str, uids: &Uids) -> Option<PathBuf> {
+    /// anyone else's program in it unless it is a login session. `known` are the answers for those looked at before.
+    fn group(
+        &self,
+        pid: &str,
+        uids: &Uids,
+        known: &mut BTreeMap<PathBuf, bool>,
+    ) -> Option<PathBuf> {
         let of = |pid: &str| {
             let text = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
             let path = text.lines().find_map(|l| l.strip_prefix("0::/"))?;
@@ -144,7 +195,10 @@ impl Freezer {
             .components()
             .all(|c| matches!(c, Component::Normal(_)));
         let at = self.cgroups.join(&group);
-        (plain && !own.starts_with(&group) && (is_session(&group) || only(&at, uids))).then_some(at)
+        let may = *known.entry(at.clone()).or_insert_with(|| {
+            plain && !own.starts_with(&group) && (is_session(&group) || only(&at, uids))
+        });
+        may.then_some(at)
     }
 
     /// Gets ready to freeze things for this long at most.
@@ -197,36 +251,37 @@ impl Frozen<'_> {
     /// Freezes the cgroups of these processes. Returns whether that is all of them.
     fn freeze(&self, pids: &BTreeMap<i32, OwnedFd>, uids: &Uids) -> io::Result<bool> {
         let mut all = true;
-        let mut groups = {
+        let mine = {
             let now = locked(&self.now);
             if now.over {
                 return Ok(false);
             }
             now.frozen.clone()
         };
+        let mut known = BTreeMap::new();
         let mut new = BTreeSet::new();
         for pid in pids.keys() {
-            match self.freezer.group(&pid.to_string(), uids) {
-                Some(g) if groups.contains(&g) => {}
-                // Someone else froze it, and will want it to stay so.
-                Some(g) if is_frozen(&g) => {}
+            match self.freezer.group(&pid.to_string(), uids, &mut known) {
+                Some(g) if mine.contains(&g) => {}
+                // Someone else froze it, and may let it go on at any time.
+                Some(g) if is_frozen(&g) => all = false,
                 Some(g) => {
                     new.insert(g);
                 }
                 None => all = false,
             }
         }
+        let wanted = new.len();
+        // The clock isn't held up by a disk that hangs here.
+        let new = self.freezer.take(new)?;
+        all &= new.len() == wanted;
         if new.is_empty() {
             return Ok(all);
         }
-        groups.extend(new.iter().cloned());
-        let lines: Vec<&str> = groups.iter().filter_map(|g| g.to_str()).collect();
-        // The clock isn't held up by a disk that hangs here.
-        replace(&self.freezer.list, lines.join("\n").as_bytes())?;
         {
             let mut now = locked(&self.now);
-            // From here on the list goes away with this.
-            now.frozen = groups;
+            // From here on they are given back with this.
+            now.frozen.extend(new.iter().cloned());
             if now.over {
                 return Ok(false);
             }
@@ -257,8 +312,8 @@ impl Frozen<'_> {
             // Until no process is new, some may still start others.
             let same = now.keys().eq(all.keys());
             all = now;
-            if same {
-                return Ok((all, still));
+            if same || self.is_over() {
+                return Ok((all, still && same));
             }
         }
         Ok((all, false))
@@ -298,45 +353,77 @@ fn uids_of(pid: i32) -> Option<Vec<u32>> {
     line.split_whitespace().map(|n| n.parse().ok()).collect()
 }
 
+/// The process of this name in `/proc`, if it runs as the account.
+fn process(name: &OsStr, uids: &Uids) -> Option<(i32, OwnedFd)> {
+    let pid = Pid::from_raw(name.to_str()?.parse().ok()?)?;
+    // Held first, so that the number can't pass to another process after it was looked at.
+    let held = pidfd_open(pid, PidfdFlags::empty()).ok()?;
+    let pid = pid.as_raw_pid();
+    let theirs = uids_of(pid)?.iter().any(|u| uids.has(*u));
+    theirs.then_some((pid, held))
+}
+
 /// Every process that runs as the account, by number.
 fn processes(uids: &Uids) -> io::Result<BTreeMap<i32, OwnedFd>> {
     let mut all = BTreeMap::new();
     for e in fs::read_dir("/proc")? {
-        let Some(pid) = e?
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<i32>().ok())
-            .and_then(Pid::from_raw)
-        else {
-            continue;
-        };
-        // Held first, so that the number can't pass to another process after it was looked at.
-        let Ok(held) = pidfd_open(pid, PidfdFlags::empty()) else {
-            continue;
-        };
-        let pid = pid.as_raw_pid();
-        if uids_of(pid).is_some_and(|of| of.iter().any(|u| uids.has(*u))) {
-            all.insert(pid, held);
-        }
+        all.extend(process(&e?.file_name(), uids));
     }
     Ok(all)
 }
 
 /// Ends every process of the account that can still get at the folder `top` with these files in it. Returns how many.
+/// If that takes too long, it ends all of the account's processes.
 ///
 /// # Errors
 ///
-/// The processes can't be looked at, or new ones kept coming.
+/// The processes can't be looked at, or they don't end.
 pub fn end_holders(
     uids: &Uids,
     top: &OwnedFd,
     files: &Files,
     freezer: &Freezer,
 ) -> io::Result<u32> {
-    // There is one list of what is frozen, so one at a time.
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut ended = 0;
+    let account = uids.0.first().map_or(0, |u| u.0);
+    // One at a time for one account, whose programs would be frozen for the other look too.
+    let turn = {
+        static TURNS: Mutex<BTreeMap<u32, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+        Arc::clone(locked(&TURNS).entry(account).or_default())
+    };
+    let _turn = locked(&turn);
+    let ended = &Mutex::new(BTreeSet::new());
+    let done = thread::scope(|s| {
+        let (tell, told) = channel();
+        // On a thread of its own, because a file system that a program of the account serves can hold it up for good.
+        // It goes on when that program ends.
+        let look = thread::Builder::new().spawn_scoped(s, move || {
+            let _ = tell.send(end_found(uids, top, files, freezer, ended));
+        });
+        if look.is_ok()
+            && let Ok(r) = told.recv_timeout(freezer.look_at_most)
+            && !matches!(r, Ok(false))
+        {
+            return r;
+        }
+        eprintln!(
+            "kh-hostd: it took too long to find who was still in a folder, so every program of uid {account} was ended"
+        );
+        end_all(uids, ended).map(|()| true)
+    });
+    done?;
+    let n = locked(ended).len();
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Looks until nobody is found any more. Returns whether it got that far in time.
+fn end_found(
+    uids: &Uids,
+    top: &OwnedFd,
+    files: &Files,
+    freezer: &Freezer,
+    ended: &Mutex<BTreeSet<i32>>,
+) -> io::Result<bool> {
+    let until = Instant::now() + freezer.look_at_most;
     let mut clean = 0;
     let mut time = FROZEN_AT_MOST;
     for _ in 0..MAX_ROUNDS {
@@ -344,28 +431,63 @@ pub fn end_holders(
         let frozen = freezer.start(time);
         let (all, mut still) = frozen.all_of(uids)?;
         let mut look = Look::new(top, files)?;
-        let mut found = 0;
+        let mut found = false;
         for (pid, held) in &all {
-            if look.reaches(*pid)? {
+            if Instant::now() > until {
+                return Ok(false);
+            }
+            // The account may be able to make the look at a process fail, so that counts as inside too.
+            if look.reaches(*pid).unwrap_or(true) {
                 // An error means that it has ended already, which is as good.
                 let _ = pidfd_send_signal(held, Signal::KILL);
-                found += 1;
+                locked(ended).insert(*pid);
+                found = true;
             }
         }
         still &= !frozen.is_over();
         drop(frozen);
         time = time.saturating_sub(began.elapsed());
-        ended += found;
-        clean = if found == 0 { clean + 1 } else { 0 };
+        clean = if found { 0 } else { clean + 1 };
         if clean == CLEAN_ROUNDS || (clean == 1 && still) {
-            return Ok(ended);
+            return Ok(true);
         }
         thread::sleep(Duration::from_millis(5));
     }
-    Err(io::Error::new(
-        ErrorKind::TimedOut,
-        "programs that can still get at the folder keep coming",
-    ))
+    Ok(false)
+}
+
+/// Ends all of the account's processes, and waits until they are gone.
+fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>) -> io::Result<()> {
+    let until = Instant::now() + GONE_TIME;
+    loop {
+        let mut left = false;
+        for e in fs::read_dir("/proc")? {
+            // Each at once, so that one that starts others has no time to.
+            if let Some((pid, held)) = process(&e?.file_name(), uids)
+                && !is_gone(&held)
+            {
+                let _ = pidfd_send_signal(&held, Signal::KILL);
+                locked(ended).insert(pid);
+                left = true;
+            }
+        }
+        if !left {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "programs that may still get at the folder don't end",
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether a process has ended with all its threads. Its number stays until its parent asks for it.
+fn is_gone(held: &OwnedFd) -> bool {
+    let mut of = [PollFd::new(held, PollFlags::IN)];
+    poll(&mut of, Some(&Timespec::default())).is_ok_and(|n| n > 0)
 }
 
 #[cfg(test)]

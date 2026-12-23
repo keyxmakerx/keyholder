@@ -14,7 +14,7 @@ use crate::records::{Approval, gone_is_fine, open as open_own, replace, sync_dir
 use acl::{Acl, EXEC, READ, Rights, WRITE};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use holders::{Freezer, Uids, end_holders};
+use holders::{Freezer, LOOK_AT_MOST, Uids, end_holders};
 use kh_core::id::FolderLoanId;
 use kh_core::root::folder::FolderDoc;
 use reach::Files;
@@ -303,6 +303,7 @@ impl Folders {
         Freezer {
             cgroups: self.cgroups.clone(),
             list: self.records.join("frozen"),
+            look_at_most: LOOK_AT_MOST,
         }
     }
 
@@ -619,10 +620,20 @@ impl Undo {
         raise_limit();
         let mut files = Files::default();
         let place = detach(&self.loan.place);
-        let mut left = self.restore_all(&mut files, false);
+        let uids = Uids::of(&self.loan.doc.account, self.loan.doc.uid);
         let mut ended = 0;
-        let r = Uids::of(&self.loan.doc.account, self.loan.doc.uid).and_then(|uids| {
-            ended = end_holders(&uids, &self.top, &files, &self.freezer)?;
+        // Whoever stands inside goes before the way through all the files, which the account can make long.
+        if let (Ok(uids), Ok(top)) = (&uids, Seen::of(&self.top)) {
+            let only_top = Files {
+                dev: top.dev,
+                inodes: HashSet::from([top.inode]),
+            };
+            // What goes wrong here shows below.
+            ended += end_holders(uids, &self.top, &only_top, &self.freezer).unwrap_or(0);
+        }
+        let mut left = self.restore_all(&mut files, false);
+        let r = uids.and_then(|uids| {
+            ended += end_holders(&uids, &self.top, &files, &self.freezer)?;
             // Whoever was inside may have opened a file that came in after the list was made.
             let listed = files.inodes.len();
             left = self.restore_all(&mut files, false);

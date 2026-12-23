@@ -183,13 +183,20 @@ At the end of the time, on `kh folder done`, "Take back", a pause, "Shut it all 
    ACL says. And files are often readable by everyone and safe only because the home above them is closed, so whoever is
    already inside could go on reading, also what the owner adds later. The helper freezes the cgroups that the account's
    processes are in, looks at each process and each of its threads in `/proc`, ends those listed below, and lets the
-   others go on. It repeats this until a round finds nothing, then lists the folder again, and looks once more if
-   something in it is new. Only then does it restore what was left out. It freezes a cgroup only if the account is alone
+   others go on. It repeats this until a round finds nothing. The first look comes before the entries are removed, for
+   whoever stands in the folder, because the AI can fill a folder that it may write to and so make that step long. After
+   the entries are gone it looks again for open files too, then lists the folder again, and looks once more if something
+   in it is new. Only then does it restore what was left out. It freezes a cgroup only if the account is alone
    in it, or if it is a login session, where the owner's terminal then stands still for some milliseconds. It never
-   freezes a service or its own cgroup. Nothing stays frozen for more than 2 seconds in all: a thread of its own lets
+   freezes a service or its own cgroup. Nothing stays frozen for more than 2 seconds in one look: a thread of its own lets
    everything go on, also when the look hangs on a disk, and the helper then looks five times without freezing. What is
    frozen is written to a file of root's first. If the helper dies, its next start and `kh-hostd folder close`, which
    systemd runs then, let everything on that list go on.
+
+   The AI decides how many programs it has and what they hold, so the look has limits. A program that takes more than a
+   second to look at, or that has a folder open more than 4,096 levels deep, counts as inside. If one look takes more
+   than 5 seconds in all, **every program of the account is ended**, wherever it is. Accounts are looked at side by
+   side, so none waits for another.
 4. Call `settle(loan)`, so that recording takes its last look while the files still show who made them.
 5. **Hand over what the AI made**, after a loan with write access. Each new entry owned by the account goes to the owner
    and group of the lent folder. Then its ACL and mode are written anew: no entry for the account, no setuid or setgid
@@ -208,7 +215,8 @@ At the end of the time, on `kh folder done`, "Take back", a pause, "Shut it all 
   can hide a mount from the list, or put another file system over the folder, so the list proves nothing. This also ends
   a sandbox that never used the folder;
 - it holds a handle of such a namespace, or of a file system that is being mounted;
-- it has a socket with a file handle in transit.
+- it has a socket with a file handle in transit;
+- it can't be looked at, or not in time.
 
 A shell or an AI that only stands in the folder is ended too. The guide says how the AI avoids that: it works there in
 programs that it starts, and doesn't stand there itself.
