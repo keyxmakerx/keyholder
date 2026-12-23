@@ -559,6 +559,27 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // The card for a folder: the passkey call, with the minutes the owner gives.
+  if (page === "folder" && $("approve-folder")) {
+    const btn = $("approve-folder");
+    btn.addEventListener("click", async () => {
+      KH.clearError();
+      busy(btn, true);
+      try {
+        const field = $("minutes");
+        const minutes = Number(field.value);
+        if (field.value === "" || !Number.isInteger(minutes) || minutes < 1 || minutes > Number(field.max)) {
+          throw new Error(`Give a whole number of minutes from 1 to ${field.max}.`);
+        }
+        await stepUp("grant.approve", btn.dataset.folder, { minutes }, { box: "folder-terms", list: "folder-terms-list" });
+        window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+        busy(btn, false);
+      }
+    });
+  }
+
   if (page === "machines") {
     // The code comes back once, in the finish's answer, and is shown until the page is left.
     const form = $("enrol");
@@ -676,6 +697,7 @@ document.addEventListener("DOMContentLoaded", () => {
       $("questions").replaceChildren();
     };
     form.addEventListener("click", (ev) => {
+      if (ev.target.closest('[data-add="folder"]')) add("folder", f(ev.target.closest('[data-row="grant"]'), "folders"));
       if (ev.target.closest('[data-add="input"]')) add("input", f(ev.target.closest('[data-row="task"]'), "inputs"));
       if (ev.target.closest("[data-drop]")) {
         ev.target.closest("[data-row]").remove();
@@ -697,7 +719,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return { type };
     };
     const read = () => {
-      const rules = { accounts: Object.create(null), tasks: Object.create(null), alarms: lines($("alarms")).map((l) => l.trim()) };
+      const rules = { accounts: Object.create(null), tasks: Object.create(null), alarms: lines($("alarms")).map((l) => l.trim()), leave_out: lines($("leave-out")).map((l) => l.trim()) };
       for (const t of rows($("tasks"), "task")) {
         const inputs = Object.create(null);
         for (const i of rows(t, "input")) put(inputs, f(i, "iname").value.trim(), readInput(i), "blank");
@@ -718,10 +740,15 @@ document.addEventListener("DOMContentLoaded", () => {
         }, "task");
       }
       for (const g of rows($("grants"), "grant")) {
+        const folders = Object.create(null);
+        for (const d of rows(g, "folder")) {
+          put(folders, f(d, "path").value.trim(), { write: f(d, "write").checked, max_minutes: whole(f(d, "minutes"), "The minutes for a folder") }, "folder");
+        }
         put(rules.accounts, f(g, "account").value.trim(), {
           identity: f(g, "identity").value,
           tasks: Array.from(f(g, "may").querySelectorAll("input:checked"), (i) => i.value),
           one_off: f(g, "one-off").checked,
+          folders,
         }, "account");
       }
       return rules;
@@ -769,6 +796,11 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         for (const a of r.one_off) {
           ask(`${a} may ask for any command.`, ["You are the only check on what it asks for."], "I will read each command whole before I approve it");
+        }
+        for (const w of r.writes) {
+          ask(`${w.account} may ask to change ${w.path}.`,
+            ["If you, a service or a schedule starts a program or script from there, the AI decides what it does."],
+            "I know what is started from there");
         }
         $("widens").hidden = !r.widens;
         $("rules-terms").hidden = true;

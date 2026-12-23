@@ -10,5 +10,11 @@
     <div class="kh-checks" data-f="may"></div>
     <label class="kh-check"><input data-f="one-off" type="checkbox"{% if g.one_off %} checked{% endif %}><span>One-off commands<small>It may then ask to run any command as root. Only your reading of each request stands in the way.</small></span></label>
   </div>
+  <div class="kh-stack">
+    <span class="kh-legend">Folders it may ask for</span>
+    <p class="kh-muted kh-small">With everything in them. The machine never lends system folders or a whole home folder.</p>
+    <div class="kh-stack" data-f="folders">{% for d in g.folders %}{% include "rules_folder.html" %}{% endfor %}</div>
+    <div class="kh-row"><button type="button" class="kh-btn kh-btn--small" data-add="folder">Add a folder</button></div>
+  </div>
   <div class="kh-row"><button type="button" class="kh-btn kh-btn--small kh-btn--quiet" data-drop>Remove this account</button></div>
 </fieldset>

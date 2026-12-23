@@ -8,6 +8,7 @@
 pub mod ceiling;
 pub mod destination;
 pub mod fmt;
+pub mod folders;
 pub mod identities;
 pub mod keys;
 pub mod machines;
@@ -40,6 +41,9 @@ pub fn routes() -> Router<AppState> {
         .route("/requests/{id}/decline", post(requests::decline))
         .route("/runs/{id}", get(runs::card))
         .route("/runs/{id}/decline", post(runs::decline))
+        .route("/folders/{id}", get(folders::card))
+        .route("/folders/{id}/decline", post(folders::decline))
+        .route("/folders/{id}/take-back", post(folders::take_back))
         .route("/machines", get(machines::list))
         .route("/machines/{id}", get(machines::show))
         .route("/machines/{id}/remove", post(machines::remove))
@@ -98,7 +102,8 @@ pub async fn chrome(
 ) -> AppResult<Chrome> {
     let waiting: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM requests WHERE state = 'pending')
-              + (SELECT count(*) FROM root_requests WHERE state = 'pending')",
+              + (SELECT count(*) FROM root_requests WHERE state = 'pending')
+              + (SELECT count(*) FROM folder_requests WHERE state = 'pending')",
     )
     .fetch_one(app.store.pool())
     .await?;

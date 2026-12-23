@@ -32,6 +32,10 @@ no_run() {
 no_run
 
 if [ "${1:-}" = --remove ]; then
+	# While the service still runs, so that the folders' owners get what the AI made there.
+	if [ -x "$bin/kh-hostd" ] && [ -d "$state/folders" ]; then
+		"$bin/kh-hostd" folder end all || die "a lent folder isn't taken back yet; see journalctl -u kh-hostd"
+	fi
 	systemctl disable --now kh-hostd.service 2>/dev/null || true
 	# The audit rules stay in the kernel until the next restart otherwise.
 	if command -v auditctl >/dev/null; then

@@ -97,18 +97,18 @@ async function enrol(shown) {
   return { answer, token: `khh_${mac("token", random, Buffer.from(answer.server_random, "hex")).toString("base64url")}` };
 }
 
-function runId() {
+function newId(kind) {
   const digits = "0123456789abcdefghjkmnpqrstvwxyz";
   let n = (BigInt(Date.now()) << 80n) | BigInt(`0x${randomBytes(10).toString("hex")}`);
   let out = "";
   for (let i = 0; i < 26; i++, n >>= 5n) out = digits[Number(n & 31n)] + out;
-  return `x_${out}`;
+  return `${kind}_${out}`;
 }
 
 /** Asks for a run. The fields stand in the order the helper writes them in. */
 async function ask(m, { task, inputs = {}, program, args, files = {}, why, timeout }) {
   const section = JSON.parse((await call(m.token, "GET", "/policy")).policy.section);
-  const id = runId();
+  const id = newId("x");
   const facts = {};
   for (const [k, v] of Object.entries(files)) facts[k] = { size: Buffer.byteLength(v), sha256: sha256(v) };
   const run = {
@@ -130,6 +130,39 @@ async function ask(m, { task, inputs = {}, program, args, files = {}, why, timeo
     timeout_secs: timeout,
   };
   await call(m.token, "POST", "/requests", { run: JSON.stringify(run), reason: why, files });
+  return id;
+}
+
+/** Asks for a folder, with a document as the helper writes it. */
+async function askFolder(m, { path, why, minutes, leftOut, included }) {
+  const section = JSON.parse((await call(m.token, "GET", "/policy")).policy.section);
+  const id = newId("g");
+  const folder = {
+    v: 1,
+    id,
+    host: m.answer.host,
+    nonce: randomBytes(32).toString("hex"),
+    account: "agent",
+    uid: 1001,
+    identity: section.accounts.agent.identity,
+    serial: section.serial,
+    path,
+    dev: 2049,
+    inode: 4711,
+    owner: "sam",
+    write: true,
+    minutes,
+    files: 214,
+    folders: 31,
+    bytes: 48200000,
+    largest: [{ path: "photos/harbour.jpg", bytes: 9400000 }],
+    left_out: { count: leftOut.length, first: leftOut },
+    included,
+    git: true,
+    starts_programs: { count: 2, first: ["Makefile", "package.json"] },
+    already_open: false,
+  };
+  await call(m.token, "POST", "/folders", { folder: JSON.stringify(folder), reason: why });
   return id;
 }
 
@@ -199,9 +232,18 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await task.getByLabel("Title").focus();
   await expect(account.getByLabel("restart-site")).toBeChecked();
   await account.getByLabel(/One-off commands/).check();
+  // A folder, and a name that lent folders leave out as well.
+  await account.getByRole("button", { name: "Add a folder" }).click();
+  const folder = account.locator('[data-row="folder"]');
+  await folder.getByLabel("Folder, by its whole path").fill("/etc/nginx");
+  await folder.getByLabel("May ask to change it").check();
+  await page.getByLabel(/Names to add, one per line/).fill("*.sqlite");
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("sh can run anything, so it is never allowed");
   await task.getByLabel("Program").fill("/usr/bin/systemctl");
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#error")).toContainText("it belongs to the system");
+  await folder.getByLabel("Folder, by its whole path").fill("/srv/projects");
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#changes")).toContainText('+ tasks.restart-site.args = ["restart","{unit}"]');
   await expect(page.locator("#questions")).toContainText("systemctl can start other programs");
@@ -211,6 +253,8 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByLabel("No, nothing the AI can change").check();
   await expect(save).toBeDisabled();
   await page.getByLabel("I will read each command whole").check();
+  await expect(save).toBeDisabled();
+  await page.getByLabel("I know what is started from there").check();
   await shot(page, "machine-rules");
   // A change after the review makes it old.
   await task.getByLabel("Seconds it may run").fill("90");
@@ -218,6 +262,7 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByRole("button", { name: "Review the changes" }).click();
   await page.getByLabel("No, nothing the AI can change").check();
   await page.getByLabel("I will read each command whole").check();
+  await page.getByLabel("I know what is started from there").check();
   await save.click();
   await expect(page).toHaveURL(`${ORIGIN}/machines/${m.answer.host}`);
   await expect(page.locator("#waiting")).toContainText("sudo kh-hostd policy accept");
@@ -279,6 +324,51 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.reload();
   await expect(page.locator("#outcome")).toContainText("Ran, exit code 0.");
   await shot(page, "run-done");
+
+  // A folder, with names that try to be more than names. The owner gives less time than was asked for.
+  const lent = await askFolder(m, {
+    path: "/srv/projects/site",
+    why: "fix the menu on small screens",
+    minutes: 120,
+    leftOut: [".env", `deploy/${"long-".repeat(40)}key.pem`, '<button id="approve-folder">x</button>.key'],
+    included: ["test/fake.key"],
+  });
+  await page.getByRole("link", { name: "Now" }).click();
+  await page.getByRole("link", { name: /Build box asks for \/srv\/projects\/site/ }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/folders/${lent}`);
+  await expect(page.locator("#approve-folder")).toHaveCount(1);
+  await expect(page.getByText("Count everything the AI could read there as seen.")).toBeVisible();
+  await expect(page.getByText("can't find every one")).toBeVisible();
+  await expect(page.getByText("It is a Git repository.")).toBeVisible();
+  for (const w of [1280, 390]) {
+    await page.setViewportSize({ width: w, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const hidden = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".kh-args code, #path")).filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0).length);
+    expect(hidden).toBe(0);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await shot(page, "folder-asked");
+  await page.getByLabel("Minutes, 120 at most").fill("121");
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page.locator("#error")).toContainText("from 1 to 120");
+  await page.getByLabel("Minutes, 120 at most").fill("45");
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page.locator("#outcome")).toContainText("Approved, not open yet.");
+  expect((await call(m.token, "GET", `/folders/${lent}?wait=0&known=wait`)).minutes).toBe(45);
+  await call(m.token, "POST", `/folders/${lent}/start`, {});
+  await call(m.token, "POST", `/folders/${lent}/report`, { state: "opened" });
+  await page.getByRole("link", { name: "Now" }).click();
+  await expect(page.locator("#folders")).toContainText(/open for (44|45) min more/);
+  await shot(page, "now-folder");
+  await page.getByRole("button", { name: /Take back \/srv\/projects\/site/ }).click();
+  await expect(page.locator("#folders")).toContainText("being taken back");
+  expect((await call(m.token, "GET", `/folders/${lent}?wait=0&known=lend`)).order).toBe("end");
+  await call(m.token, "POST", `/folders/${lent}/report`, { state: "ended", why: "taken_back", handed_over: 3, programs_ended: 1, linked_outside: 0, not_found: 0 });
+  await page.goto(`${ORIGIN}/folders/${lent}`);
+  await expect(page.locator("#outcome")).toContainText("Over: taken back, just now.");
+  await expect(page.locator("#outcome")).toContainText("The folder's owner got 3 files that the AI made.");
+  await shot(page, "folder-over");
 
   // Off it goes, with no passkey.
   await page.getByRole("link", { name: "web" }).click();

@@ -10,6 +10,7 @@ use kh_core::id::LoanId;
 use kh_core::model::ExposureTier;
 use serde_json::json;
 
+use super::folders::{self, Lent};
 use super::query::{self, LoanRow, RequestRow};
 use super::root_query;
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
@@ -57,20 +58,26 @@ impl Ask {
     }
 }
 
-/// Everything that waits for a person, oldest first: requests for keys and for root.
+/// Everything that waits for a person, oldest first: requests for keys, for root and for folders.
 pub async fn waiting(pool: &sqlx::SqlitePool, now: i64) -> AppResult<Vec<Ask>> {
     let keys = query::pending_requests(pool).await?;
     let runs = root_query::pending(pool).await?;
+    let asked = folders::pending(pool).await?;
     let mut all: Vec<(i64, Ask)> = keys
         .iter()
         .map(|r| (r.created_ms, Ask::new(r, now)))
         .chain(runs.iter().map(|r| (r.created_ms, Ask::for_run(r, now))))
+        .chain(
+            asked
+                .iter()
+                .map(|r| (r.created_at, Ask::for_folder(r, now))),
+        )
         .collect();
     all.sort_by_key(|(at, _)| *at);
     Ok(all.into_iter().map(|(_, a)| a).collect())
 }
 
-/// What the AIs did last, newest first: keys used and commands run as root.
+/// What the AIs did last, newest first: keys used, commands run as root and folders opened.
 async fn touched(pool: &sqlx::SqlitePool, limit: i64, offset: i32) -> AppResult<Vec<Feed>> {
     let uses = query::recent_uses(pool, limit)
         .await?
@@ -82,7 +89,12 @@ async fn touched(pool: &sqlx::SqlitePool, limit: i64, offset: i32) -> AppResult<
         let line = format!("{} ran {} as root on {}", r.identity, r.task, r.machine);
         Some((at, line, r.reason))
     });
-    let mut all: Vec<_> = uses.chain(runs).collect();
+    let opened = folders::opened(pool).await?.into_iter();
+    let opened = opened.filter_map(|r| {
+        let line = format!("{} got {} on {}", r.identity, r.shown(), r.machine);
+        Some((r.opened_at?, line, r.reason))
+    });
+    let mut all: Vec<_> = uses.chain(runs).chain(opened).collect();
     all.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
     all.truncate(usize::try_from(limit).unwrap_or(0));
     Ok(all
@@ -253,6 +265,7 @@ struct NowPage {
     tokenless: Vec<(String, String)>,
     asks: Vec<Ask>,
     out: Vec<Out>,
+    folders: Vec<Lent>,
     hero_s: String,
     back: Vec<Back>,
     feed: Vec<Feed>,
@@ -302,7 +315,12 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
     let asks = waiting(pool, now).await?;
     let loans = query::open_loans(pool).await?;
     let out: Vec<Out> = loans.iter().map(|l| Out::new(l, now)).collect();
-    let hero_s = hero_line(&me.display_name, &loans, now);
+    let folders: Vec<Lent> = folders::out(pool)
+        .await?
+        .iter()
+        .map(|r| Lent::new(r, now))
+        .collect();
+    let hero_s = hero_line(&me.display_name, &loans, folders.len(), now);
     let back = query::ended_loans(pool, now - 86_400_000)
         .await?
         .iter()
@@ -331,13 +349,17 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         unseal: unseal_view(&app).await,
         asks,
         out,
+        folders,
         hero_s,
         back,
         feed,
     })
 }
 
-fn hero_line(name: &str, loans: &[LoanRow], now: i64) -> String {
+fn hero_line(name: &str, loans: &[LoanRow], folders: usize, now: i64) -> String {
+    if loans.is_empty() && folders > 0 {
+        return format!("Hello, {name}. No key is lent right now, only what is below.");
+    }
     if loans.is_empty() {
         return format!("Hello, {name}. Nothing is lent right now.");
     }
@@ -445,6 +467,7 @@ mod tests {
             unseal: None,
             asks: Vec::new(),
             out: Vec::new(),
+            folders: Vec::new(),
             hero_s: String::new(),
             back: Vec::new(),
             feed: Vec::new(),

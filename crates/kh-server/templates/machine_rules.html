@@ -29,6 +29,13 @@
 {{ alarms }}</textarea></label>
   </section>
 
+  <section class="kh-panel" aria-labelledby="leave-h">
+    <h2 id="leave-h">What lent folders leave out</h2>
+    <p class="kh-muted">Files that look like secrets, such as <code>.env</code>, <code>*.pem</code>, <code>id_ed25519</code> and <code>credentials.json</code>, stay closed unless a request names them. You can add more names, not take these away.</p>
+    <label class="kh-field"><span class="kh-legend">Names to add, one per line. A * may stand at the start or the end</span><textarea id="leave-out" rows="3" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="*.sqlite&#10;customers*">
+{{ leave_out }}</textarea></label>
+  </section>
+
   <div class="kh-flag" role="alert" id="error" hidden></div>
   <div class="kh-row"><button type="submit" class="kh-btn kh-btn--big" id="review-btn">Review the changes</button></div>
 </form>
@@ -50,5 +57,6 @@
 
 <template id="blank-task">{% for t in blank_task %}{% include "rules_task.html" %}{% endfor %}</template>
 <template id="blank-grant">{% for g in blank_grant %}{% include "rules_grant.html" %}{% endfor %}</template>
+<template id="blank-folder">{% for d in blank_folder %}{% include "rules_folder.html" %}{% endfor %}</template>
 <template id="blank-input">{% for i in blank_input %}{% include "rules_input.html" %}{% endfor %}</template>
 {% endblock %}
