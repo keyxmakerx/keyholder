@@ -20,8 +20,8 @@ AI, one folder, for a set time, after a tap on a passkey.
 - The helper gives the account access with **ACL entries for that one account**, and shows the folder at a place of its
   own with a bind mount.
 - **Files that look like secrets are left out** unless the request names them.
-- At the end the entries are removed, programs that still hold a file from the folder open are ended, and what the AI
-  made goes to the folder's owner.
+- At the end the entries are removed, programs that could still get at the folder are ended, and what the AI made goes
+  to the folder's owner.
 - If the helper, the recording or Keyholder stops working, the folder closes.
 
 ## Asking
@@ -69,7 +69,11 @@ again. From there it opens the requested folder with no links, no `..` and no ot
 - a folder that overlaps one already lent on this machine, to any AI;
 - a folder with another file system mounted inside, or on a network or FUSE file system, or on one without ACLs;
 - a folder holding a file that has another name outside it (a hard link), since access would reach there too;
-- a folder with more than 200,000 entries.
+- a folder with more than 200,000 entries;
+- to an account that may use other uids or gids in containers (`/etc/subuid`, `/etc/subgid`, or a source in
+  `/etc/nsswitch.conf` that the helper can't read). An entry that closes a file names one uid, so for those others the
+  rights of "everyone" would count. `useradd` gives such a range to ordinary accounts on many systems. The owner has to
+  remove it, and `kh-hostd doctor` says so. A loan ends if the account gets a range meanwhile.
 
 **Never with write access:**
 
@@ -170,28 +174,49 @@ makes. An AI that can already reach the real path can still use that one.
 At the end of the time, on `kh folder done`, "Take back", a pause, "Shut it all down", a removed machine, or
 `sudo kh-hostd folder end <loan>|all`:
 
-1. Detach the mount and remove the entry of the top folder. Nothing new can be opened through either.
-2. Restore the ACL and mode of every other entry. If they are still what the helper set, the exact old ones come back.
-   If someone changed them during the loan, or the entry is new, only the account's own entries are taken out. The mode
-   is always written too: removing an ACL alone leaves the raised mask behind as the group's rights.
-3. **End the programs that hold a file from the folder open.** An open file keeps working whatever its ACL says. The
-   helper freezes the cgroups that the account's processes are in, looks for open and mapped files of the folder in
-   `/proc`, ends the processes that have one, or that have a socket with a file handle in transit, and lets the others
-   go on. It repeats this until a round finds nothing. It freezes a cgroup only if the account is alone in it, or if it
-   is a login session, where the owner's terminal then stands still for some milliseconds. It never freezes a service or
-   its own cgroup. Nothing stays frozen for more than 2 seconds in all: a thread of its own lets everything go on, also
-   when the look hangs on a disk, and the helper then looks five times without freezing. What is frozen is written to a
-   file of root's first. If the helper dies, its next start and `kh-hostd folder close`, which systemd runs then, let
-   everything on that list go on. A shell or an AI that only has its working folder there isn't ended, since the handle
-   of a folder gives nothing once the entries are gone.
+1. Detach the mount. Nobody new can enter through it.
+2. Restore the ACL and mode of every entry, except of what was left out: that stays closed until step 3 is done. If they
+   are still what the helper set, the exact old ones come back. If someone changed them during the loan, or the entry is
+   new, only the account's own entries are taken out. The mode is always written too: removing an ACL alone leaves the
+   raised mask behind as the group's rights.
+3. **End the programs that are still inside.** The ACL doesn't keep them out. An open file keeps working whatever its
+   ACL says. And files are often readable by everyone and safe only because the home above them is closed, so whoever is
+   already inside could go on reading, also what the owner adds later. The helper freezes the cgroups that the account's
+   processes are in, looks at each process and each of its threads in `/proc`, ends those listed below, and lets the
+   others go on. It repeats this until a round finds nothing, then lists the folder again, and looks once more if
+   something in it is new. Only then does it restore what was left out. It freezes a cgroup only if the account is alone
+   in it, or if it is a login session, where the owner's terminal then stands still for some milliseconds. It never
+   freezes a service or its own cgroup. Nothing stays frozen for more than 2 seconds in all: a thread of its own lets
+   everything go on, also when the look hangs on a disk, and the helper then looks five times without freezing. What is
+   frozen is written to a file of root's first. If the helper dies, its next start and `kh-hostd folder close`, which
+   systemd runs then, let everything on that list go on.
 4. Call `settle(loan)`, so that recording takes its last look while the files still show who made them.
-5. **Hand over what the AI made.** Each entry owned by the account, or by its ranges in `/etc/subuid`, goes to the owner
+5. **Hand over what the AI made**, after a loan with write access. Each new entry owned by the account goes to the owner
    and group of the lent folder. Then its ACL and mode are written anew: no entry for the account, no setuid or setgid
-   on files, no write for "everyone". If a file has another name outside the folder, "everyone" gets nothing at all,
-   and the helper's log names it. Keyholder
-   gets the count.
+   on files, no write for "everyone". If a file has another name outside the folder, "everyone" gets nothing at all, and
+   the helper's log names it. Keyholder gets the count.
 6. Walk once more to check that no entry of the account is left. Call `unwatch(loan)`. Report the end and the counts to
    Keyholder.
+
+**A process is inside** if any of these is true for one of its threads:
+
+- it has a file or folder of the lent one open or mapped, or works in one, or has one as its root;
+- it has a folder open, or works in one, that lies in the lent one or that no mount list shows. The lent folder's place
+  is such a folder once it is detached, and so is a copy of that mount that was never put anywhere;
+- its mount namespace has a mount of the lent folder, or of something in it;
+- **its mount namespace is one that the account made itself**, as sandboxes such as `bwrap` do. Whoever is root in one
+  can hide a mount from the list, or put another file system over the folder, so the list proves nothing. This also ends
+  a sandbox that never used the folder;
+- it holds a handle of such a namespace, or of a file system that is being mounted;
+- it has a socket with a file handle in transit.
+
+A shell or an AI that only stands in the folder is ended too. The guide says how the AI avoids that: it works there in
+programs that it starts, and doesn't stand there itself.
+
+**No loan waits for another.** The AI decides how much there is to do in its folder, so one with two loans could
+otherwise use the first to keep the second open past its time. One thread looks at all loans about once a second and
+only decides. Each loan is then closed, ended or opened again on a thread of its own. After step 3 the AI has no access
+any more, so for the AI the folder is given back then, and the reason is on the disk, for a helper that starts anew.
 
 If a step fails, the helper goes on with the rest, tries again every minute, and `grant.stuck` alerts the owner. The
 loan shows "not taken back yet" until the helper reports that it is. A machine that can't be reached shows the same.
@@ -202,7 +227,8 @@ has the details.
 ## Closing and opening again
 
 "Closed" is steps 1 to 3 above, with the loan kept. Opening again is "Opening it" from step 1, with the same signature,
-if time is left. A pause and "Shut it all down" end the loan instead. A folder is closed when:
+if time is left. Once `watch(…)` has returned, everything that could have ended or closed the loan meanwhile is looked at
+again. A pause and "Shut it all down" end the loan instead. A folder is closed when:
 
 - recording stops (`on_stop`), until `ready` says yes;
 - Keyholder can't be reached for 5 minutes, or is halted because a log doesn't match;
@@ -254,6 +280,8 @@ checks it before each loan, and so does `kh-hostd doctor`.
   The helper looks five times then, but not at one moment.
 - **A file or folder that the owner moves out during a loan.** It keeps the entry for the account. The end of the loan
   says how many of the first files weren't found.
+- **A container that the account started before its range was removed.** It runs under uids that no longer lead back to
+  the account. The refusal says to stop them first.
 - **What the AI may do anyway**, through groups or "everyone".
 - **The AI in a container or mount namespace that started earlier** may not see the mount. It has to be started again.
 - **The first seconds after a crash of the machine**, before the helper runs, in which entries from the last loan are
@@ -278,6 +306,7 @@ Tested on 2026-12-22 on ext4 with Linux 6.18, with stand-in accounts and `fs.pro
 | Remove the ACL of a file that had mode `0600` | the mode stays `0660`, so the mode has to be written too |
 | Write through a file handle that was opened before the entries were removed | **still works** |
 | Create a file through a folder handle that was opened before | refused |
+| Read a file with mode `0644` from a shell that stands in the folder, or through a folder handle or a mount of the account's own, after the entries were removed | **still works** |
 | An audit rule on the real folder, and reads, new files and renames through the mount | all recorded, under the mount's path (tested for decision 0005) |
 | A file handle in transit in a socket | `/proc/<pid>/fdinfo` shows `scm_fds: 1` |
 
@@ -290,7 +319,7 @@ Tested on 2026-12-22 on ext4 with Linux 6.18, with stand-in accounts and `fs.pro
 | A mount that maps the owner's uid to the AI's (idmapped) | no ACLs to undo, but what the AI makes is really the owner's: a copy of a shell with the setuid bit, run at the real path, is the owner's account |
 | A FUSE file system served by the helper | can end every open handle and sees every read, but puts a file server that parses the AI's requests in the root process, and is slower. Worth another look if handles turn out to be a problem |
 | Give the AI a copy and merge its changes back | safest for the owner's files, but not what was asked, and merging needs a tool of its own. A Git clone does this today |
-| End every process of the account at the end of a loan | simple and complete, but ends the AI in the middle of its work |
+| End every process of the account at the end of a loan | simple and complete, but ends the AI in the middle of its work, also when it did nothing in the folder |
 | Keep `.git/hooks` and `.git/config` read-only | whoever can write to `.git` can rename them. The sticky bit prevents that, but also breaks `git commit` |
 | Let any folder be asked for, with only the tap | a hacked Keyholder can get a tap signed, see decision 0003 |
 

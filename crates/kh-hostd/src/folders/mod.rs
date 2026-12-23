@@ -6,6 +6,7 @@
 pub mod acl;
 pub mod holders;
 pub mod keeper;
+pub mod reach;
 pub mod survey;
 pub mod walk;
 
@@ -13,9 +14,10 @@ use crate::records::{Approval, gone_is_fine, open as open_own, replace, sync_dir
 use acl::{Acl, EXEC, READ, Rights, WRITE};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use holders::{Files, Freezer, Uids, end_holders};
+use holders::{Freezer, Uids, end_holders};
 use kh_core::id::FolderLoanId;
 use kh_core::root::folder::FolderDoc;
+use reach::Files;
 use rustix::fs::{AtFlags, FileType, Gid, OFlags, StatVfsMountFlags, Uid};
 use rustix::mount::{MountFlags, UnmountFlags, mount_bind, mount_remount, unmount};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -139,7 +141,7 @@ impl From<io::Error> for Stuck {
 pub struct Ended {
     /// How many of the account's files went to the folder's owner.
     pub handed_over: u32,
-    /// How many programs were ended because they held a file open.
+    /// How many programs were ended because they could still get at the folder.
     pub programs_ended: u32,
     /// Files the account made that have another name outside the folder.
     pub linked_outside: Vec<PathBuf>,
@@ -214,6 +216,58 @@ pub fn check_kernel() -> Result<(), Refusal> {
             "this machine lets anyone link other people's files: set fs.protected_hardlinks to 1",
         ))
     }
+}
+
+/// Whether the account has other uids or gids to use in containers. An entry names one uid, so under those others it
+/// could read what is left out.
+///
+/// # Errors
+///
+/// It has, or can't be determined.
+pub fn check_ranges(account: &str, uid: u32) -> Result<(), Refusal> {
+    let read = |path: &str| match fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| Refusal::new("cannot_look", format!("{path}: {e}"))),
+    };
+    no_ranges(
+        account,
+        uid,
+        &read("/etc/subuid")?,
+        &read("/etc/subgid")?,
+        &read("/etc/nsswitch.conf")?,
+    )
+}
+
+fn no_ranges(account: &str, uid: u32, uids: &str, gids: &str, switch: &str) -> Result<(), Refusal> {
+    let has = |text: &str| {
+        text.lines().any(|l| {
+            let who = l.split(':').next().unwrap_or("").trim();
+            who == account || who.parse() == Ok(uid)
+        })
+    };
+    let elsewhere = switch
+        .lines()
+        .filter_map(|l| l.split('#').next()?.trim().strip_prefix("subid:"))
+        .any(|from| from.split_whitespace().any(|s| s != "files"));
+    if elsewhere {
+        return Err(Refusal::new(
+            "container_uids",
+            "/etc/nsswitch.conf takes the uids for containers from somewhere that the helper can't read: only files works",
+        ));
+    }
+    let files = match (has(uids), has(gids)) {
+        (false, false) => return Ok(()),
+        (true, false) => "/etc/subuid",
+        (false, true) => "/etc/subgid",
+        (true, true) => "/etc/subuid and /etc/subgid",
+    };
+    Err(Refusal::new(
+        "container_uids",
+        format!(
+            "{account} may use other uids in containers, and those could read the files that are left out: stop its \
+             containers, and remove its lines from {files}"
+        ),
+    ))
 }
 
 impl Folders {
@@ -532,34 +586,36 @@ impl Undo {
         Ok(changed)
     }
 
-    /// Takes the access back: the mount, every entry, and the programs that hold a file open. Returns how many
-    /// programs that ended. What the account made stays its own until [`Undo::end`].
+    /// Takes the access back: the mount, every entry, and the programs that are still inside. Returns how many programs
+    /// that ended. The entries that close what is left out go last, when nobody is inside any more. What the account
+    /// made stays its own until [`Undo::end`].
     ///
     /// # Errors
     ///
     /// What is left. Everything else is done, and it can be tried again.
     pub fn close(&mut self) -> Result<u32, Stuck> {
         raise_limit();
-        let mut left = Vec::new();
-        if let Err(e) = detach(&self.loan.place) {
+        let mut files = Files::default();
+        let place = detach(&self.loan.place);
+        let mut left = self.restore_all(&mut files, false);
+        let mut ended = 0;
+        let r = Uids::of(&self.loan.doc.account, self.loan.doc.uid).and_then(|uids| {
+            ended = end_holders(&uids, &self.top, &files, &self.freezer)?;
+            // Whoever was inside may have opened a file that came in after the list was made.
+            let listed = files.inodes.len();
+            left = self.restore_all(&mut files, false);
+            if files.inodes.len() > listed {
+                ended += end_holders(&uids, &self.top, &files, &self.freezer)?;
+            }
+            Ok(())
+        });
+        match r {
+            Ok(()) => left = self.restore_all(&mut files, true),
+            Err(e) => left.push(e.to_string()),
+        }
+        if let Err(e) = place {
             left.push(format!("{}: {e}", self.loan.place.display()));
         }
-        let mut files = Files::default();
-        let before = left.len();
-        for round in 0.. {
-            // What the last round says counts.
-            left.truncate(before);
-            let changed = self.restore(&mut files, &mut left);
-            if changed == 0 || round == 2 * MAX_ROUNDS {
-                break;
-            }
-        }
-        let ended = Uids::of(&self.loan.doc.account, self.loan.doc.uid)
-            .and_then(|u| end_holders(&u, &files, &self.freezer))
-            .unwrap_or_else(|e| {
-                left.push(e.to_string());
-                0
-            });
         if left.is_empty() {
             Ok(ended)
         } else {
@@ -567,8 +623,21 @@ impl Undo {
         }
     }
 
-    /// Goes through the folder once and gives every entry its old rights. Returns how many it changed.
-    fn restore(&self, files: &mut Files, left: &mut Vec<String>) -> u32 {
+    /// Gives every entry its old rights, until nothing is left to change. What is left out stays closed unless
+    /// `left_out`. Returns what failed in the last round.
+    fn restore_all(&self, files: &mut Files, left_out: bool) -> Vec<String> {
+        for round in 0.. {
+            let mut left = Vec::new();
+            let changed = self.restore(files, &mut left, left_out);
+            if changed == 0 || round == 2 * MAX_ROUNDS {
+                return left;
+            }
+        }
+        Vec::new()
+    }
+
+    /// Goes through the folder once. Returns how many entries it changed.
+    fn restore(&self, files: &mut Files, left: &mut Vec<String>, left_out: bool) -> u32 {
         let mut changed = 0;
         let mut lost = Vec::new();
         let top_default = self.top_default();
@@ -582,13 +651,12 @@ impl Undo {
                 if is_link(&e.seen) {
                     return Ok(());
                 }
-                if !e.seen.is_folder() {
-                    files.inodes.insert(e.seen.inode);
-                }
+                files.inodes.insert(e.seen.inode);
                 let one = || -> io::Result<bool> {
                     let now = rights(e)?;
                     let known = self.was.get(&e.seen.inode).filter(|w| w.is(&e.seen));
                     let want = match known {
+                        Some(w) if w.closed && !left_out => return Ok(false),
                         Some(w) => {
                             old_rights(&now, &w.rights, &w.lent(&self.loan, &e.seen), &self.loan)
                         }
@@ -616,7 +684,7 @@ impl Undo {
     }
 
     /// Ends the loan: closes it, calls `settle` while the files still show who made them, and hands what the account
-    /// made to the folder's owner. The loan's file stays until [`Undo::forget`].
+    /// made with write access to the folder's owner. The loan's file stays until [`Undo::forget`].
     ///
     /// # Errors
     ///
@@ -628,8 +696,11 @@ impl Undo {
         };
         settle()?;
         let uids = Uids::of(&self.loan.doc.account, self.loan.doc.uid)?;
+        // Without write access, what is new came in another way, and was never this loan's.
         let theirs = |s: &Seen| {
-            uids.has(s.uid) && self.was.get(&s.inode).is_none_or(|w| w.later || !w.is(s))
+            self.loan.doc.write
+                && uids.has(s.uid)
+                && self.was.get(&s.inode).is_none_or(|w| w.later || !w.is(s))
         };
 
         // Which of them have another name outside.
@@ -685,7 +756,7 @@ impl Undo {
             Ok(())
         })?;
         // The account could open its own files until they changed hands.
-        out.programs_ended += end_holders(&uids, &files, &self.freezer)?;
+        out.programs_ended += end_holders(&uids, &self.top, &files, &self.freezer)?;
 
         self.each(&mut |e| {
             if !is_link(&e.seen) && rights(e)?.names(self.loan.doc.uid) && !self.named_before(e) {
@@ -790,7 +861,7 @@ fn new_rights(now: &Rights, loan: &Loan, default: Option<&Acl>) -> Rights {
     to
 }
 
-/// Takes every mount away from a place. Whoever is in there keeps a folder with no rights.
+/// Takes every mount away from a place. Whoever is in there stays in until it is ended.
 fn detach(place: &Path) -> io::Result<()> {
     loop {
         match unmount(place, UnmountFlags::DETACH | UnmountFlags::NOFOLLOW) {
@@ -798,6 +869,34 @@ fn detach(place: &Path) -> io::Result<()> {
             // Nothing is mounted there, or the place is gone.
             Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOENT) => return Ok(()),
             Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_with_uids_for_containers_is_refused() {
+        let sam = "sam:100000:65536\n";
+        for (uids, gids, switch, fine) in [
+            ("", "", "", true),
+            (
+                sam,
+                sam,
+                "passwd: files sss\n# subid: sss\nsubid: files",
+                true,
+            ),
+            ("agents:1:1\n10011:1:1\n", "", "", true),
+            ("sam:1:1\nagent:200000:65536\n", "", "", false),
+            ("", "agent:200000:65536", "", false),
+            ("1001:200000:1\n", "", "", false),
+            ("", "", "subid: sss\n", false),
+            ("", "", " subid:\tfiles sss", false),
+        ] {
+            let r = no_ranges("agent", 1001, uids, gids, switch);
+            assert_eq!(r.is_ok(), fine, "{uids:?} {gids:?} {switch:?}");
         }
     }
 }

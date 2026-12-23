@@ -1,4 +1,4 @@
-//! Ending the programs that still have a file of a folder open. An open file keeps working whatever its rights say.
+//! Ending the programs that can still get at a folder, as [`super::reach`] finds them.
 //!
 //! While the helper looks, the account's programs must not pass handles around. A stop signal would do that, but a
 //! shell takes it for Ctrl+Z and puts its program in the background. So the helper freezes the cgroups that the
@@ -8,10 +8,10 @@
 //! Nothing stays frozen for long. A thread of its own lets everything go on when the time is up, also while the look
 //! itself hangs on a disk. If the helper dies, the next one, or `kh-hostd folder close`, reads what was frozen.
 
-use super::walk::Seen;
+use super::reach::{Files, Look};
 use crate::records::replace;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
@@ -70,15 +70,6 @@ impl Uids {
             .iter()
             .any(|(first, count)| uid.checked_sub(*first).is_some_and(|d| d < *count))
     }
-}
-
-/// The files of one folder.
-#[derive(Debug, Clone, Default)]
-pub struct Files {
-    /// The file system.
-    pub dev: u64,
-    /// Their numbers. Folders aren't among them: a handle of a folder gives nothing once its rights are gone.
-    pub inodes: HashSet<u64>,
 }
 
 /// Freezes cgroups, and never leaves one frozen: what is frozen is on the disk first, for the next helper.
@@ -331,71 +322,17 @@ fn processes(uids: &Uids) -> io::Result<BTreeMap<i32, OwnedFd>> {
     Ok(all)
 }
 
-/// Whether anything in one of a process's lists of handles is a file of the folder.
-fn any_of(dir: &Path, files: &Files) -> io::Result<bool> {
-    let list = match fs::read_dir(dir) {
-        // The process or thread ended.
-        Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => {
-            return Ok(false);
-        }
-        l => l?,
-    };
-    for e in list.flatten() {
-        // Follows the handle to the file itself, whatever its name is now.
-        let at = rustix::fs::openat(
-            rustix::fs::CWD,
-            e.path(),
-            rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        );
-        if let Ok(seen) = at.map_err(io::Error::from).and_then(Seen::of)
-            && seen.dev == files.dev
-            && files.inodes.contains(&seen.inode)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Whether a socket of this thread has a handle under way that nobody took out yet.
-fn has_handle_under_way(task: &Path) -> bool {
-    let Ok(list) = fs::read_dir(task.join("fdinfo")) else {
-        return false;
-    };
-    list.flatten()
-        .filter_map(|e| fs::read_to_string(e.path()).ok())
-        .any(|t| {
-            t.lines()
-                .filter_map(|l| l.strip_prefix("scm_fds:"))
-                .any(|n| n.trim() != "0")
-        })
-}
-
-/// Whether a process holds a file of the folder: open in any of its threads, in its memory, or on its way through a
-/// socket.
-fn holds(pid: i32, files: &Files) -> io::Result<bool> {
-    let base = Path::new("/proc").join(pid.to_string());
-    if any_of(&base.join("map_files"), files)? {
-        return Ok(true);
-    }
-    let Ok(tasks) = fs::read_dir(base.join("task")) else {
-        return Ok(false);
-    };
-    for t in tasks.flatten() {
-        if has_handle_under_way(&t.path()) || any_of(&t.path().join("fd"), files)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Ends every process of the account that holds a file of the folder. Returns how many.
+/// Ends every process of the account that can still get at the folder `top` with these files in it. Returns how many.
 ///
 /// # Errors
 ///
-/// The processes can't be looked at, or new ones that hold a file kept coming.
-pub fn end_holders(uids: &Uids, files: &Files, freezer: &Freezer) -> io::Result<u32> {
+/// The processes can't be looked at, or new ones kept coming.
+pub fn end_holders(
+    uids: &Uids,
+    top: &OwnedFd,
+    files: &Files,
+    freezer: &Freezer,
+) -> io::Result<u32> {
     // There is one list of what is frozen, so one at a time.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -406,9 +343,10 @@ pub fn end_holders(uids: &Uids, files: &Files, freezer: &Freezer) -> io::Result<
         let began = Instant::now();
         let frozen = freezer.start(time);
         let (all, mut still) = frozen.all_of(uids)?;
+        let mut look = Look::new(top, files)?;
         let mut found = 0;
         for (pid, held) in &all {
-            if holds(*pid, files)? {
+            if look.reaches(*pid)? {
                 // An error means that it has ended already, which is as good.
                 let _ = pidfd_send_signal(held, Signal::KILL);
                 found += 1;
@@ -426,7 +364,7 @@ pub fn end_holders(uids: &Uids, files: &Files, freezer: &Freezer) -> io::Result<
     }
     Err(io::Error::new(
         ErrorKind::TimedOut,
-        "programs that hold a file of the folder keep coming",
+        "programs that can still get at the folder keep coming",
     ))
 }
 

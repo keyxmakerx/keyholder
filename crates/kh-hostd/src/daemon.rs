@@ -176,7 +176,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         records,
         recording: recorder.clone(),
         runner,
-        keeper,
+        keeper: Arc::new(keeper),
         running: Mutex::new(()),
         busy: Mutex::new(BTreeMap::new()),
     });

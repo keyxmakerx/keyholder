@@ -74,7 +74,7 @@ pub struct Service<N> {
     /// Where programs run.
     pub runner: Runner,
     /// The lent folders.
-    pub keeper: Keeper,
+    pub keeper: Arc<Keeper>,
     /// Held from the last check to the delivered result: one run at a time.
     pub running: Mutex<()>,
     /// How many requests each account has under way.
@@ -451,13 +451,14 @@ impl<N: Net> Service<N> {
         Ok(true)
     }
 
-    /// Looks after the lent folders once. This has to happen about once a second.
-    pub fn keep_folders(&self) {
+    /// Looks after the lent folders once. This has to happen about once a second. Returns whether it began anything that
+    /// takes longer.
+    pub fn keep_folders(&self) -> bool {
         self.keeper.tick(Around {
             net: &self.net,
             trust: &self.trust,
             recording: self.recording.as_ref(),
-        });
+        })
     }
 
     /// Serves one connection of `kh sudo` or `kh folder`.

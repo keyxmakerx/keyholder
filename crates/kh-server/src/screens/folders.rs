@@ -192,6 +192,7 @@ fn rule_words(rule: &str) -> String {
         "protected_hardlinks" => "the machine lets anyone link other people's files",
         "no_such_folder" => "there is no such folder, or its path goes through a link",
         "account_has_root" => "its account has a way to root",
+        "container_uids" => "its account may use other uids in containers",
         "policy_mismatch" => "the machine and Keyholder hold different rules",
         "flood_brake" => "it asked too often",
         other => return other.replace('_', " "),
@@ -210,6 +211,7 @@ fn end_words(why: &str) -> String {
         "rules_changed" => "your rules changed",
         "account_changed" => "its account changed",
         "account_has_root" => "its account got a way to root",
+        "container_uids" => "its account may now use other uids in containers",
         "cannot_check" => "the machine couldn't check its account",
         other => return other.replace('_', " "),
     }

@@ -48,7 +48,8 @@ const SHELLS: &[&str] = &[
     "crontab",
 ];
 
-/// One file that holds many tools: called by its own name, its first argument picks the tool.
+/// One file that holds many tools: called by its own name, its first argument picks the tool. Builds have endings, as in
+/// `busybox.static`.
 const MULTI_CALL: &[&str] = &["busybox", "coreutils", "toybox"];
 
 /// Interpreters whose program is always, or usually, an argument.
@@ -86,6 +87,7 @@ const LAUNCHERS: &[&str] = &[
     "bwrap",
     "capsh",
     "cgexec",
+    "choom",
     "chrt",
     "dbus-run-session",
     "ed",
@@ -126,6 +128,7 @@ const LAUNCHERS: &[&str] = &[
     "setpriv",
     "setsid",
     "socat",
+    "sqlite3",
     "start-stop-daemon",
     "stdbuf",
     "strace",
@@ -135,6 +138,7 @@ const LAUNCHERS: &[&str] = &[
     "taskset",
     "time",
     "timeout",
+    "uclampset",
     "uname26",
     "vi",
     "view",
@@ -279,6 +283,10 @@ fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name) || SHELLS.contains(&family(name))
 }
 
+fn is_multi_call(name: &str) -> bool {
+    MULTI_CALL.iter().any(|m| name.starts_with(m))
+}
+
 fn is_loader(name: &str) -> bool {
     name.starts_with("ld-linux") || name.starts_with("ld-musl") || name == "ld.so"
 }
@@ -317,7 +325,7 @@ fn inline_code(name: &str, args: &[String]) -> bool {
 /// Returns why it may never run.
 pub fn check_command(program: &str, args: &[String]) -> Result<BTreeSet<Warning>, CommandRefusal> {
     let name = base_name(program);
-    if MULTI_CALL.contains(&name) {
+    if is_multi_call(name) {
         return Err(CommandRefusal::MultiCall(name.to_owned()));
     }
     if is_shell(name) {
@@ -332,7 +340,7 @@ pub fn check_command(program: &str, args: &[String]) -> Result<BTreeSet<Warning>
             // `--opt=/bin/sh` names a program as much as `/bin/sh` does.
             for word in a.split(['=', ' ', ',', ';', '|', '!']) {
                 let inner = base_name(word);
-                if is_shell(inner) || MULTI_CALL.contains(&inner) {
+                if is_shell(inner) || is_multi_call(inner) {
                     return Err(CommandRefusal::Shell(inner.to_owned()));
                 }
                 if inline_code(inner, args.get(i + 1..).unwrap_or_default()) {
@@ -360,7 +368,7 @@ pub fn check_command(program: &str, args: &[String]) -> Result<BTreeSet<Warning>
 ///
 /// Returns why it may never run.
 pub fn check_real_file(path: &str, args: &[String]) -> Result<BTreeSet<Warning>, CommandRefusal> {
-    if MULTI_CALL.contains(&base_name(path)) {
+    if is_multi_call(base_name(path)) {
         return Ok(BTreeSet::new());
     }
     check_command(path, args)
@@ -486,6 +494,11 @@ mod tests {
             "/usr/bin/sudo id",
             "/usr/sbin/chroot /mnt",
             "/bin/busybox sh",
+            "/bin/busybox.static sh -c id",
+            "/usr/bin/env busybox-extras sh",
+            "/usr/bin/choom -n 5 /bin/bash -c id",
+            "/usr/bin/uclampset -m 5 /bin/bash -c id",
+            "/usr/bin/sqlite3 x .shell bash",
             "/usr/bin/python3 -c x",
             "/usr/bin/python3.12 -Bcx",
             "/usr/bin/perl -ne x",
@@ -531,6 +544,10 @@ mod tests {
                 vec![Warning::StartsPrograms],
             ),
             ("/usr/bin/less /etc/hosts", vec![Warning::StartsPrograms]),
+            (
+                "/usr/bin/sqlite3 x .system id",
+                vec![Warning::StartsPrograms],
+            ),
             ("/opt/site/watch.sh", vec![]),
         ] {
             let (p, a) = split(line);
