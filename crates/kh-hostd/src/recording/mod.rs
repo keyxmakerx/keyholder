@@ -19,7 +19,7 @@ use crate::service::random;
 use crate::trust::TrustFile;
 use files::{Files, Found};
 use kernel::{Control, Heard, Listener, Status};
-use kh_core::activity::{Batch, FileAction, Recording};
+use kh_core::activity::{Batch, Recording};
 use kh_core::id::{FolderLoanId, HostId};
 use log::{Line, now_ms};
 use outbox::Outbox;
@@ -562,17 +562,9 @@ impl Recorder {
         self.log().add(&Line::Found(f))
     }
 
-    /// Writes down that a lent folder couldn't be looked at when its loan ended.
+    /// Writes down that a lent folder couldn't be looked at, or not at all of it, when its loan ended.
     fn unchecked(&self, loan: FolderLoanId) -> io::Result<()> {
-        self.found(&Found {
-            at: now_ms(),
-            loan,
-            action: FileAction::Unchecked,
-            path: String::new(),
-            was: None,
-            now: None,
-            program: None,
-        })?;
+        self.found(&Found::unchecked(loan, Path::new("")))?;
         self.settle()
     }
 
@@ -787,6 +779,9 @@ impl Recorder {
             }
         }
         if let Some(e) = self.shared.told().disk.clone() {
+            return Err(Stop::Disk(e));
+        }
+        if let Some(e) = self.files.broken() {
             return Err(Stop::Disk(e));
         }
         // Last, so that the rest is put right and recorded even while this waits for the owner.

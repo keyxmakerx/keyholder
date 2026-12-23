@@ -1230,7 +1230,7 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         "with /usr/bin/sed, it carried the login of other, another account, which can be done on purpose, 43 KB afterwards",
     );
     at(&page, "File changed by someone else, or not known by whom");
-    at(&page, "The folder wasn&#39;t where it was");
+    at(&page, "The folder couldn&#39;t be looked at wholly");
     at(&page, "9 more uses of files than could be listed");
     at(&page, &format!("/folders/{}", doc.id));
     assert!(!page.contains("of-no-loan"));
@@ -1250,6 +1250,78 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
     ] {
         sqlx::query(sql).execute(w.store.pool()).await.unwrap_err();
     }
+}
+
+#[tokio::test]
+async fn one_accounts_activity_fills_neither_the_disk_nor_anothers_room() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    w.sign_policy(&m, false).await;
+    let now = u64::try_from(kh_store::now_ms()).unwrap();
+    let ran = |account: &str, times: u32| {
+        let mut r = Ran::new(now, account, "/bin/true", &[], false, false);
+        r.times = times;
+        r
+    };
+    let loan = |n: u8| kh_core::id::FolderLoanId::from_parts(7, [n; 10]).unwrap();
+    let used = |n: u8, action, path: &str| Touched {
+        at: now,
+        times: 2,
+        account: Some("agent".to_owned()),
+        loan: loan(n),
+        action,
+        path: path.to_owned(),
+        to: None,
+        program: "/bin/x".to_owned(),
+        size: None,
+        cut: false,
+        root: false,
+        login: None,
+    };
+    let send = async |b: &Batch| {
+        let v = serde_json::to_value(b).unwrap();
+        let r = m.api.post("/api/v1/root/activity", &v).await.unwrap();
+        r.ok_json().unwrap();
+    };
+    let mut b = batch(1, &[ran("agent", 1)]);
+    b.files = vec![used(1, FileAction::Read, "first")];
+    send(&b).await;
+    // The day goes on until one more command fits, and no more reading.
+    let more = [
+        "INSERT INTO activity_programs (host_id, batch, at, times, account, program, line, cut, as_root, ring, until)
+         WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9998)
+         SELECT host_id, batch, at, times, account, program, line, cut, as_root, ring, until
+           FROM activity_programs, n",
+        "INSERT INTO activity_files (host_id, batch, at, times, loan_id, action, path, program, cut, as_root, until)
+         WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4999)
+         SELECT host_id, batch, at, times, loan_id, action, path, program, cut, as_root, until
+           FROM activity_files, n",
+    ];
+    for sql in more {
+        sqlx::query(sql).execute(w.store.pool()).await.unwrap();
+    }
+    let mut b = batch(2, &[ran("agent", 1), ran("agent", 5), ran("other", 1)]);
+    b.files = vec![
+        used(1, FileAction::Read, "more"),
+        used(1, FileAction::Written, "changed"),
+        used(2, FileAction::Read, "of another loan"),
+    ];
+    send(&b).await;
+    let kept: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT starts, more, file_uses, more_files FROM activity_batches WHERE number = 2",
+    )
+    .fetch_one(w.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, (2, 3 + 5, 4, 2));
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM activity_files WHERE batch = 2 ORDER BY id")
+            .fetch_all(w.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, ["changed", "of another loan"]);
+    // The same batch again is still the same one.
+    send(&b).await;
 }
 
 #[tokio::test]

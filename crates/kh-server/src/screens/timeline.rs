@@ -367,9 +367,10 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
     .await?;
     for r in rows {
         let what = match (r.action.as_str(), &r.account) {
-            ("unchecked", _) => {
-                "The folder wasn't where it was when the loan ended, so what changed there isn't known"
+            ("unchecked", _) if r.path.is_empty() => {
+                "The folder couldn't be looked at wholly when the loan ended, so some changes there may not be known"
             }
+            ("unchecked", _) => "This couldn't be looked at, so what changed there isn't known",
             ("read", _) => "Read a file",
             ("created", Some(_)) => "Made a file or folder",
             ("written", Some(_)) => "Opened a file to change it",

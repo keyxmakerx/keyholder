@@ -57,7 +57,9 @@ memory map leaves no record of its own. So the helper also looks at the folder i
 2. After a record of a write, it looks at that file again once it has been quiet for two seconds. A file that stays
    busy is looked at every minute.
 3. Every 5 minutes, and once more when the loan ends, it walks the whole folder and compares. This finds what the
-   records missed. The change time (`ctime`) can't be set by the account.
+   records missed. The change time (`ctime`) can't be set by the account. Where there is no hash, a file whose `ctime`
+   moved while its size and time stayed the same is listed too if a record names it. Without a record it isn't, since
+   lending and taking back move the `ctime` of every file.
 4. A change that no record of the AI explains is listed as "changed by someone else, or not known". It is never
    silently put down to the AI, or left out.
 
@@ -85,6 +87,19 @@ writing is read again, since a memory map can change a file without moving its t
 If the owner moves a lent folder and the kernel loses the rule for it, the rule can't be made again. Then recording
 stops, as below, until that loan is over.
 
+**The looks have limits,** since the account decides how much there is to look at, and nothing should wait long for it:
+
+- A look during the loan reads for 5 seconds at most, and what is left waits for the next one. The last look has 45
+  seconds, and reads for 30 of them and at most 8 GiB. After that, files are compared by size and time. If not
+  everything was looked at as it should be, the record says so, and the loan still ends.
+- A file that can't be looked at is listed as not looked at, at most 100 for each loan, and doesn't stop the look at the
+  others.
+- If more than 5,000 renames wait, or following them takes more than 5 seconds, they are dropped, and the next walk
+  finds what is where. Then a renamed file can show as one gone and one new.
+- The list of files is written anew once 16 MiB were added to it. The list of changes ends at 64 MiB. After that,
+  changes are only in the machine's main record.
+- If a folder itself can't be looked at, or what was found can't be written, recording stops.
+
 ## What is kept where
 
 | | On the machine, root only | In Keyholder |
@@ -105,6 +120,9 @@ stops, as below, until that loan is over.
   which at most 250 are reads. Repeats are counted, not listed. What doesn't fit is given as a number, and is on the
   machine. A mark in the machine's record says where each batch ends, so after a restart nothing is missing and no
   number is used twice.
+- **Room in Keyholder.** In 24 hours it keeps at most 10,000 lines of commands for each account, 10,000 lines of files
+  for each loan, half of them for reading, and 100,000 lines for a machine. The rest is only counted, and is on the
+  machine. So one AI can neither fill Keyholder's disk nor use up the room of another.
 - **The event log** gets one `activity.recorded` event per batch, with the counts, the SHA-256 of what Keyholder
   stored and the SHA-256 of the machine's full record for that batch, which starts with a random number. Neither copy
   can be changed later without it showing. The rows themselves are in tables that can be emptied after 90 days.
