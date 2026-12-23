@@ -75,13 +75,14 @@ An AI can also ask for a folder of yours for some time. You approve each one wit
 2. Run `sudo kh-hostd policy accept` on the machine. It shows who each folder belongs to, and remembers exactly that
    folder. If you ever replace it with another one at the same path, run this again.
 3. Run `sudo kh-hostd doctor`. On many systems a new account may use other uids in containers, and no folder is lent to
-   such an account, because those uids could read the files that are left out. If `doctor` says so, stop the account's
-   containers and take the range away. These are the numbers in `/etc/subuid`, as first and last:
+   such an account, because those uids could read the files that are left out. If so, `doctor` prints the command that
+   takes them away, for example:
 
    ```sh
-   grep '^agent:' /etc/subuid /etc/subgid    # agent:165536:65536 is 165536-231071
    sudo usermod --del-subuids 165536-231071 --del-subgids 165536-231071 agent
    ```
+
+   Stop the account's containers first.
 
 The AI then asks, and works in the place that the command prints:
 

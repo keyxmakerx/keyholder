@@ -239,11 +239,12 @@ pub fn check_ranges(account: &str, uid: u32) -> Result<(), Refusal> {
 }
 
 fn no_ranges(account: &str, uid: u32, uids: &str, gids: &str, switch: &str) -> Result<(), Refusal> {
-    let has = |text: &str| {
-        text.lines().any(|l| {
+    let theirs = |text: &str| -> Vec<String> {
+        let mine = |l: &&str| {
             let who = l.split(':').next().unwrap_or("").trim();
             who == account || who.parse() == Ok(uid)
-        })
+        };
+        text.lines().filter(mine).map(str::to_owned).collect()
     };
     let elsewhere = switch
         .lines()
@@ -255,17 +256,38 @@ fn no_ranges(account: &str, uid: u32, uids: &str, gids: &str, switch: &str) -> R
             "/etc/nsswitch.conf takes the uids for containers from somewhere that the helper can't read: only files works",
         ));
     }
-    let files = match (has(uids), has(gids)) {
-        (false, false) => return Ok(()),
-        (true, false) => "/etc/subuid",
-        (false, true) => "/etc/subgid",
-        (true, true) => "/etc/subuid and /etc/subgid",
+    let (uids, gids) = (theirs(uids), theirs(gids));
+    if uids.is_empty() && gids.is_empty() {
+        return Ok(());
+    }
+    // `usermod` finds only lines with the name.
+    let option = |name: &str, l: &String| {
+        let mut f = l
+            .strip_prefix(account)?
+            .strip_prefix(':')?
+            .trim()
+            .split(':');
+        let (first, count) = (
+            f.next()?.parse::<u32>().ok()?,
+            f.next()?.parse::<u32>().ok()?,
+        );
+        let last = first.checked_add(count.checked_sub(1)?)?;
+        Some(format!(" --del-{name} {first}-{last}"))
     };
+    let options: Option<String> = uids
+        .iter()
+        .map(|l| option("subuids", l))
+        .chain(gids.iter().map(|l| option("subgids", l)))
+        .collect();
+    let how = options.map_or_else(
+        || "remove its lines from /etc/subuid and /etc/subgid".to_owned(),
+        |o| format!("run sudo usermod{o} {account}"),
+    );
     Err(Refusal::new(
         "container_uids",
         format!(
-            "{account} may use other uids in containers, and those could read the files that are left out: stop its \
-             containers, and remove its lines from {files}"
+            "{account} may use other uids in containers, and those could read the files that are left out. The owner \
+             has to stop its containers, and then {how}"
         ),
     ))
 }
@@ -897,6 +919,18 @@ mod tests {
         ] {
             let r = no_ranges("agent", 1001, uids, gids, switch);
             assert_eq!(r.is_ok(), fine, "{uids:?} {gids:?} {switch:?}");
+        }
+        for (uids, how) in [
+            (
+                "agent:200000:65536\nagent:300000:1\n",
+                "run sudo usermod --del-subuids 200000-265535 --del-subuids 300000-300000 \
+                 --del-subgids 5-6 agent",
+            ),
+            ("1001:200000:1\n", "remove its lines from"),
+            ("agent:200000:0\n", "remove its lines from"),
+        ] {
+            let e = no_ranges("agent", 1001, uids, "agent:5:2", "").unwrap_err();
+            assert!(e.message.contains(how), "{}", e.message);
         }
     }
 }

@@ -192,7 +192,9 @@ fn rule_words(rule: &str) -> String {
         "protected_hardlinks" => "the machine lets anyone link other people's files",
         "no_such_folder" => "there is no such folder, or its path goes through a link",
         "account_has_root" => "its account has a way to root",
-        "container_uids" => "its account may use other uids in containers",
+        "container_uids" => {
+            "its account may use other uids in containers. Run “sudo kh-hostd doctor” there: it says how to change that"
+        }
         "policy_mismatch" => "the machine and Keyholder hold different rules",
         "flood_brake" => "it asked too often",
         other => return other.replace('_', " "),
