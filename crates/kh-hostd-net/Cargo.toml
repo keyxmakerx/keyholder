@@ -12,8 +12,8 @@ workspace = true
 
 [dependencies]
 base64 = "0.23.1"
-kh-core = { version = "0.2.0-beta.2", path = "../kh-core" }
-kh-hostd = { version = "0.2.0-beta.2", path = "../kh-hostd" }
+kh-core = { version = "0.2.0-beta.3", path = "../kh-core" }
+kh-hostd = { version = "0.2.0-beta.3", path = "../kh-hostd" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "blocking"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
@@ -27,12 +27,12 @@ zeroize = "1.9.2"
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-kh-lend = { version = "0.2.0-beta.2", path = "../kh-lend" }
-kh-proof = { version = "0.2.0-beta.2", path = "../kh-proof" }
-kh-server = { version = "0.2.0-beta.2", path = "../kh-server" }
-kh-store = { version = "0.2.0-beta.2", path = "../kh-store" }
-kh-testkit = { version = "0.2.0-beta.2", path = "../kh-testkit" }
-kh-vault = { version = "0.2.0-beta.2", path = "../kh-vault" }
+kh-lend = { version = "0.2.0-beta.3", path = "../kh-lend" }
+kh-proof = { version = "0.2.0-beta.3", path = "../kh-proof" }
+kh-server = { version = "0.2.0-beta.3", path = "../kh-server" }
+kh-store = { version = "0.2.0-beta.3", path = "../kh-store" }
+kh-testkit = { version = "0.2.0-beta.3", path = "../kh-testkit" }
+kh-vault = { version = "0.2.0-beta.3", path = "../kh-vault" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }

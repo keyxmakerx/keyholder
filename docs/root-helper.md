@@ -232,6 +232,11 @@ don't accept it: someone may be between the machine and Keyholder.
 `sudo kh-hostd doctor` says why, and what to do. The usual causes are a missing `auditd`, `io_uring` that is still on,
 and a program of the AI's that was running before everything was set up: end it, or restart the machine.
 
+The same holds after auditing was off for a while: a program of the AI's from that time keeps its folders closed. An
+SSH login of the AI's account leaves `systemd --user` behind, so this is common. `sudo loginctl terminate-user <account>`
+ends all of them. `doctor` may also need up to 30 seconds after `kh-hostd account add` before it shows a new account's
+rules, though nothing of that account starts unrecorded meanwhile.
+
 If records were lost, someone has to look first, because an AI can cause that on purpose by doing very much very fast.
 Look at the record around that time, then run `sudo kh-hostd recording resume`.
 
