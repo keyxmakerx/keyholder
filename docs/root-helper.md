@@ -128,9 +128,9 @@ are over. This never leaves the machine.
 
 About once a minute the helper sends Keyholder a summary, which you find under Identities, on the AI's page: the
 programs, their arguments up to 1,000 characters, how often each ran, and the names and sizes of files used in lent
-folders. It first removes what looks like a password, a
-key or a token. **It can't recognise every secret**, so one of an unusual shape can end up in Keyholder's database and
-backups. Keyholder keeps summaries for 90 days, and their hashes for good.
+folders. From the arguments it first removes what looks like a password, a key or a token. **It can't recognise every
+secret**, so one of an unusual shape can end up in Keyholder's database and backups, and so can one in a file's name.
+Keyholder keeps summaries for 90 days, and their hashes for good.
 
 **If recording stops, no root command starts and every lent folder closes.** The helper tests it every 30 seconds and
 before each run, by starting a harmless program as the AI's account and looking for the record of it. Keyholder alerts
