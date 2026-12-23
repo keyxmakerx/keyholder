@@ -39,11 +39,11 @@ services:
       retries: 3
     restart: unless-stopped
 
-  # The Keyholder server. No release exists yet, so this service shows the intended hardening and
-  # where the tokens go, and runs only an image you built locally (`--profile app`).
-  # Once a release exists, replace `image:` and `pull_policy:` with the digest from its release notes:
+  # The Keyholder server (`--profile app`). As written, it runs only an image you built locally.
+  # To run a release, verify it first (docs/verify-release.md), then replace `image:` and
+  # `pull_policy:` with the digest from its release notes:
   #   image: ghcr.io/keyxmakerx/keyholder@sha256:<digest>
-  # then verify it first (docs/verify-release.md). Never a tag, never latest, never an auto-updater.
+  # Never a tag, never latest, never an auto-updater.
   keyholder:
     profiles: ["app"]
     image: keyholder:local

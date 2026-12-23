@@ -17,6 +17,11 @@ pub const ROOT_GROUPS: &[&str] = &[
     "disk",
     "shadow",
     "kmem",
+    // Debian lets this group write to /usr/local, which comes first in root's PATH.
+    "staff",
+    "lxc",
+    "microk8s",
+    "snap_microk8s",
 ];
 
 /// The first of `groups` that amounts to root, by the built-in list or the owner's additions.
@@ -110,6 +115,7 @@ mod tests {
     fn root_groups_are_found_and_only_added_to() {
         let g = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(root_group(&g(&["agent", "docker"]), &[]), Some("docker"));
+        assert_eq!(root_group(&g(&["agent", "staff"]), &[]), Some("staff"));
         assert_eq!(root_group(&g(&["agent", "users"]), &[]), None);
         assert_eq!(
             root_group(&g(&["agent", "deploy"]), &g(&["deploy"])),
