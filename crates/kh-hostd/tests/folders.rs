@@ -691,7 +691,7 @@ fn very_deep_folders_elsewhere_hold_up_no_end() {
         rustix::fs::mkdirat(&at, "d", Mode::from_raw_mode(0o755)).unwrap();
         let flags = OFlags::DIRECTORY | OFlags::CLOEXEC;
         at = rustix::fs::openat(&at, "d", flags, Mode::empty()).unwrap();
-        if i % 500 == 499 {
+        if i >= 5000 && i % 250 == 249 {
             held.push(at.try_clone().unwrap());
         }
     }
@@ -725,11 +725,9 @@ fn very_deep_folders_elsewhere_hold_up_no_end() {
     assert!(outside.try_wait().unwrap().is_none());
     outside.kill().unwrap();
     outside.wait().unwrap();
-    // Those that are too deep to be sure of count as inside.
-    assert!(decoys.last_mut().unwrap().try_wait().unwrap().is_some());
+    // All of them are deeper than the helper goes up, so it can't be sure of any, and they count as inside.
     for c in &mut decoys {
-        let _ = c.kill();
-        c.wait().unwrap();
+        assert_eq!(c.wait().unwrap().signal(), Some(9));
     }
     Command::new("rm").arg("-rf").arg(&deep).status().unwrap();
 }
