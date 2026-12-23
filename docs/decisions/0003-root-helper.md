@@ -92,7 +92,7 @@ keys are trusted, not approvers'.
 
 - it is uid 0;
 - it, or the live calling process, is in `sudo`, `wheel`, `admin`, `root`, `docker`, `lxd`, `incus`, `incus-admin`,
-  `libvirt`, `disk`, `shadow` or `kmem`. The owner can add groups to this list, not remove them;
+  `libvirt`, `disk`, `shadow`, `kmem`, `staff`, `lxc`, `microk8s` or `snap_microk8s`. The owner can add groups to this list, not remove them;
 - `sudo -l -U` says anything except that it may not run sudo, or `/etc/doas.conf` names it or its groups;
 - any of these can't be determined.
 
