@@ -14,6 +14,7 @@ pub mod x32;
 
 use crate::account;
 use crate::records;
+use crate::run::Runner;
 use crate::service::random;
 use crate::trust::TrustFile;
 use files::{Files, Found};
@@ -28,10 +29,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// The argument that makes `kh-hostd` do nothing at all. The number after it is what the helper waits for.
@@ -41,7 +40,11 @@ pub const PROBE: &str = "__probe";
 const LOOK: Duration = Duration::from_secs(30);
 /// How long a summary may wait for Keyholder before recording counts as stopped.
 const UNSENT: Duration = Duration::from_secs(60 * 60);
-/// How long the record of the helper's own program may take.
+/// How old the last check may be that still says something, in seconds.
+const STALE: Duration = Duration::from_secs(3 * LOOK.as_secs());
+/// How long to wait while others check.
+const TURN: Duration = Duration::from_secs(15);
+/// How long the helper's own program may take, from before it starts until its record is here.
 const PROBE_TIME: Duration = Duration::from_secs(5);
 /// How long after the audit daemon's start the helper's first look still speaks for that start, in clock ticks.
 const SOON: u64 = 2 * 60 * TICKS;
@@ -419,33 +422,60 @@ struct Looking {
     x32: Option<bool>,
 }
 
+/// What the last check that came to an end found, and when that was.
+#[derive(Debug)]
+struct Last {
+    found: Result<(), Stop>,
+    at: Instant,
+}
+
+impl Last {
+    /// What it still says at this age. A check that hangs must not leave a good answer standing.
+    fn after(&self, age: Duration) -> Result<(), Stop> {
+        if self.found.is_ok() && age > STALE {
+            return Err(unclear("no check has come to an end lately"));
+        }
+        self.found.clone()
+    }
+}
+
 /// Keeps the records, and checks that there are any.
 #[derive(Debug)]
 pub struct Recorder {
     places: Places,
     trust: TrustFile,
+    runner: Runner,
     shared: Arc<Shared>,
     looking: Mutex<Looking>,
-    /// `Ok` while recording works.
-    state: Mutex<Result<(), Stop>>,
+    state: Mutex<Last>,
     log: Arc<Mutex<Outbox>>,
     files: Arc<Files>,
 }
 
 impl Recorder {
-    /// Starts reading records. Recording counts as stopped until the first check.
+    /// Starts reading records. Recording counts as stopped until the first check. The helper's test programs run under
+    /// `runner`.
     ///
     /// # Errors
     ///
     /// The folder for the records can't be made.
-    pub fn start(places: Places, trust: TrustFile, files: Arc<Files>) -> io::Result<Arc<Self>> {
+    pub fn start(
+        places: Places,
+        trust: TrustFile,
+        files: Arc<Files>,
+        runner: Runner,
+    ) -> io::Result<Arc<Self>> {
         let log = Arc::new(Mutex::new(Outbox::open(&places.log)?));
         let r = Arc::new(Self {
             places,
             trust,
+            runner,
             shared: Arc::default(),
             looking: Mutex::default(),
-            state: Mutex::new(Err(Stop::Starting)),
+            state: Mutex::new(Last {
+                found: Err(Stop::Starting),
+                at: Instant::now(),
+            }),
             log,
             files,
         });
@@ -578,21 +608,34 @@ impl Recorder {
         self.shared.news.notify_all();
     }
 
-    /// Whether recording worked at the last check.
+    fn last_check(&self) -> MutexGuard<'_, Last> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether recording worked at the last check, if that wasn't too long ago.
     ///
     /// # Errors
     ///
     /// Why not.
     pub fn state(&self) -> Result<(), Stop> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let last = self.last_check();
+        last.after(last.at.elapsed())
     }
 
-    /// Checks everything, and tests it with one account or with all of them.
+    /// Checks everything, and tests it with one account or with all of them. Every step has a time limit, and so has
+    /// the wait for others who check, because the caller may have loans to end.
     fn look(&self, only: Option<&str>) -> Result<(), Stop> {
-        let mut l = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        let until = Instant::now() + TURN;
+        let mut l = loop {
+            match self.looking.try_lock() {
+                Ok(l) => break l,
+                Err(TryLockError::Poisoned(l)) => break l.into_inner(),
+                Err(TryLockError::WouldBlock) if Instant::now() > until => {
+                    return Err(unclear("other checks take too long"));
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
         let found = self.check(&mut l, only);
         // A name that wasn't added says nothing about the recording.
         if !matches!(found, Err(Stop::NoAccount(_))) {
@@ -603,8 +646,21 @@ impl Recorder {
 
     /// Writes down how it stands, for the record and for the console.
     fn note(&self, l: &mut Looking, found: &Result<(), Stop>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if *state != *found {
+        let mut last = self.last_check();
+        let before = last.after(last.at.elapsed());
+        if before != last.found {
+            // Nobody could write this down while the check hung.
+            let why = format!(
+                "no check came to an end for {} seconds",
+                last.at.elapsed().as_secs()
+            );
+            eprintln!("kh-hostd: recording has stopped: {why}");
+            let _ = self.log().add(&Line::Off {
+                at: now_ms(),
+                why: &why,
+            });
+        }
+        if before != *found {
             let why = found.as_ref().err().map(ToString::to_string);
             let at = now_ms();
             let line = match &why {
@@ -618,9 +674,11 @@ impl Recorder {
             if let Err(e) = log.add(&line).and_then(|()| log.sync().map(|_| ())) {
                 eprintln!("kh-hostd: the records can't be written: {e}");
             }
-            state.clone_from(found);
+            last.found.clone_from(found);
             self.shared.tell();
         }
+        last.at = Instant::now();
+        drop(last);
         let boot = l.boot.get_or_insert_default();
         boot.looked = now_ticks() / TICKS;
         boot.stopped = found.as_ref().err().map(ToString::to_string);
@@ -809,7 +867,7 @@ impl Recorder {
         }
         let on = match *x32 {
             Some(on) => on,
-            None => *x32.insert(x32::is_on(&self.places.probe).map_err(unclear)?),
+            None => *x32.insert(x32::is_on(&self.runner, &self.places.probe).map_err(unclear)?),
         };
         if on {
             return Err(Stop::X32);
@@ -818,35 +876,35 @@ impl Recorder {
         accounts.iter().try_for_each(|a| ring_off(a, &running))
     }
 
-    /// Starts a program as the account, and waits for the record of it.
+    /// Starts a program as the account, and waits for the record of it. The account can send signals to that program, so
+    /// one time limit covers all of it.
     fn probe(&self, a: &Account) -> Result<(), Stop> {
         let number = crate::program::hex(&random::<16>().map_err(unclear)?);
         let (_, gid) = account::numbers(&a.name).map_err(unclear)?;
         self.shared.told().probes.insert(number.clone());
-        let ran = Command::new(&self.places.probe)
-            .args([PROBE, &number])
-            .uid(a.uid)
-            .gid(gid)
-            .current_dir("/")
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let until = Instant::now() + PROBE_TIME;
+        let ran = self
+            .runner
+            .brief((a.uid, gid), &self.places.probe, &[PROBE, &number]);
         let waiting = |t: &mut Told| t.probes.contains(&number) && t.ended.is_none();
         let t = self.shared.told();
         let (mut t, _) = self
             .shared
             .news
-            .wait_timeout_while(t, PROBE_TIME, waiting)
+            .wait_timeout_while(t, until.saturating_duration_since(Instant::now()), waiting)
             .unwrap_or_else(PoisonError::into_inner);
         let missing = t.probes.remove(&number);
         drop(t);
-        ran.map_err(|e| unclear(format!("the test program doesn't start: {e}")))?;
-        if missing {
-            return Err(Stop::Probe(a.name.clone()));
+        let mut ran = ran.map_err(|e| unclear(format!("the test program doesn't start: {e}")))?;
+        if !missing {
+            // The record is what counts. The account may have stopped the program since, so nobody waits for its end.
+            return Ok(());
         }
-        Ok(())
+        let ended = ran.wait(until).map_err(unclear)?;
+        if ended.is_some_and(|s| s.code() == Some(127)) {
+            return Err(unclear("the test program doesn't start"));
+        }
+        Err(Stop::Probe(a.name.clone()))
     }
 }
 
@@ -971,7 +1029,7 @@ fn load(path: &Path) -> io::Result<Boot> {
 pub fn last_found(places: &Places) -> io::Result<Option<String>> {
     let b = load(&places.boot)?;
     let age = (now_ticks() / TICKS).saturating_sub(b.looked);
-    if b.looked == 0 || age > 3 * LOOK.as_secs() {
+    if b.looked == 0 || age > STALE.as_secs() {
         return Ok(Some(
             "the service hasn't checked it lately. Is it running? See: systemctl status kh-hostd"
                 .to_owned(),
@@ -1014,6 +1072,19 @@ mod tests {
         assert!(within(&ranges(t, "ai", 1001), 165_535));
         assert!(!within(&ranges(t, "ai", 1001), 165_536));
         assert!(ranges(t, "nobody", 65534).is_empty());
+    }
+
+    #[test]
+    fn a_good_answer_does_not_outlive_its_checks() {
+        let last = |found| Last {
+            found,
+            at: Instant::now(),
+        };
+        let more = STALE + Duration::from_secs(1);
+        assert_eq!(last(Ok(())).after(STALE), Ok(()));
+        let old = last(Ok(())).after(more).unwrap_err();
+        assert_eq!(old.code(), Some(Recording::Unclear));
+        assert_eq!(last(Err(Stop::Lost)).after(more), Err(Stop::Lost));
     }
 
     #[test]

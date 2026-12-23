@@ -185,12 +185,19 @@ fn old(line: &[u8]) -> Option<Old> {
     }
 }
 
-/// Whose an event is: whoever logged in, since a root command of the account runs as another.
-fn whose(accounts: &[Account], auid: u32, uid: u32) -> Option<&Account> {
-    accounts
+/// Whose an event is, and the other account that its login names, if any. The uid says who did it. A process whose login
+/// was never set can choose one freely, so that only counts for uids that are no account's, such as root in an approved
+/// run.
+fn whose(accounts: &[Account], auid: u32, uid: u32) -> Option<(&Account, Option<&Account>)> {
+    let login = accounts.iter().find(|a| a.uid == auid);
+    let by_uid = accounts
         .iter()
-        .find(|a| a.uid == auid)
-        .or_else(|| accounts.iter().find(|a| a.has_uid(uid)))
+        .find(|a| a.uid == uid)
+        .or_else(|| accounts.iter().find(|a| a.has_uid(uid)));
+    match by_uid {
+        Some(a) => Some((a, login.filter(|l| l.uid != a.uid))),
+        None => login.map(|a| (a, None)),
+    }
 }
 
 impl To {
@@ -198,7 +205,7 @@ impl To {
     fn count(&mut self, e: &Event, accounts: &[Account]) {
         let o = self.open.get_or_insert_with(|| Open::new(e.at));
         o.reach(e.at);
-        let Some(a) = whose(accounts, e.auid, e.uid) else {
+        let Some((a, login)) = whose(accounts, e.auid, e.uid) else {
             o.more += 1;
             return;
         };
@@ -211,6 +218,7 @@ impl To {
             e.key == KEY_RING,
         );
         r.cut |= e.cut;
+        r.login = login.map(|l| l.name.clone());
         if let Some(x) = o.ran.iter_mut().find(|x| x.same(&r) && x.times < u32::MAX) {
             x.times += 1;
             return;
@@ -244,10 +252,11 @@ impl To {
     fn file(&mut self, d: &Deed, accounts: &[Account]) {
         let o = self.open.get_or_insert_with(|| Open::new(d.at));
         o.reach(d.at);
+        let (account, login) = whose(accounts, d.auid, d.uid).unzip();
         let at = o.list(Touched {
             at: d.at,
             times: 1,
-            account: whose(accounts, d.auid, d.uid).map(|a| a.name.clone()),
+            account: account.map(|a| a.name.clone()),
             loan: d.loan,
             action: d.action,
             path: d.path.clone(),
@@ -256,6 +265,7 @@ impl To {
             size: None,
             cut: d.cut,
             root: d.uid == 0 || d.euid == 0,
+            login: login.flatten().map(|l| l.name.clone()),
         });
         if o.known.len() < MOST_KNOWN {
             o.known.insert(same(d), at);
@@ -288,6 +298,7 @@ impl To {
             size,
             cut: false,
             root: false,
+            login: None,
         });
     }
 }
@@ -765,6 +776,48 @@ mod tests {
         o.close().unwrap();
         let b = o.next(host(1)).unwrap().unwrap();
         assert!(b.ran[0].root && b.ran[0].account == "ai");
+    }
+
+    #[test]
+    fn the_uid_says_who_did_it_and_another_login_shows() {
+        let account = |name: &str, uid: u32| Account {
+            name: name.to_owned(),
+            uid,
+            uids: vec![(uid * 100, uid * 100 + 9)],
+            gids: Vec::new(),
+        };
+        let all = [account("one", 1001), account("two", 1002)];
+        let names = |login, uid| {
+            whose(&all, login, uid).map(|(a, l)| (a.name.as_str(), l.map(|l| l.name.as_str())))
+        };
+        assert_eq!(names(1002, 1001), Some(("one", Some("two"))));
+        assert_eq!(names(1002, 100_105), Some(("one", Some("two"))));
+        assert_eq!(names(1001, 1001), Some(("one", None)));
+        assert_eq!(names(u32::MAX, 1002), Some(("two", None)));
+        // Someone else's login is no account's.
+        assert_eq!(names(1000, 1002), Some(("two", None)));
+        assert_eq!(names(1002, 0), Some(("two", None)));
+        assert_eq!(names(1000, 0), None);
+
+        let d = tempfile::tempdir().unwrap();
+        let mut o = Outbox::open(d.path()).unwrap();
+        o.belongs(host(1), &all).unwrap();
+        let mut e = event(1, 1001, &["x"]);
+        o.add(&Line::Did(&e)).unwrap();
+        e.auid = 1002;
+        o.add(&Line::Did(&e)).unwrap();
+        let mut f = deed(1, FileAction::Read, "a");
+        o.file(&f).unwrap();
+        f.auid = 1002;
+        o.file(&f).unwrap();
+        o.close().unwrap();
+        let b = o.next(host(1)).unwrap().unwrap();
+        b.check().unwrap();
+        let two = [None, Some("two".to_owned())];
+        let ran: Vec<_> = b.ran.iter().map(|r| r.login.clone()).collect();
+        let files: Vec<_> = b.files.iter().map(|f| f.login.clone()).collect();
+        assert_eq!((ran, files), (two.to_vec(), two.to_vec()));
+        assert!(b.ran.iter().all(|r| r.account == "one"));
     }
 
     #[test]

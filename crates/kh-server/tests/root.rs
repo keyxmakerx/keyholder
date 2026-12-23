@@ -713,6 +713,7 @@ async fn the_timeline_shows_what_the_ai_did_and_hides_nothing_in_its_text() {
         Ran::new(now, "someone", "/bin/x", &["not-mine".into()], false, false),
     ];
     ran[2].times = 7;
+    ran[2].login = Some("so-and-so".to_owned());
     let mut b = batch(1, &ran);
     (b.from, b.to) = (now - 2 * day, now);
     let r = m
@@ -1198,6 +1199,7 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         size: Some(43_000),
         cut: false,
         root: false,
+        login: account.map(|_| "other".to_owned()),
     };
     let mut b = batch(1, &[]);
     (b.from, b.to, b.more, b.more_files) = (now, now, 0, 9);
@@ -1223,7 +1225,10 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         "/srv/projects/site/a.txt to /srv/projects/site/b.txt",
     );
     at(&page, "/srv/projects/site/&#60;b&#62;x&#60;/b&#62;");
-    at(&page, "with /usr/bin/sed, 43 KB afterwards");
+    at(
+        &page,
+        "with /usr/bin/sed, it carried the login of other, another account, which can be done on purpose, 43 KB afterwards",
+    );
     at(&page, "File changed by someone else, or not known by whom");
     at(&page, "The folder wasn&#39;t where it was");
     at(&page, "9 more uses of files than could be listed");

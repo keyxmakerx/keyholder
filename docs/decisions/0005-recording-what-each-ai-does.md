@@ -43,6 +43,10 @@ An audit daemon (`auditd`) must be installed and running. The helper doesn't rep
 approved command starts are then recorded under that AI. The kernel keeps a login uid across `setuid`. One side
 effect: `logname` and `getlogin()` in an approved command name the AI's account.
 
+**Whose it is.** The uid says who did something, if it is an added account's or in its ranges. A process whose login was
+never set can choose one freely, so the login uid only counts for other uids, such as root in an approved run. If the
+login names another added account than the uid does, the summary and the page say so.
+
 ## Files in a lent folder
 
 The audit records say who opened a file and with which program. They don't say what was written, and a write through a
@@ -91,8 +95,8 @@ stops, as below, until that loan is over.
 | Kept for | 90 days or 2 GiB, oldest first | 90 days; the events below stay |
 
 - **Arguments can hold passwords**, as in `mysql -phunter2`. The helper removes the known shapes before anything
-  leaves the machine: secret-looking flags and the value after them, `name=value` pairs, passwords in URLs,
-  authorization headers and long random strings. It can't recognise every secret. The page says so.
+  leaves the machine: secret-looking flags and the value after them, `name=value` pairs, JSON fields, passwords in
+  URLs, authorization headers and long random strings. It can't recognise every secret. The page says so.
 - **Keyholder gets no hash of a single file**, since the hash of a short secret can be guessed.
 - **The same again.** A file that the same program uses in the same way again within a batch is written down once, in
   both records. Otherwise reading one file over and over could push everything else out of the 2 GiB. The batch says how
@@ -118,7 +122,10 @@ reports a change of rules, and right before each root run and each folder loan:
 - no rule before them turns recording off. Fedora's default, `-a never,task`, does, and the owner has to remove it.
   `kh-hostd doctor` says how;
 - **the probe came through:** the helper starts a harmless program under the account, with a random number as its
-  argument, and sees the record of it within 5 seconds. This tests the whole path, whatever turned it off;
+  argument, and sees the record of it within 5 seconds. This tests the whole path, whatever turned it off. The account
+  may send signals to that program, so the 5 seconds cover everything from its start, and it runs in a cgroup of its own
+  that is ended afterwards;
+- **a check has come to an end in the last 90 seconds.** A check that hangs doesn't leave the last good answer standing;
 - nothing was lost: neither the kernel's own count of lost records nor the helper's socket reports a loss;
 - the records can be written, and none has waited for Keyholder for more than an hour;
 - **`io_uring` is off for the account**, because it reaches files by a route that the ordinary rules don't see. Either
@@ -201,7 +208,7 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions |
+| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions, 0064 another account's login |
 | Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown` |
 | Step-ups | `activity.gap_seen`, `activity.show` |
 | Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch). Both only with the machine's `khh_` token |

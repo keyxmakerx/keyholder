@@ -7,8 +7,8 @@
 
 mod common;
 
-use common::{Key, ORIGIN, copy, host, root, safe_dir};
-use kh_core::activity::{FileAction, Touched};
+use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir};
+use kh_core::activity::{FileAction, Recording, Touched};
 use kh_core::id::{FolderLoanId, IdentityId};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::folders::keeper::Watch;
@@ -16,6 +16,7 @@ use kh_hostd::folders::walk::open_real;
 use kh_hostd::recording::files::Files;
 use kh_hostd::recording::kernel::{Control, Heard, Listener};
 use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, resume, x32};
+use kh_hostd::run::Runner;
 use kh_hostd::trust::{Trust, TrustFile};
 use kh_proof::enrol::Answer;
 use std::collections::BTreeSet;
@@ -24,6 +25,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Accounts that every Linux has.
@@ -323,6 +325,64 @@ fn in_a_lent_folder(r: &Recorder, files: &Files, log: &Path) {
     assert_eq!(many, 3000 * 5 + 2);
 }
 
+/// The account can stop its own processes, and the helper's test program is one of them.
+fn a_test_program_that_hangs(r: &Arc<Recorder>, trust: &TrustFile, runner: &Runner) {
+    let mut ai = Command::new("/bin/sh")
+        .args(["-c", "while :; do kill -s STOP -- -1; done 2> /dev/null"])
+        .uid(AGENT.1)
+        .gid(AGENT.1)
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        let begun = Instant::now();
+        let found = r.ready("nobody");
+        assert!(begun.elapsed() < Duration::from_secs(9), "{found:?}");
+        if found != Ok(()) {
+            assert_eq!(found, Err(Stop::Probe("nobody".to_owned())));
+            break;
+        }
+    }
+    ai.kill().unwrap();
+    ai.wait().unwrap();
+    r.ready("nobody").unwrap();
+
+    // One of which no record comes and that never ends. It says no to x32.
+    let dir = safe_dir();
+    let probe = dir.path().join("probe");
+    fs::write(
+        &probe,
+        "#!/bin/sh\n[ \"$1\" = __x32 ] && exit 11\nexec sleep 600\n",
+    )
+    .unwrap();
+    fs::set_permissions(&probe, Permissions::from_mode(0o755)).unwrap();
+    let places = Places {
+        log: dir.path().join("activity"),
+        boot: dir.path().join("recording.json"),
+        probe,
+    };
+    let files = Files::new(dir.path().join("files"), "/run/keyholder".into());
+    let slow = Recorder::start(places, trust.clone(), files, runner.clone()).unwrap();
+    let begun = Instant::now();
+    let all: Vec<_> = (0..5)
+        .map(|_| {
+            let slow = slow.clone();
+            std::thread::spawn(move || (slow.ready("nobody"), begun.elapsed()))
+        })
+        .collect();
+    let all: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
+    // Nobody waits for the others without an end.
+    assert!(all.iter().all(|(_, t)| *t < Duration::from_secs(24)));
+    let is = |code| {
+        all.iter()
+            .filter(move |(f, _)| f.as_ref().unwrap_err().code() == Some(code))
+    };
+    assert!(is(Recording::Probe).count() >= 2, "{all:?}");
+    assert!(is(Recording::Unclear).count() >= 1, "{all:?}");
+    assert!(slow.last().is_err());
+    let left = fs::read_dir(&runner.cgroups).unwrap().flatten();
+    assert_eq!(left.filter(|e| e.path().is_dir()).count(), 0);
+}
+
 #[test]
 fn what_the_account_does_is_recorded_or_nothing_may_start() {
     if !root() {
@@ -349,10 +409,15 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
         boot: dir.path().join("recording.json"),
         probe,
     };
+    let cgroups = Cgroups::new();
+    let runner = Runner {
+        cgroups: cgroups.0.clone(),
+        starter: env!("CARGO_BIN_EXE_kh-hostd").into(),
+    };
     // The kernels that this runs on have x32 off or left out. One where it is on can't be used for this test.
-    assert!(!x32::is_on(&places.probe).unwrap());
+    assert!(!x32::is_on(&runner, &places.probe).unwrap());
     let files = Files::new(dir.path().join("files"), "/run/keyholder".into());
-    let r = Recorder::start(places.clone(), trust.clone(), files.clone()).unwrap();
+    let r = Recorder::start(places.clone(), trust.clone(), files.clone(), runner.clone()).unwrap();
     assert_eq!(r.state(), Err(Stop::Starting));
     assert!(last_found(&places).unwrap().is_some());
 
@@ -395,6 +460,8 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     assert_eq!(r.unsent(host(1)).unwrap(), None);
 
     in_a_lent_folder(&r, &files, &places.log);
+
+    a_test_program_that_hangs(&r, &trust, &runner);
 
     // Rules that hide things, in front of the helper's or for all new processes. The first is put right.
     {

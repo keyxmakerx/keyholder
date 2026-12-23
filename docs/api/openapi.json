@@ -223,6 +223,15 @@
                 "loan": {
                   "$ref": "#/components/schemas/FolderLoanId"
                 },
+                "login": {
+                  "description": "The other added account that its login names, if there is one.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "path": {
                   "description": "From the lent folder.",
                   "maxLength": 500,
@@ -268,7 +277,8 @@
                 "program",
                 "size",
                 "cut",
-                "root"
+                "root",
+                "login"
               ],
               "type": "object"
             },
@@ -317,6 +327,15 @@
                   "maxLength": 1000,
                   "type": "string"
                 },
+                "login": {
+                  "description": "The other added account that its login names, if there is one.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "program": {
                   "maxLength": 300,
                   "type": "string"
@@ -343,7 +362,8 @@
                 "line",
                 "cut",
                 "root",
-                "ring"
+                "ring",
+                "login"
               ],
               "type": "object"
             },

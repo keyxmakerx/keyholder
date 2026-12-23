@@ -260,6 +260,14 @@ async fn lent(pool: &SqlitePool, w: &Want<'_>, now: i64, out: &mut Vec<Entry>) -
     Ok(())
 }
 
+/// For what one account did under the login of another, which a process without a login can choose by itself.
+fn other_login(login: &str) -> String {
+    format!(
+        "it carried the login of {}, another account, which can be done on purpose",
+        shown(login)
+    )
+}
+
 async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResult<()> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -272,10 +280,12 @@ async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppR
         cut: bool,
         as_root: bool,
         ring: bool,
+        login: Option<String>,
         machine: String,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT p.id, p.at, p.times, p.account, p.program, p.line, p.cut, p.as_root, p.ring, h.name AS machine
+        "SELECT p.id, p.at, p.times, p.account, p.program, p.line, p.cut, p.as_root, p.ring, p.login,
+                h.name AS machine
            FROM activity_programs p JOIN hosts h ON h.id = p.host_id
           WHERE p.identity_id = ?1 AND p.at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR p.host_id = ?4)
           ORDER BY p.at DESC, p.id DESC LIMIT ?5",
@@ -289,6 +299,7 @@ async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppR
     .await?;
     for r in rows {
         let mut notes = vec![format!("account {}", shown(&r.account))];
+        notes.extend(r.login.as_deref().map(other_login));
         if r.times > 1 {
             notes.push(format!("{} times within a minute or so", r.times));
         }
@@ -336,12 +347,13 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
         size: Option<i64>,
         cut: bool,
         as_root: bool,
+        login: Option<String>,
         folder: String,
         machine: String,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT f.id, f.at, f.times, f.account, f.loan_id, f.action, f.path, f.new_path, f.program, f.size, f.cut,
-                f.as_root, r.path AS folder, h.name AS machine
+                f.as_root, f.login, r.path AS folder, h.name AS machine
            FROM activity_files f JOIN hosts h ON h.id = f.host_id JOIN folder_requests r ON r.id = f.loan_id
           WHERE f.identity_id = ?1 AND f.at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR f.host_id = ?4)
           ORDER BY f.at DESC, f.id DESC LIMIT ?5",
@@ -385,6 +397,7 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
         if r.as_root {
             notes.push("as root".to_owned());
         }
+        notes.extend(r.login.as_deref().map(other_login));
         if let Some(s) = r.size.and_then(|s| u64::try_from(s).ok()) {
             notes.push(format!("{} afterwards", folders::size(s)));
         }

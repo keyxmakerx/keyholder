@@ -1,6 +1,7 @@
 //! Running a checked program in a cgroup of its own.
 
 use crate::program::{Program, hex};
+use crate::service::random;
 use crate::start;
 use kh_core::root::RunDoc;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -12,7 +13,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// How much output is kept on the machine.
@@ -106,6 +107,40 @@ impl Cgroup {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// One of the helper's own test programs, running as another account. It and all that it started are ended when this
+/// goes away.
+#[derive(Debug)]
+pub struct Brief {
+    child: Child,
+    // Goes last.
+    _cgroup: Cgroup,
+}
+
+impl Brief {
+    /// How it ended, or `None` if it runs or stands still at that time.
+    ///
+    /// # Errors
+    ///
+    /// The machine can't say.
+    pub fn wait(&mut self, until: Instant) -> io::Result<Option<ExitStatus>> {
+        loop {
+            let ended = self.child.try_wait()?;
+            if ended.is_some() || Instant::now() >= until {
+                return Ok(ended);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl Drop for Brief {
+    fn drop(&mut self) {
+        // It may not have reached its cgroup.
+        let _ = self.child.kill();
+        let _ = self.wait(Instant::now() + Duration::from_secs(1));
     }
 }
 
@@ -256,6 +291,36 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// Starts one of the helper's own tests as another account, without waiting for it. What it says on its standard
+    /// error goes to the helper's.
+    ///
+    /// # Errors
+    ///
+    /// It can't be started. If only the last step fails, it ends with 127.
+    pub fn brief(
+        &self,
+        (uid, gid): (u32, u32),
+        program: &Path,
+        args: &[&str],
+    ) -> Result<Brief, RunFailed> {
+        let cgroup = Cgroup::new(&self.cgroups, &format!("test-{}", hex(&random::<8>()?)))?;
+        let child = Command::new(&self.starter)
+            .arg(start::TEST)
+            .arg(&cgroup.0)
+            .args([uid.to_string(), gid.to_string()])
+            .arg(program)
+            .args(args)
+            .current_dir("/")
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?;
+        Ok(Brief {
+            child,
+            _cgroup: cgroup,
+        })
     }
 
     /// Runs the program in `doc`, from the file in `program`, and keeps its output in `keep`.

@@ -145,6 +145,8 @@ pub struct Ran {
     pub root: bool,
     /// Whether this is a use of `io_uring` instead, whose work can't be recorded.
     pub ring: bool,
+    /// The other added account that its login names, if there is one. `account` is the one it ran as.
+    pub login: Option<String>,
 }
 
 /// Shortens a text to `most` characters. Returns whether it had to.
@@ -217,6 +219,7 @@ impl Ran {
             cut: short,
             root,
             ring,
+            login: None,
         }
     }
 
@@ -230,7 +233,10 @@ impl Ran {
             self.cut,
             self.root,
             self.ring,
-        ) == (&o.account, &o.program, &o.line, o.cut, o.root, o.ring)
+            &self.login,
+        ) == (
+            &o.account, &o.program, &o.line, o.cut, o.root, o.ring, &o.login,
+        )
     }
 }
 
@@ -296,6 +302,8 @@ pub struct Touched {
     pub cut: bool,
     /// Whether root did it, for the account.
     pub root: bool,
+    /// As in [`Ran`].
+    pub login: Option<String>,
 }
 
 impl Touched {
@@ -321,7 +329,8 @@ impl Touched {
     pub fn same(&self, o: &Self) -> bool {
         (self.loan, self.action, &self.path, &self.to, &self.program)
             == (o.loan, o.action, &o.path, &o.to, &o.program)
-            && (&self.account, self.cut, self.root) == (&o.account, o.cut, o.root)
+            && (&self.account, self.cut, self.root, &self.login)
+                == (&o.account, o.cut, o.root, &o.login)
     }
 }
 
@@ -412,6 +421,7 @@ impl Batch {
                 "only a renamed file has another name",
             )?;
             f.account.as_deref().map_or(Ok(()), name)?;
+            f.login.as_deref().map_or(Ok(()), name)?;
             bad(fits(&f.program, MAX_PROGRAM), "a program can't be shown")?;
             bad(
                 fits(&f.path, MAX_PATH) && f.to.as_ref().is_none_or(|t| fits(t, MAX_PATH)),
@@ -421,6 +431,7 @@ impl Batch {
         for r in &self.ran {
             bad(r.times >= 1 && r.at <= LAST_MS, "a row is out of range")?;
             name(&r.account)?;
+            r.login.as_deref().map_or(Ok(()), name)?;
             bad(fits(&r.program, MAX_PROGRAM), "a program can't be shown")?;
             bad(fits(&r.line, MAX_LINE), "arguments can't be shown")?;
         }
@@ -527,6 +538,7 @@ mod tests {
                 size: Some(1),
                 cut: false,
                 root: false,
+                login: None,
             }
             .fit()
         };

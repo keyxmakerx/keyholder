@@ -197,8 +197,9 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     for r in &b.ran {
         sqlx::query(
             "INSERT INTO activity_programs
-                 (host_id, batch, at, times, account, identity_id, program, line, cut, as_root, ring, until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (host_id, batch, at, times, account, identity_id, program, line, cut, as_root, ring, login,
+                  until)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(number)
@@ -211,6 +212,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         .bind(r.cut)
         .bind(r.root)
         .bind(r.ring)
+        .bind(&r.login)
         .bind(now + KEEP_MS)
         .execute(tx.conn())
         .await?;
@@ -256,8 +258,8 @@ async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<(
         sqlx::query(
             "INSERT INTO activity_files
                  (host_id, batch, at, times, loan_id, identity_id, account, action, path, new_path, program, size, cut,
-                  as_root, until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  as_root, login, until)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(host)
         .bind(int(b.number))
@@ -273,6 +275,7 @@ async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<(
         .bind(f.size.map(int))
         .bind(f.cut)
         .bind(f.root)
+        .bind(&f.login)
         .bind(now + KEEP_MS)
         .execute(tx.conn())
         .await?;

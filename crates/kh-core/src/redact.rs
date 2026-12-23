@@ -48,6 +48,7 @@ const SECRET_HEADERS: &[&str] = &[
 pub fn redact_note(note: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut redact_next = false;
+    let note = json(note);
     for w in note.split(' ') {
         let lower = w.to_ascii_lowercase();
         if redact_next && !w.is_empty() {
@@ -86,6 +87,9 @@ const PLAIN_P: &[&str] = &[
     "read", "node", "lsof", "nc", "nmap",
 ];
 
+/// Programs that take a password after `-p` once `login` was among their words.
+const LOGIN_P: &[&str] = &["docker", "podman"];
+
 /// The file name of a program, without quotes around it.
 fn program(word: &str) -> &str {
     let w = word.trim_matches(QUOTES);
@@ -112,10 +116,12 @@ pub fn redact_args(args: &[String]) -> Vec<String> {
     let Some(name) = args.next() else {
         return Vec::new();
     };
-    let plain_p = PLAIN_P.contains(&program(name));
+    let mut plain_p = PLAIN_P.contains(&program(name));
     let mut out = vec![command_line(name)];
     let mut next = Next::Plain;
     for a in args {
+        let a = &json(a);
+        plain_p &= a != "login" || !LOGIN_P.contains(&program(name));
         let (text, after) = if next == Next::Plain && a.contains(char::is_whitespace) {
             let whole = inline(a);
             // A header as one argument loses all of its value.
@@ -130,8 +136,19 @@ pub fn redact_args(args: &[String]) -> Vec<String> {
     out
 }
 
+/// Splits off a flag that a header may be joined to, with the quote behind it.
+fn header_flag(a: &str) -> (&str, &str) {
+    let rest = ["--header=", "--proxy-header=", "-H"]
+        .iter()
+        .find_map(|f| a.strip_prefix(f))
+        .map_or(a, |r| r.trim_start_matches(QUOTES));
+    a.split_at(a.len() - rest.len())
+}
+
 fn header(a: &str) -> bool {
-    a.split_once(':')
+    header_flag(a)
+        .1
+        .split_once(':')
         .is_some_and(|(n, _)| is_header_name(&n.trim().to_ascii_lowercase()))
 }
 
@@ -171,12 +188,14 @@ fn word(w: &str, is: Next, plain_p: bool) -> (String, Next) {
 
 /// A shell's command line. A hidden value in quotes is hidden up to the closing one.
 fn command_line(text: &str) -> String {
+    let text = &json(text);
     let mut out = String::with_capacity(text.len());
     let mut next = Next::Plain;
     let mut quote: Option<char> = None;
     let mut hiding = false;
     // Whether the next word names a program, and whether the last one that did takes a plain `-p`.
     let (mut names, mut plain_p) = (true, false);
+    let mut may_login = false;
     for piece in text.split_inclusive(char::is_whitespace) {
         let w = piece.trim_end_matches(char::is_whitespace);
         let space = &piece[w.len()..];
@@ -204,9 +223,12 @@ fn command_line(text: &str) -> String {
         if names && next == Next::Plain && !w.contains('=') && !matches!(w, "sudo" | "env" | "exec")
         {
             plain_p = PLAIN_P.contains(&program(w));
+            may_login = LOGIN_P.contains(&program(w));
             names = false;
         }
-        let bare = w.trim_matches(QUOTES).to_ascii_lowercase();
+        let bare = w.trim_matches(QUOTES);
+        plain_p &= !may_login || bare != "login";
+        let bare = header_flag(bare).1.to_ascii_lowercase();
         let scheme = matches!(bare.as_str(), "bearer" | "basic" | "token" | "digest");
         let is_name = bare.strip_suffix(':').is_some_and(|n| {
             SECRET_HEADERS.contains(&n) || (is_header_name(n) && is_secret_name(n))
@@ -279,6 +301,7 @@ fn flag(a: &str, plain_p: bool) -> (String, bool) {
         match short.as_bytes() {
             [b'p' | b'P', ..] if plain_p => {}
             [b'p' | b'P'] => return (a.to_owned(), true),
+            [b'p', b'=', ..] => return (format!("-p={MARK}"), false),
             [b'p', ..] if !short.contains('=') && !short.starts_with("print") => {
                 return (format!("-p{MARK}"), false);
             }
@@ -292,10 +315,11 @@ fn flag(a: &str, plain_p: bool) -> (String, bool) {
 /// passwords.
 fn inline(a: &str) -> String {
     // A header, as given to `curl -H` or `wget --header`.
-    if let Some((name, _)) = a.split_once(':') {
+    let (before, rest) = header_flag(a);
+    if let Some((name, _)) = rest.split_once(':') {
         let n = name.trim().to_ascii_lowercase();
         if SECRET_HEADERS.contains(&n.as_str()) || (is_header_name(&n) && is_secret_name(&n)) {
-            return format!("{}: {MARK}", name.trim());
+            return format!("{before}{}: {MARK}", name.trim());
         }
     }
     let s = url_password(a);
@@ -380,8 +404,70 @@ fn pair(seg: &str) -> String {
         if is_secret_name(bare) || is_secret_name(name) {
             return format!("{name}={MARK}");
         }
+        // As in `--from-literal=password=x`.
+        return format!("{name}={}", pair(value));
     }
     seg.to_owned()
+}
+
+/// Where a quoted text ends that begins at the start of `s`, and the length of the quote that closes it. The quotes have
+/// `slashes` backslashes before them, as JSON in a shell's double quotes has. Those inside have more.
+fn quoted(s: &str, quote: char, slashes: usize) -> Option<(usize, usize)> {
+    let mut run = 0;
+    for (i, c) in s.char_indices() {
+        if c == quote && run % (2 * (slashes + 1)) == slashes {
+            return Some((i - slashes, slashes + 1));
+        }
+        run = if c == '\\' { run + 1 } else { 0 };
+    }
+    None
+}
+
+/// The values with secret-looking names in JSON, anywhere in a text: `{"password": "x"}`.
+fn json(a: &str) -> String {
+    let mut out = String::with_capacity(a.len());
+    // What is copied, and where the next quote is looked for.
+    let (mut copied, mut at) = (0, 0);
+    while let Some(i) = a[at..].find(['"', '\'']).map(|i| at + i) {
+        let quote = if a.as_bytes()[i] == b'"' { '"' } else { '\'' };
+        let slashes = i - a[..i].trim_end_matches('\\').len();
+        at = i + 1;
+        let Some((end, close)) = quoted(&a[at..], quote, slashes) else {
+            continue;
+        };
+        let name = &a[at..at + end];
+        let rest = &a[at + end + close..];
+        let is_name = name.len() <= 64
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_. ".contains(&c));
+        let value = rest.trim_start().strip_prefix(':').map(str::trim_start);
+        let Some(value) = value.filter(|_| is_name && is_secret_name(name)) else {
+            continue;
+        };
+        let from = a.len() - value.len();
+        let mark = &a[i - slashes..=i];
+        let length = if let Some(v) = value.strip_prefix(mark) {
+            let to = quoted(v, quote, slashes).map_or(v.len(), |(e, c)| e + c);
+            mark.len() + to
+        } else if value.starts_with('[') {
+            value.find(']').map_or(value.len(), |e| e + 1)
+        } else {
+            let ends = |c: char| c.is_whitespace() || ",}]".contains(c) || QUOTES.contains(&c);
+            let word = value.find(ends).unwrap_or(value.len());
+            // An object's own names are looked at next.
+            if value.starts_with('{') || matches!(&value[..word], "" | "true" | "false" | "null") {
+                continue;
+            }
+            word
+        };
+        out.push_str(&a[copied..from]);
+        out.push_str(&format!("{mark}{MARK}{mark}"));
+        copied = from + length;
+        at = copied;
+    }
+    out.push_str(&a[copied..]);
+    out
 }
 
 #[cfg(test)]
@@ -460,6 +546,66 @@ mod tests {
                 "x | https://h/?q=[redacted]&n=1",
             ),
             (
+                &["curl", "-d", r#"{"password":"hunter2","n":1}"#, "h"],
+                r#"curl | -d | {"password":"[redacted]","n":1} | h"#,
+            ),
+            (
+                &["curl", "-d", r#"{"n": 1, "api_key" : "a \"b\" c", "x": 2}"#],
+                r#"curl | -d | {"n": 1, "api_key" : "[redacted]", "x": 2}"#,
+            ),
+            (
+                &[
+                    "x",
+                    r#"{"auth":{"user":"sam","pin":1,"pass":12345},"tokens":["a","b"]}"#,
+                ],
+                r#"x | {"auth":{"user":"sam","pin":1,"pass":"[redacted]"},"tokens":"[redacted]"}"#,
+            ),
+            (
+                &["x", r#"{"password":"cut of"#],
+                r#"x | {"password":"[redacted]""#,
+            ),
+            (
+                &["docker", "login", "-u", "sam", "-p", "hunter2", "h"],
+                "docker | login | -u | sam | -p | [redacted] | h",
+            ),
+            (
+                &["/usr/bin/podman", "login", "-phunter2"],
+                "/usr/bin/podman | login | -p[redacted]",
+            ),
+            (
+                &["docker", "login", "-p=hunter2"],
+                "docker | login | -p=[redacted]",
+            ),
+            (
+                &["docker", "run", "-p", "80:80", "web"],
+                "docker | run | -p | 80:80 | web",
+            ),
+            (
+                &[
+                    "kubectl",
+                    "create",
+                    "secret",
+                    "--from-literal=password=hunter2",
+                ],
+                "kubectl | create | secret | --from-literal=password=[redacted]",
+            ),
+            (
+                &["helm", "--set=db.password=hunter2,db.name=x"],
+                "helm | --set=db.password=[redacted],db.name=x",
+            ),
+            (
+                &["curl", "--header=X-Api-Key: hunter2 b"],
+                "curl | --header=X-Api-Key: [redacted]",
+            ),
+            (
+                &["curl", "-HX-Api-Key:hunter2"],
+                "curl | -HX-Api-Key: [redacted]",
+            ),
+            (
+                &["curl", "--header=Accept: text/plain"],
+                "curl | --header=Accept: text/plain",
+            ),
+            (
                 &["x", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYKEY1"],
                 "x | [redacted]",
             ),
@@ -497,6 +643,22 @@ mod tests {
                 "FOO=1 mkdir -p a && mysql -p [redacted]",
             ),
             ("curl -u 'sam:a b' h", "curl -u 'sam:[redacted] h"),
+            (
+                r#"curl -d '{"password": "two words"}' h"#,
+                r#"curl -d '{"password": "[redacted]"}' h"#,
+            ),
+            (
+                r#"curl -d "{\"password\": \"a b\"}" h"#,
+                r#"curl -d "{\"password\": \"[redacted]\"}" h"#,
+            ),
+            (
+                "docker run -p 80:80 web; docker login -p hunter2 h",
+                "docker run -p 80:80 web; docker login -p [redacted] h",
+            ),
+            (
+                "curl --header=\"X-Api-Key: hunter2\" h",
+                "curl --header=\"X-Api-Key: [redacted] h",
+            ),
         ] {
             assert_eq!(
                 args(&["sh", "-c", line]),
