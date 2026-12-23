@@ -85,6 +85,7 @@ fuzz_target!(|data: (Vec<(u16, Vec<u8>)>, Vec<String>)| {
                     size: None,
                     cut: false,
                     root: false,
+                    login: None,
                 }
                 .fit()
             })

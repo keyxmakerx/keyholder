@@ -43,6 +43,10 @@ An audit daemon (`auditd`) must be installed and running. The helper doesn't rep
 approved command starts are then recorded under that AI. The kernel keeps a login uid across `setuid`. One side
 effect: `logname` and `getlogin()` in an approved command name the AI's account.
 
+**Whose it is.** The uid says who did something, if it is an added account's or in its ranges. A process whose login was
+never set can choose one freely, so the login uid only counts for other uids, such as root in an approved run. If the
+login names another added account than the uid does, the summary and the page say so.
+
 ## Files in a lent folder
 
 The audit records say who opened a file and with which program. They don't say what was written, and a write through a
@@ -53,7 +57,9 @@ memory map leaves no record of its own. So the helper also looks at the folder i
 2. After a record of a write, it looks at that file again once it has been quiet for two seconds. A file that stays
    busy is looked at every minute.
 3. Every 5 minutes, and once more when the loan ends, it walks the whole folder and compares. This finds what the
-   records missed. The change time (`ctime`) can't be set by the account.
+   records missed. The change time (`ctime`) can't be set by the account. Where there is no hash, a file whose `ctime`
+   moved while its size and time stayed the same is listed too if a record names it. Without a record it isn't, since
+   lending and taking back move the `ctime` of every file.
 4. A change that no record of the AI explains is listed as "changed by someone else, or not known". It is never
    silently put down to the AI, or left out.
 
@@ -81,6 +87,19 @@ writing is read again, since a memory map can change a file without moving its t
 If the owner moves a lent folder and the kernel loses the rule for it, the rule can't be made again. Then recording
 stops, as below, until that loan is over.
 
+**The looks have limits,** since the account decides how much there is to look at, and nothing should wait long for it:
+
+- A look during the loan reads for 5 seconds at most, and what is left waits for the next one. The last look has 45
+  seconds, and reads for 30 of them and at most 8 GiB. After that, files are compared by size and time. If not
+  everything was looked at as it should be, the record says so, and the loan still ends.
+- A file that can't be looked at is listed as not looked at, at most 100 for each loan, and doesn't stop the look at the
+  others.
+- If more than 5,000 renames wait, or following them takes more than 5 seconds, they are dropped, and the next walk
+  finds what is where. Then a renamed file can show as one gone and one new.
+- The list of files is written anew once 16 MiB were added to it. The list of changes ends at 64 MiB. After that,
+  changes are only in the machine's main record.
+- If a folder itself can't be looked at, or what was found can't be written, recording stops.
+
 ## What is kept where
 
 | | On the machine, root only | In Keyholder |
@@ -91,8 +110,8 @@ stops, as below, until that loan is over.
 | Kept for | 90 days or 2 GiB, oldest first | 90 days; the events below stay |
 
 - **Arguments can hold passwords**, as in `mysql -phunter2`. The helper removes the known shapes before anything
-  leaves the machine: secret-looking flags and the value after them, `name=value` pairs, passwords in URLs,
-  authorization headers and long random strings. It can't recognise every secret. The page says so.
+  leaves the machine: secret-looking flags and the value after them, `name=value` pairs, JSON fields, passwords in
+  URLs, authorization headers and long random strings. It can't recognise every secret. The page says so.
 - **Keyholder gets no hash of a single file**, since the hash of a short secret can be guessed.
 - **The same again.** A file that the same program uses in the same way again within a batch is written down once, in
   both records. Otherwise reading one file over and over could push everything else out of the 2 GiB. The batch says how
@@ -101,6 +120,9 @@ stops, as below, until that loan is over.
   which at most 250 are reads. Repeats are counted, not listed. What doesn't fit is given as a number, and is on the
   machine. A mark in the machine's record says where each batch ends, so after a restart nothing is missing and no
   number is used twice.
+- **Room in Keyholder.** In 24 hours it keeps at most 10,000 lines of commands for each account, 10,000 lines of files
+  for each loan, half of them for reading, and 100,000 lines for a machine. The rest is only counted, and is on the
+  machine. So one AI can neither fill Keyholder's disk nor use up the room of another.
 - **The event log** gets one `activity.recorded` event per batch, with the counts, the SHA-256 of what Keyholder
   stored and the SHA-256 of the machine's full record for that batch, which starts with a random number. Neither copy
   can be changed later without it showing. The rows themselves are in tables that can be emptied after 90 days.
@@ -118,7 +140,10 @@ reports a change of rules, and right before each root run and each folder loan:
 - no rule before them turns recording off. Fedora's default, `-a never,task`, does, and the owner has to remove it.
   `kh-hostd doctor` says how;
 - **the probe came through:** the helper starts a harmless program under the account, with a random number as its
-  argument, and sees the record of it within 5 seconds. This tests the whole path, whatever turned it off;
+  argument, and sees the record of it within 5 seconds. This tests the whole path, whatever turned it off. The account
+  may send signals to that program, so the 5 seconds cover everything from its start, and it runs in a cgroup of its own
+  that is ended afterwards;
+- **a check has come to an end in the last 90 seconds.** A check that hangs doesn't leave the last good answer standing;
 - nothing was lost: neither the kernel's own count of lost records nor the helper's socket reports a loss;
 - the records can be written, and none has waited for Keyholder for more than an hour;
 - **`io_uring` is off for the account**, because it reaches files by a route that the ordinary rules don't see. Either
@@ -201,7 +226,7 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions |
+| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions, 0064 another account's login |
 | Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown` |
 | Step-ups | `activity.gap_seen`, `activity.show` |
 | Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch). Both only with the machine's `khh_` token |

@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, Permissions};
 use std::io::{Read, Seek};
 use std::os::unix::fs::{PermissionsExt, chown, symlink};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -183,6 +183,54 @@ fn what_an_earlier_helper_left_running_is_ended() {
     assert!(!old.exists());
     assert_eq!(left.wait().unwrap().signal(), Some(9));
     fs::remove_dir(&r.cgroups).unwrap();
+}
+
+#[test]
+fn one_of_the_helpers_tests_that_stands_still_is_ended() {
+    if !root() {
+        return;
+    }
+    let cgroups = Cgroups::new();
+    let runner = Runner {
+        cgroups: cgroups.0.clone(),
+        starter: env!("CARGO_BIN_EXE_kh-hostd").into(),
+    };
+    let who = (65534, 65534);
+    let mut fails = runner.brief(who, Path::new("/none"), &[]).unwrap();
+    let soon = || Instant::now() + Duration::from_secs(5);
+    assert_eq!(fails.wait(soon()).unwrap().unwrap().code(), Some(127));
+    drop(fails);
+
+    let mut test = runner.brief(who, Path::new("/bin/sleep"), &["60"]).unwrap();
+    let until = soon();
+    let pid = loop {
+        let dir = fs::read_dir(&cgroups.0)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_type().unwrap().is_dir());
+        let list = fs::read_to_string(dir.unwrap().path().join("cgroup.procs")).unwrap();
+        let of = |pid: &str| fs::read_to_string(format!("/proc/{pid}/status")).ok();
+        let pid = list.trim().to_owned();
+        if of(&pid).is_some_and(|s| s.contains("Uid:\t65534\t65534")) {
+            break pid;
+        }
+        assert!(Instant::now() < until);
+    };
+    // As the account itself may do.
+    let stop = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("kill -STOP {pid}")])
+        .uid(who.0)
+        .status()
+        .unwrap();
+    assert!(stop.success());
+    let short = Instant::now() + Duration::from_millis(200);
+    assert_eq!(test.wait(short).unwrap(), None);
+    let begun = Instant::now();
+    drop(test);
+    assert!(begun.elapsed() < Duration::from_secs(3));
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    let left = fs::read_dir(&cgroups.0).unwrap().flatten();
+    assert_eq!(left.filter(|e| e.path().is_dir()).count(), 0);
 }
 
 #[test]

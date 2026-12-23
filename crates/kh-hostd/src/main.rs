@@ -83,6 +83,9 @@ fn main() -> ExitCode {
     if args.peek().is_some_and(|a| a == kh_hostd::start::WORD) {
         return kh_hostd::start::main(args.skip(1));
     }
+    if args.peek().is_some_and(|a| a == kh_hostd::start::TEST) {
+        return kh_hostd::start::test(args.skip(1));
+    }
     // Started as nobody, only to see what the kernel does with x32 programs.
     if args
         .peek()

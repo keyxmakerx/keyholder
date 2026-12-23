@@ -24,13 +24,14 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags, open
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -58,6 +59,20 @@ const OLD_COPIES: u64 = 2 * 1024 * 1024 * 1024;
 const AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// How many files may wait for a look. What is over that is found by the next walk.
 const MAX_PENDING: usize = 100_000;
+/// How many renames may wait to be followed. After that the next walk compares what is where.
+const MAX_MOVES: usize = 5000;
+/// How long following renames may take in one look.
+const MOVES_TIME: Duration = Duration::from_secs(5);
+/// How much may be read in one look at what changed.
+const LOOK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// How large the list on the disk may grow before it is written anew.
+const JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
+/// How large the list of a loan's changes may be. What comes after that is only in the machine's record.
+const CHANGES_BYTES: u64 = 64 * 1024 * 1024;
+/// How many paths that can't be looked at are named, for one loan.
+const MAX_UNCHECKED: usize = 100;
+/// The longest path that is opened at once. The kernel takes up to 4,096 bytes.
+const ONE_PATH: usize = 2048;
 /// How deep a folder can be. The kernel's own limit for a path is lower.
 const MAX_DEPTH: usize = 2048;
 
@@ -125,6 +140,21 @@ pub struct Found {
     pub program: Option<String>,
 }
 
+impl Found {
+    /// That this wasn't looked at. An empty path stands for the folder.
+    pub(super) fn unchecked(loan: FolderLoanId, path: &Path) -> Self {
+        Self {
+            at: now_ms(),
+            loan,
+            action: FileAction::Unchecked,
+            path: path.to_string_lossy().into_owned(),
+            was: None,
+            now: None,
+            program: None,
+        }
+    }
+}
+
 /// What is known of one file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,19 +186,72 @@ impl Note {
             && self.content.size == now.content.size
     }
 
-    /// Whether it holds the same. Without a hash, the size and time have to do.
-    fn holds(&self, now: &Self) -> bool {
+    /// What was done with it since, if anything. Without a hash, its size and times have to do. A program can set
+    /// `mtime` back but not `ctime`. That one moves with the rights too, which lending itself changes on every file, so
+    /// it only counts if `recorded` says that the account did something with the file.
+    fn became(&self, now: &Self, recorded: bool) -> Option<FileAction> {
         if self.kind != now.kind {
-            return false;
+            return Some(FileAction::Written);
         }
         if self.kind == 'd' {
-            return true;
+            return None;
         }
-        self.content.size == now.content.size
+        let same = self.content.size == now.content.size
             && match (&self.content.sha256, &now.content.sha256) {
-                (Some(a), Some(b)) => a == b,
+                (Some(a), Some(b)) if a == b => return None,
+                (Some(_), Some(_)) => false,
                 _ => self.mtime == now.mtime && self.inode == now.inode,
-            }
+            };
+        if !same {
+            return Some(FileAction::Written);
+        }
+        (recorded && self.ctime != now.ctime).then_some(FileAction::Rights)
+    }
+}
+
+/// How much one look may do. The account decides how much there is to look at, and others may wait for the end of it.
+#[derive(Debug)]
+struct Limit<'a> {
+    /// Until when files are read. After that, their size and times have to do.
+    read: Instant,
+    /// Until when there is any look at all.
+    end: Instant,
+    bytes: u64,
+    /// Set when someone waits for the last look.
+    hurry: Option<&'a AtomicBool>,
+    /// The loan is over, so there is no later look. What can't be read any more is then known by its size and times.
+    last: bool,
+    /// Whether not everything was looked at as it should be.
+    short: bool,
+}
+
+impl<'a> Limit<'a> {
+    fn new(read: u64, end: u64, hurry: Option<&'a AtomicBool>) -> Self {
+        let now = Instant::now();
+        Self {
+            read: now + Duration::from_secs(read),
+            end: now + Duration::from_secs(end),
+            bytes: LOOK_BYTES,
+            hurry,
+            last: false,
+            short: false,
+        }
+    }
+
+    fn may_read(&self) -> bool {
+        self.bytes > 0
+            && Instant::now() < self.read
+            && !self.hurry.is_some_and(|h| h.load(Ordering::Relaxed))
+    }
+
+    /// Whether to stop going through the folder.
+    fn ends_walk(&self) -> bool {
+        Instant::now() >= self.end || self.hurry.is_some_and(|h| h.load(Ordering::Relaxed))
+    }
+
+    /// Whether nothing more is looked at now.
+    fn is_over(&self) -> bool {
+        Instant::now() >= self.end || !(self.last || self.may_read())
     }
 }
 
@@ -193,7 +276,7 @@ struct State {
     top: u64,
     pending: BTreeMap<PathBuf, Pending>,
     /// Folders and files with a new name, which the index doesn't have yet.
-    moves: Vec<(u64, PathBuf, PathBuf)>,
+    moves: VecDeque<(u64, PathBuf, PathBuf)>,
     order: u64,
     round: u32,
     /// More happened than could be followed, so everything has to be looked at.
@@ -212,6 +295,14 @@ struct Work {
     /// Names that the owner added to those that look like secrets.
     secret: BTreeSet<String>,
     walked: Instant,
+    /// How long the last walk took.
+    took: Duration,
+    /// How much was added to the list on the disk since it was written.
+    added: u64,
+    /// The size of the list of changes.
+    listed: u64,
+    /// What couldn't be looked at and was named already.
+    unchecked: BTreeSet<PathBuf>,
     /// The loan is over and its files change hands, so nothing is looked at any more.
     settled: bool,
 }
@@ -234,6 +325,8 @@ struct Lent {
     dir: PathBuf,
     work: Mutex<Work>,
     state: Mutex<State>,
+    /// The loan is over, and its last look waits for the one under way.
+    ending: AtomicBool,
 }
 
 /// A line of the list on disk: what a path holds now, or that it is gone or has moved.
@@ -413,8 +506,12 @@ impl State {
             let to = self.add(e, m, at.map(|(dir, _)| dir));
             match (&known, &to) {
                 (Some(from), Some(to)) => {
-                    self.order += 1;
-                    self.moves.push((self.order, from.clone(), to.clone()));
+                    if self.moves.len() < MAX_MOVES {
+                        self.order += 1;
+                        self.moves.push_back((self.order, from.clone(), to.clone()));
+                    } else {
+                        self.behind = true;
+                    }
                     self.wait(from.clone(), &e.exe, false);
                     self.wait(to.clone(), &e.exe, false);
                 }
@@ -534,11 +631,28 @@ fn open_file(top: &OwnedFd, path: &Path, flags: OFlags) -> io::Result<Option<Own
         path
     };
     let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match openat2(top, path, flags, Mode::empty(), INSIDE) {
+    match open_steps(top, path, flags) {
         // It is gone, or something else is in its place or on the way.
         Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::XDEV) => Ok(None),
         r => Ok(Some(r?)),
     }
+}
+
+/// Opens a path of any length, a part at a time.
+fn open_steps(top: &OwnedFd, path: &Path, flags: OFlags) -> Result<OwnedFd, Errno> {
+    let step = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut at: Option<OwnedFd> = None;
+    let mut part = PathBuf::new();
+    for name in path {
+        if part.as_os_str().len() + name.len() > ONE_PATH {
+            let from = at.as_ref().unwrap_or(top);
+            at = Some(openat2(from, &part, step, Mode::empty(), INSIDE)?);
+            part.clear();
+        }
+        part.push(name);
+    }
+    let from = at.as_ref().unwrap_or(top);
+    openat2(from, &part, flags, Mode::empty(), INSIDE)
 }
 
 /// Reads a file to its hash, and returns its bytes if they are few.
@@ -581,12 +695,12 @@ impl Lent {
     }
 
     /// Looks at one file, and reads it if it can be told that way what it holds. Keeps a copy of a text.
-    fn examine(&self, w: &mut Work, path: &Path) -> io::Result<Option<Note>> {
+    fn examine(&self, w: &mut Work, path: &Path, read: bool) -> io::Result<Option<Note>> {
         let Some(fd) = open_file(&w.top, path, OFlags::PATH)? else {
             return Ok(None);
         };
         let mut note = note_of(&fd)?;
-        if w.thin {
+        if w.thin || !read {
             return Ok(Some(note));
         }
         let bytes = match note.kind {
@@ -647,21 +761,27 @@ impl Lent {
 
     fn write(w: &mut Work, e: &Step) -> io::Result<()> {
         if let Some(j) = &mut w.journal {
-            serde_json::to_writer(&mut *j, e)?;
-            j.write_all(b"\n")?;
+            let mut text = serde_json::to_vec(e)?;
+            text.push(b'\n');
+            j.write_all(&text)?;
+            w.added += text.len() as u64;
         }
         Ok(())
     }
 
-    /// Brings the index to where the renames so far have led.
+    /// Brings the index to where the renames so far have led. If there are too many, the next walk has to find out.
     fn follow(&self, w: &mut Work) -> io::Result<()> {
+        let until = Instant::now() + MOVES_TIME;
         loop {
             let next = {
                 let mut s = lock(&self.state);
-                if s.moves.is_empty() {
-                    return Ok(());
+                if Instant::now() > until && !s.moves.is_empty() {
+                    s.moves.clear();
+                    s.behind = true;
                 }
-                let (order, from, to) = s.moves.remove(0);
+                let Some((order, from, to)) = s.moves.pop_front() else {
+                    return Ok(());
+                };
                 s.follow(order, &from, &to);
                 (from, to)
             };
@@ -669,10 +789,36 @@ impl Lent {
         }
     }
 
-    /// Looks at one path, and notes what is different. `by` is the record that explains it, if there is one.
-    fn look(&self, w: &mut Work, path: &Path, by: Option<&Pending>) -> io::Result<Option<Found>> {
+    /// That this path can't be looked at, once for each.
+    fn unchecked(&self, w: &mut Work, path: &Path, e: &dyn std::fmt::Display) -> Option<Found> {
+        if w.unchecked.len() >= MAX_UNCHECKED || !w.unchecked.insert(path.to_owned()) {
+            return None;
+        }
+        eprintln!("kh-hostd: {}: {path:?} can't be looked at: {e}", self.id);
+        Some(Found::unchecked(self.id, path))
+    }
+
+    /// Looks at one path, and notes what is different. `by` is the record that explains it, if there is one. A file that
+    /// can't be looked at is no error, since the account can make one: only what the helper itself can't write is.
+    fn look(
+        &self,
+        w: &mut Work,
+        path: &Path,
+        by: Option<&Pending>,
+        limit: &mut Limit<'_>,
+    ) -> io::Result<Option<Found>> {
         let was = lock(&self.state).index.get(path).cloned();
-        let now = self.examine(w, path)?;
+        let read = !limit.last || limit.may_read();
+        let now = match self.examine(w, path, read) {
+            Ok(n) => n,
+            Err(e) => return Ok(self.unchecked(w, path, &e)),
+        };
+        if let Some(n) = &now {
+            limit.short |= !read && !w.thin && n.kind != 'd';
+            if n.content.sha256.is_some() {
+                limit.bytes = limit.bytes.saturating_sub(n.content.size);
+            }
+        }
         let now = now.map(|mut n| {
             n.used = by.is_some_and(|b| b.wrote) || was.as_ref().is_some_and(|x| x.used);
             n
@@ -681,7 +827,7 @@ impl Lent {
             (None, None) => return Ok(None),
             (Some(_), None) => Some(FileAction::Deleted),
             (None, Some(_)) => Some(FileAction::Created),
-            (Some(a), Some(b)) => (!a.holds(b)).then_some(FileAction::Written),
+            (Some(a), Some(b)) => a.became(b, by.is_some()),
         };
         let line = {
             let mut s = lock(&self.state);
@@ -707,13 +853,16 @@ impl Lent {
             now: now.map(|n| n.content),
             program: by.map(|b| b.program.clone()),
         };
-        let mut f = records::open(
-            &self.changes(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
-        )?;
-        let mut text = serde_json::to_vec(&found)?;
-        text.push(b'\n');
-        f.write_all(&text)?;
+        if w.listed < CHANGES_BYTES {
+            let mut f = records::open(
+                &self.changes(),
+                OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
+            )?;
+            let mut text = serde_json::to_vec(&found)?;
+            text.push(b'\n');
+            f.write_all(&text)?;
+            w.listed += text.len() as u64;
+        }
         Ok(Some(found))
     }
 
@@ -721,8 +870,9 @@ impl Lent {
         self.dir.join("changes")
     }
 
-    /// Looks at the files that records named, once they are quiet, or all of them.
-    fn due(&self, w: &mut Work, all: bool, tell: &mut Tell<'_>) -> io::Result<()> {
+    /// Looks at the files that records named, once they are quiet, or all of them. What the limit leaves waits on, unless
+    /// this is the last look.
+    fn due(&self, w: &mut Work, limit: &mut Limit<'_>, tell: &mut Tell<'_>) -> io::Result<()> {
         self.follow(w)?;
         let now = Instant::now();
         let due: Vec<(PathBuf, Pending)> = {
@@ -730,7 +880,7 @@ impl Lent {
             let ready: Vec<PathBuf> = s
                 .pending
                 .iter()
-                .filter(|(_, p)| all || now - p.last >= QUIET || now - p.first >= BUSY)
+                .filter(|(_, p)| limit.last || now - p.last >= QUIET || now - p.first >= BUSY)
                 .map(|(p, _)| p.clone())
                 .collect();
             // Taken out first: a record that comes during the look asks for another one.
@@ -739,24 +889,35 @@ impl Lent {
                 .filter_map(|p| s.pending.remove_entry(&p))
                 .collect()
         };
-        for (path, p) in due {
-            match self.look(w, &path, Some(&p)) {
-                Ok(f) => f.into_iter().try_for_each(&mut *tell)?,
-                Err(e) => {
-                    // Not forgotten, and not in the way of the others.
-                    lock(&self.state).pending.entry(path).or_insert(p);
-                    return Err(e);
-                }
+        let mut due = due.into_iter();
+        let mut done = Ok(());
+        let mut left = None;
+        for (path, p) in due.by_ref() {
+            if limit.is_over() {
+                left = Some((path, p));
+                break;
+            }
+            let r = self.look(w, &path, Some(&p), limit);
+            done = r.and_then(|f| f.into_iter().try_for_each(&mut *tell));
+            if done.is_err() {
+                left = Some((path, p));
+                break;
             }
         }
-        Ok(())
+        // Not forgotten, with who did it.
+        let mut s = lock(&self.state);
+        for (path, p) in left.into_iter().chain(due) {
+            limit.short = true;
+            s.pending.entry(path).or_insert(p);
+        }
+        done
     }
 
     /// Fills the index for the first time.
     fn first(&self, w: &mut Work, files: u32) -> io::Result<()> {
         w.thin = files as usize > MAX_HASHED;
         let mut all = Vec::new();
-        self.each(w, &mut |s, path, note| {
+        self.each(w, None, &mut |s, path, note| {
             all.push(path.to_owned());
             let round = s.round;
             s.index.insert(
@@ -768,6 +929,7 @@ impl Lent {
             );
         })?
         .into_iter()
+        .flatten()
         .next()
         .map_or(Ok(()), |e| Err(other(e)))?;
         let mut bytes = 0;
@@ -781,7 +943,8 @@ impl Lent {
                 w.thin = true;
                 break;
             }
-            if let Some(n) = self.examine(w, p)? {
+            // One that can't be read is known by its size and times.
+            if let Ok(Some(n)) = self.examine(w, p, true) {
                 lock(&self.state).index.insert(p.clone(), n);
             }
         }
@@ -811,6 +974,7 @@ impl Lent {
         fs::rename(&new, &at)?;
         records::sync_dir(&self.dir)?;
         w.journal = Some(to);
+        w.added = 0;
         Ok(())
     }
 
@@ -846,19 +1010,33 @@ impl Lent {
         for e in fs::read_dir(self.copies())? {
             w.copied += e?.metadata()?.len();
         }
+        w.listed = match fs::metadata(self.changes()) {
+            Err(e) if e.kind() == ErrorKind::NotFound => 0,
+            m => m?.len(),
+        };
         Ok(true)
     }
 
     /// Goes through the folder, and tells `visit` of each thing in it, with the state. Learns all names on the way.
+    /// Returns what couldn't be looked at, or `None` if there was no time for all of it.
     fn each(
         &self,
         w: &Work,
+        limit: Option<&Limit<'_>>,
         visit: &mut dyn FnMut(&mut State, &Path, &Note),
-    ) -> io::Result<Vec<WalkError>> {
+    ) -> io::Result<Option<Vec<WalkError>>> {
         raise_limit();
+        let mut over = false;
         let mut problems = Vec::new();
         let mut above: Vec<u64> = Vec::new();
         let mut see = |e: &Entry<'_>| -> Result<(), WalkError> {
+            if limit.is_some_and(Limit::ends_walk) {
+                over = true;
+                return Err(WalkError::Io {
+                    path: e.path.to_owned(),
+                    error: ErrorKind::TimedOut.into(),
+                });
+            }
             let note = note_of(e.fd).map_err(|error| WalkError::Io {
                 path: e.path.to_owned(),
                 error,
@@ -874,15 +1052,18 @@ impl Lent {
             visit(&mut s, e.path, &note);
             Ok(())
         };
-        walk(
+        let r = walk(
             &w.top,
             &Names::default(),
             Order::Before,
             Some(&mut problems),
             &mut see,
-        )
-        .map_err(other)?;
-        Ok(problems)
+        );
+        if over {
+            return Ok(None);
+        }
+        r.map_err(other)?;
+        Ok(Some(problems))
     }
 
     /// Compares the whole folder with the index. `caught_up` waits until every record of what was done before it is
@@ -890,10 +1071,12 @@ impl Lent {
     fn compare(
         &self,
         w: &mut Work,
-        last: bool,
         caught_up: &dyn Fn(),
+        limit: &mut Limit<'_>,
         tell: &mut Tell<'_>,
     ) -> io::Result<()> {
+        let begun = Instant::now();
+        let last = limit.last;
         let round = {
             let mut s = lock(&self.state);
             s.round = s.round.wrapping_add(1);
@@ -901,17 +1084,26 @@ impl Lent {
             s.round
         };
         let mut odd = Vec::new();
-        let problems = self.each(w, &mut |s, path, note| {
-            let same = s.index.get_mut(path).is_some_and(|n| {
-                n.round = round;
-                n.is_as(note) && !(last && n.used && n.kind == 'f')
-            });
-            if !same {
-                odd.push(path.to_owned());
+        let problems = self.each(w, Some(limit), &mut |s, path, note| {
+            let Some(n) = s.index.get_mut(path) else {
+                odd.push((0, path.to_owned()));
+                return;
+            };
+            n.round = round;
+            // Taking the rights back moved the `ctime` of every file, so those come last if time is short.
+            let moved = n.mtime != note.mtime || n.content.size != note.content.size;
+            if !n.is_as(note) || (last && n.used && n.kind == 'f') {
+                odd.push((u8::from(!moved && !n.used), path.to_owned()));
             }
         })?;
+        // Without a whole walk, nothing says what is gone.
+        let whole = problems.as_ref().is_some_and(|p| p.len() <= MAX_UNCHECKED);
+        limit.short |= !whole;
+        let problems = problems.unwrap_or_default();
         for p in &problems {
-            eprintln!("kh-hostd: {}: {p}", self.id);
+            let (WalkError::Mount(at) | WalkError::Io { path: at, .. }) = p;
+            let found = self.unchecked(w, at, p);
+            found.into_iter().try_for_each(&mut *tell)?;
         }
         let unseen = |p: &Path| {
             problems.iter().any(|x| match x {
@@ -922,14 +1114,20 @@ impl Lent {
             lock(&self.state)
                 .index
                 .iter()
-                .filter(|(p, n)| n.round != round && !unseen(p))
-                .map(|(p, _)| p.clone()),
+                .filter(|(p, n)| whole && n.round != round && !unseen(p))
+                .map(|(p, _)| (0, p.clone())),
         );
+        odd.sort_by_key(|(when, _)| *when);
         if !odd.is_empty() {
             // Only now is it known which of these a record explains.
             caught_up();
-            self.due(w, last, tell)?;
-            for p in odd {
+            self.due(w, limit, tell)?;
+            for (_, p) in odd {
+                // The others are different at the next walk too.
+                if limit.is_over() {
+                    limit.short = true;
+                    break;
+                }
                 let by = {
                     let mut s = lock(&self.state);
                     if !last && s.pending.contains_key(&p) {
@@ -937,7 +1135,7 @@ impl Lent {
                     }
                     s.pending.remove(&p)
                 };
-                let found = self.look(w, &p, by.as_ref())?;
+                let found = self.look(w, &p, by.as_ref(), limit)?;
                 found.into_iter().try_for_each(&mut *tell)?;
             }
         }
@@ -945,7 +1143,14 @@ impl Lent {
             j.flush()?;
             j.get_ref().sync_data()?;
         }
+        if w.added > JOURNAL_BYTES && !last {
+            self.save(w)?;
+        }
+        if limit.short {
+            lock(&self.state).behind = true;
+        }
         w.walked = Instant::now();
+        w.took = begun.elapsed();
         Ok(())
     }
 
@@ -968,6 +1173,8 @@ type Tell<'a> = dyn FnMut(Found) -> io::Result<()> + 'a;
 /// All folders that are lent now, and what is kept of earlier ones.
 #[derive(Debug)]
 pub struct Files {
+    /// Why a folder can't be looked at, or what is found can't be written.
+    broken: Mutex<BTreeMap<FolderLoanId, String>>,
     dir: PathBuf,
     /// Where the accounts find what is lent to them.
     places: PathBuf,
@@ -980,6 +1187,7 @@ impl Files {
     #[must_use]
     pub fn new(dir: PathBuf, places: PathBuf) -> Arc<Self> {
         Arc::new(Self {
+            broken: Mutex::default(),
             dir,
             places,
             lent: Mutex::default(),
@@ -1000,6 +1208,11 @@ impl Files {
 
     fn get(&self, id: FolderLoanId) -> Option<Arc<Lent>> {
         lock(&self.lent).get(&id).cloned()
+    }
+
+    /// Why the record of some folder can't be kept, if so.
+    pub(super) fn broken(&self) -> Option<String> {
+        lock(&self.broken).values().next().cloned()
     }
 
     /// The rules for all lent folders.
@@ -1086,7 +1299,15 @@ impl Files {
             std::thread::sleep(TURN);
             let all: Vec<Arc<Lent>> = lock(&self.lent).values().cloned().collect();
             for l in all {
-                if let Err(e) = self.turn(&l) {
+                let r = self.turn(&l);
+                let mut broken = lock(&self.broken);
+                if let Err(e) = &r {
+                    broken.insert(l.id, e.to_string());
+                } else {
+                    broken.remove(&l.id);
+                }
+                drop(broken);
+                if let Err(e) = r {
                     eprintln!("kh-hostd: {}: the folder can't be looked at: {e}", l.id);
                     // Without a pause, one bad file would fill the log.
                     std::thread::sleep(TURN * 10);
@@ -1111,11 +1332,14 @@ impl Files {
         }
         let r = self.recorder()?;
         let mut tell = |f: Found| r.found(&f);
-        l.due(&mut w, false, &mut tell)?;
+        let mut limit = Limit::new(5, 30, Some(&l.ending));
+        l.due(&mut w, &mut limit, &mut tell)?;
         // What couldn't be followed is looked for soon, but not all the time.
-        let soon = lock(&l.state).behind && w.walked.elapsed() > QUIET * 5;
+        let pause = (QUIET * 5).max(w.took * 10);
+        let soon = lock(&l.state).behind && w.walked.elapsed() > pause;
         if soon || w.walked.elapsed() > WALK {
-            l.compare(&mut w, false, &|| r.caught_up(&l.kept.account), &mut tell)?;
+            let caught_up = || r.caught_up(&l.kept.account);
+            l.compare(&mut w, &caught_up, &mut limit, &mut tell)?;
         }
         if let Some(j) = &mut w.journal {
             j.flush()?;
@@ -1145,8 +1369,13 @@ impl Files {
                 thin: false,
                 secret,
                 walked: Instant::now(),
+                took: Duration::ZERO,
+                added: 0,
+                listed: 0,
+                unchecked: BTreeSet::new(),
                 settled: false,
             }),
+            ending: AtomicBool::new(false),
         };
         let known = l.load(&mut lock(&l.work))?;
         Ok((Arc::new(l), known))
@@ -1164,7 +1393,9 @@ impl Files {
         w = lock(&l.work);
         if known {
             let mut tell = |f: Found| r.found(&f);
-            l.compare(&mut w, false, &|| r.caught_up(&l.kept.account), &mut tell)?;
+            let caught_up = || r.caught_up(&l.kept.account);
+            let mut limit = Limit::new(20, 40, None);
+            l.compare(&mut w, &caught_up, &mut limit, &mut tell)?;
             l.save(&mut w)
         } else {
             l.first(&mut w, files)
@@ -1282,14 +1513,20 @@ impl Watch for Files {
             };
             self.take_up(id, kept, top)?.0
         };
+        l.ending.store(true, Ordering::Relaxed);
         let mut w = lock(&l.work);
         let mut tell = |f: Found| r.found(&f);
         let caught_up = || r.caught_up(&l.kept.account);
         caught_up();
-        l.due(&mut w, true, &mut tell)?;
-        l.compare(&mut w, true, &caught_up, &mut tell)?;
+        let mut limit = Limit::new(30, 45, None);
+        limit.last = true;
+        l.due(&mut w, &mut limit, &mut tell)?;
+        l.compare(&mut w, &caught_up, &mut limit, &mut tell)?;
         w.settled = true;
         drop(w);
+        if limit.short {
+            return r.unchecked(id);
+        }
         r.settle()
     }
 
@@ -1297,6 +1534,7 @@ impl Watch for Files {
         if let Some(l) = lock(&self.lent).remove(&id) {
             // Not while someone looks.
             lock(&l.work).settled = true;
+            lock(&self.broken).remove(&id);
             self.recorder()?.rules_changed();
         }
         self.close(id)
@@ -1345,9 +1583,14 @@ mod tests {
                 thin: false,
                 secret: BTreeSet::new(),
                 walked: Instant::now(),
+                took: Duration::ZERO,
+                added: 0,
+                listed: 0,
+                unchecked: BTreeSet::new(),
                 settled: false,
             }),
             state: Mutex::default(),
+            ending: AtomicBool::new(false),
         }
     }
 
@@ -1430,15 +1673,169 @@ mod tests {
             ("long", &[b'x'; 300 * 1024], false),
         ] {
             fs::write(d.path().join("top").join(name), bytes).unwrap();
-            let n = l.examine(&mut w, Path::new(name)).unwrap().unwrap();
+            let n = l.examine(&mut w, Path::new(name), true).unwrap().unwrap();
             assert_eq!(n.content.copy, copied, "{name}");
             assert_eq!(n.content.sha256, Some(hex(&Sha256::digest(bytes))));
         }
         // Out of the folder leads nothing.
         std::os::unix::fs::symlink("/etc", d.path().join("top/out")).unwrap();
-        assert_eq!(l.examine(&mut w, Path::new("out/passwd")).unwrap(), None);
-        let n = l.examine(&mut w, Path::new("out")).unwrap().unwrap();
+        assert_eq!(
+            l.examine(&mut w, Path::new("out/passwd"), true).unwrap(),
+            None
+        );
+        let n = l.examine(&mut w, Path::new("out"), true).unwrap().unwrap();
         assert_eq!((n.kind, n.content.size), ('l', 4));
+    }
+
+    fn some(l: &Lent, limit: &mut Limit<'_>) -> Vec<Found> {
+        let mut all = Vec::new();
+        let mut tell = |f: Found| {
+            all.push(f);
+            Ok(())
+        };
+        l.compare(&mut lock(&l.work), &|| (), limit, &mut tell)
+            .unwrap();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        all
+    }
+
+    fn begun(dir: &Path, files: &[(&str, &str)]) -> Lent {
+        let l = lent(dir);
+        for (name, text) in files {
+            fs::write(dir.join("top").join(name), text).unwrap();
+        }
+        l.first(&mut lock(&l.work), 1).unwrap();
+        l
+    }
+
+    #[test]
+    fn a_long_path_is_looked_at_and_a_bad_one_stops_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let l = begun(d.path(), &[("zz", "before")]);
+        let mut at = open_real(d.path().join("top").to_str().unwrap()).unwrap();
+        let mut path = PathBuf::new();
+        for _ in 0..20 {
+            let name = "a".repeat(250);
+            rustix::fs::mkdirat(&at, &name, Mode::from_raw_mode(0o700)).unwrap();
+            at = open_file(&at, Path::new(&name), OFlags::PATH)
+                .unwrap()
+                .unwrap();
+            path.push(name);
+        }
+        path.push("x");
+        let flags = OFlags::WRONLY | OFlags::CREATE;
+        let x = rustix::fs::openat(&at, "x", flags, Mode::from_raw_mode(0o600)).unwrap();
+        File::from(x).write_all(b"deep").unwrap();
+        fs::write(d.path().join("top/zz"), "after").unwrap();
+        // A name that no system call takes stands for whatever can't be opened.
+        let bad = PathBuf::from("b".repeat(300));
+        lock(&l.state).wait(bad.clone(), "/bin/x", true);
+        let found = some(&l, &mut Limit::new(60, 60, None));
+        let of = |p: &Path| found.iter().find(|f| Path::new(&f.path) == p).unwrap();
+        assert_eq!(of(&path).now.as_ref().unwrap().size, 4);
+        assert_eq!(of(Path::new("zz")).action, FileAction::Written);
+        assert!(!found.iter().any(|f| Path::new(&f.path) == bad));
+        lock(&l.state).wait(bad.clone(), "/bin/x", true);
+        let mut last = Limit::new(60, 60, None);
+        last.last = true;
+        let mut tell = |f: Found| {
+            assert_eq!(
+                (f.action, Path::new(&f.path)),
+                (FileAction::Unchecked, &*bad)
+            );
+            Ok(())
+        };
+        l.due(&mut lock(&l.work), &mut last, &mut tell).unwrap();
+        assert!(lock(&l.state).pending.is_empty() && !last.short);
+    }
+
+    #[test]
+    fn a_look_that_takes_too_long_goes_on_later_or_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let l = begun(d.path(), &[("a", "1"), ("b", "2"), ("c", "3")]);
+        fs::write(d.path().join("top/a"), "one").unwrap();
+        fs::write(d.path().join("top/b"), "4").unwrap();
+        lock(&l.state).wait("a".into(), "/bin/x", true);
+        // No time to read: nothing is lost, and who did it is still known.
+        let mut none = Limit::new(0, 60, None);
+        assert_eq!(some(&l, &mut none), []);
+        assert!(none.short && lock(&l.state).behind);
+        assert_eq!(lock(&l.state).pending[Path::new("a")].program, "/bin/x");
+        let hurry = AtomicBool::new(true);
+        let mut none = Limit::new(60, 60, Some(&hurry));
+        assert_eq!(some(&l, &mut none), []);
+        // The last look goes by size and times then.
+        let mut last = Limit::new(0, 60, None);
+        last.last = true;
+        let found = some(&l, &mut last);
+        let names: Vec<_> = found.iter().map(|f| (f.path.as_str(), f.action)).collect();
+        let written = FileAction::Written;
+        assert_eq!(names, [("a", written), ("b", written)]);
+        assert_eq!(found[0].program.as_deref(), Some("/bin/x"));
+        assert!(last.short && found[0].now.as_ref().unwrap().sha256.is_none());
+        // And without any time, it doesn't take what it hasn't seen for gone.
+        fs::remove_file(d.path().join("top/c")).unwrap();
+        let mut over = Limit::new(0, 0, None);
+        over.last = true;
+        assert_eq!(some(&l, &mut over), []);
+        assert!(over.short);
+    }
+
+    #[test]
+    fn renames_without_end_are_given_up() {
+        let d = tempfile::tempdir().unwrap();
+        let l = begun(d.path(), &[("a", "1")]);
+        {
+            let mut s = lock(&l.state);
+            let top = s.top;
+            s.names.insert(7, (top, "x".into()));
+            let item = |role, name: &str, inode| Item {
+                role,
+                name: name.into(),
+                inode,
+                folder: false,
+            };
+            for i in 0..MAX_MOVES + 5 {
+                let names = [format!("n{i}"), format!("n{}", i + 1)];
+                let e = Event {
+                    items: vec![
+                        item(Role::Parent, "/", top),
+                        item(Role::Deleted, &names[0], 7),
+                        item(Role::Created, &names[1], 7),
+                    ],
+                    ..Event::default()
+                };
+                s.names.insert(7, (top, names[0].clone().into()));
+                assert_eq!(s.read(&e, &PathBuf::new).len(), 1);
+            }
+            assert_eq!(s.moves.len(), MAX_MOVES);
+            assert!(s.behind);
+        }
+        l.follow(&mut lock(&l.work)).unwrap();
+        assert!(lock(&l.state).moves.is_empty());
+    }
+
+    #[test]
+    fn without_a_hash_a_time_that_was_set_back_shows() {
+        let known = |sha256: Option<&str>| {
+            let mut n = note(1, "");
+            n.content.sha256 = sha256.map(str::to_owned);
+            n
+        };
+        let later = |mut n: Note| {
+            n.ctime = (2, 0);
+            n
+        };
+        let (thin, whole) = (known(None), known(Some("a")));
+        let rights = Some(FileAction::Rights);
+        assert_eq!(thin.became(&thin, true), None);
+        assert_eq!(thin.became(&later(thin.clone()), true), rights);
+        assert_eq!(whole.became(&later(thin.clone()), true), rights);
+        // Lending and taking back do that to every file.
+        assert_eq!(thin.became(&later(thin.clone()), false), None);
+        assert_eq!(whole.became(&later(whole.clone()), true), None);
+        let other = later(known(Some("b")));
+        assert_eq!(whole.became(&other, false), Some(FileAction::Written));
     }
 
     #[test]

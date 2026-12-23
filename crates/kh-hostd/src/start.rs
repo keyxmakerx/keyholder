@@ -16,6 +16,8 @@ use std::process::{Command, ExitCode};
 
 /// The argument that asks for this step.
 pub const WORD: &str = "__start";
+/// The argument that asks for the step before one of the helper's own tests.
+pub const TEST: &str = "__test";
 
 fn go(mut args: impl Iterator<Item = OsString>) -> Result<(), (&'static str, Option<File>)> {
     let tell = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdin(), 3)
@@ -45,5 +47,27 @@ pub fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
     if let Err((what, Some(mut tell))) = go(args) {
         let _ = tell.write_all(what.as_bytes());
     }
+    ExitCode::from(127)
+}
+
+/// Moves into a cgroup, becomes another account, and turns into the program. Only returns if that failed.
+///
+/// An account may stop what runs as it, also before the program has begun. So the helper itself never waits for this
+/// without a limit, and ends the whole cgroup afterwards.
+pub fn test(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    let mut go = || -> Option<std::io::Error> {
+        let cgroup = args.next()?;
+        let (uid, gid) = (args.next()?, args.next()?);
+        let program = args.next()?;
+        std::fs::write(Path::new(&cgroup).join("cgroup.procs"), "0").ok()?;
+        // This also takes away all other groups.
+        let failed = Command::new(program)
+            .args(&mut args)
+            .uid(uid.to_str()?.parse().ok()?)
+            .gid(gid.to_str()?.parse().ok()?)
+            .exec();
+        Some(failed)
+    };
+    go();
     ExitCode::from(127)
 }
