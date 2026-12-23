@@ -14,7 +14,7 @@ workspace = true
 aes-gcm = "0.11.1"
 getrandom = "0.4.4"
 hkdf = "0.13.0"
-kh-core = { version = "0.2.0-beta.2", path = "../kh-core" }
+kh-core = { version = "0.2.0-beta.3", path = "../kh-core" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
