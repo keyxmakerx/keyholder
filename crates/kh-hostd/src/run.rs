@@ -293,8 +293,8 @@ impl Runner {
         Ok(())
     }
 
-    /// Starts one of the helper's own tests as another account, without waiting for it. What it says on its standard
-    /// error goes to the helper's.
+    /// Starts one of the helper's own tests as another account, without waiting for it. It gets no way to write
+    /// into the helper's log, since the account can do with it what it wants.
     ///
     /// # Errors
     ///
@@ -316,6 +316,7 @@ impl Runner {
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()?;
         Ok(Brief {
             child,

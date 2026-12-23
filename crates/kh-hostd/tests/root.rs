@@ -211,11 +211,16 @@ fn one_of_the_helpers_tests_that_stands_still_is_ended() {
         let list = fs::read_to_string(dir.unwrap().path().join("cgroup.procs")).unwrap();
         let of = |pid: &str| fs::read_to_string(format!("/proc/{pid}/status")).ok();
         let pid = list.trim().to_owned();
-        if of(&pid).is_some_and(|s| s.contains("Uid:\t65534\t65534")) {
+        let begun = |s: String| s.contains("Name:\tsleep") && s.contains("Uid:\t65534\t65534");
+        if of(&pid).is_some_and(begun) {
             break pid;
         }
         assert!(Instant::now() < until);
     };
+    // It holds nothing of the helper's, not even its log.
+    let open = fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten();
+    let open: Vec<_> = open.map(|e| fs::read_link(e.path()).unwrap()).collect();
+    assert_eq!(open, vec![Path::new("/dev/null"); 3]);
     // As the account itself may do.
     let stop = std::process::Command::new("/bin/sh")
         .args(["-c", &format!("kill -STOP {pid}")])
