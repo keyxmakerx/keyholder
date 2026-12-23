@@ -1,0 +1,6 @@
+<div class="kh-rule-input" data-row="folder">
+  <label class="kh-field"><span class="kh-legend">Folder, by its whole path</span><input data-f="path" type="text" class="kh-mono" maxlength="1024" autocapitalize="off" spellcheck="false" value="{{ d.path }}" placeholder="/srv/projects"></label>
+  <label class="kh-field"><span class="kh-legend">Minutes at most</span><input data-f="minutes" type="number" step="1" min="1" max="1440" value="{{ d.minutes }}"></label>
+  <label class="kh-check"><input data-f="write" type="checkbox"{% if d.write %} checked{% endif %}><span>May ask to change it</span></label>
+  <button type="button" class="kh-btn kh-btn--small kh-btn--quiet" data-drop>Remove<span class="kh-visually-hidden"> this folder</span></button>
+</div>

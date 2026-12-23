@@ -1,8 +1,9 @@
 # The root helper
 
-`kh-hostd` lets an AI run something as root on a Linux machine without having root. The AI asks with `kh sudo`, you see
-the exact command on Keyholder's page, and your passkey approves that one run. The machine checks your passkey itself.
-The design and its limits are in [decision 0003](decisions/0003-root-helper.md).
+`kh-hostd` lets an AI run something as root on a Linux machine without having root, and work in a folder of yours for
+some time. The AI asks with `kh sudo`, you see the exact command on Keyholder's page, and your passkey approves that one
+run. The machine checks your passkey itself. The design and its limits are in [decision
+0003](decisions/0003-root-helper.md).
 
 ## What it needs
 
@@ -65,6 +66,50 @@ kh sudo restart-site unit=nginx.service --why "The new site config is in place"
 The AI gets the exit code only. What a command printed is on the machine in `/var/lib/kh-hostd/output/`, for root to
 read, and stays there for 90 days at most.
 
+## Lending a folder
+
+An AI can also ask for a folder of yours for some time. You approve each one with your passkey, and it closes by itself.
+
+1. On the machine's page in Keyholder, open the rules and add the folder under the AI's account: its whole path, the
+   longest time, and whether the AI may ask to change files there. It may then ask for this folder or one inside it.
+2. Run `sudo kh-hostd policy accept` on the machine. It shows who each folder belongs to, and remembers exactly that
+   folder. If you ever replace it with another one at the same path, run this again.
+
+The AI then asks, and works in the place that the command prints:
+
+```sh
+cd "$(kh folder /srv/projects/site --write --for 2h --why 'Fix the menu on small screens')"
+kh folder list
+kh folder done g_…
+```
+
+**Before you approve, know this:**
+
+- **Count everything the AI could read there as seen.** Taking the folder back ends its access, not what it knows or
+  copied. If a password was in it, change that password.
+- **Files that look like secrets stay closed**, by their names (`.env`, `*.pem`, `credentials.json` and more) and if
+  they hold a private key. **That can't find every secret.** You can add names in the rules.
+- **What the AI may change can harm you later**, when you start a script, a build or Git there. The card names such
+  files. A clone of its own is safer than your own repository.
+
+Some folders are never lent: system folders, a person's whole home, one that holds `.ssh` or `.bashrc`, one with a file
+that has another name outside it, and one on a network drive. For changing files, nothing in it may belong to root, and
+no task, service or timer on the machine may name it. The refusal says which.
+
+A folder ends when its time is up, when you press **Take back** on Now, when the AI gives it back, when Keyholder pauses
+the AI, when you shut everything down, and when the machine restarts. Programs of the AI's that still hold a file of it
+open are ended then, and what the AI made goes to the folder's owner. It also closes, and opens again by itself, while
+recording has stopped, while the helper isn't running, and when Keyholder didn't answer for 5 minutes. Replacing or
+revoking the AI's token doesn't end it.
+
+Git refuses to work in a folder of another account until the AI's account names it as safe:
+`git config --global --add safe.directory <the place that kh folder printed>`. It also fails on a commit that would
+touch a file that was left out.
+
+During a loan, a file can show more rights for its group than it had, and some programs, such as `ssh`, refuse a file
+for that. It is right again afterwards. If you move a file out of the folder during a loan, the AI may still be able to
+open it: `setfacl -b <file>` removes that.
+
 ## What is recorded
 
 For every account that you added, each program it starts is recorded with its arguments, and so is each program that an
@@ -72,14 +117,15 @@ approved command starts. The record is in `/var/lib/kh-hostd/activity/`, for roo
 at most. It holds arguments as they were typed, so a password in one is in the record too. `auditd` keeps a copy of its
 own in `/var/log/audit`. Keep that folder readable by root only.
 
-About once a minute the helper sends Keyholder a summary, which you find under Identities, on the AI's page: the programs, their arguments up to 1,000 characters, and how
-often each ran. It first removes what looks like a password, a key or a token. **It can't recognise every secret**, so
-one of an unusual shape can end up in Keyholder's database and backups. Keyholder keeps summaries for 90 days, and
-their hashes for good.
+About once a minute the helper sends Keyholder a summary, which you find under Identities, on the AI's page: the
+programs, their arguments up to 1,000 characters, and how often each ran. It first removes what looks like a password, a
+key or a token. **It can't recognise every secret**, so one of an unusual shape can end up in Keyholder's database and
+backups. Keyholder keeps summaries for 90 days, and their hashes for good.
 
-**If recording stops, no root command starts.** The helper tests it every 30 seconds and before each run, by starting
-a harmless program as the AI's account and looking for the record of it. Keyholder alerts you when a machine says that
-recording has stopped. It also starts nothing on a machine that it hasn't heard from for 5 minutes.
+**If recording stops, no root command starts and every lent folder closes.** The helper tests it every 30 seconds and
+before each run, by starting a harmless program as the AI's account and looking for the record of it. Keyholder alerts
+you when a machine says that recording has stopped. It also starts nothing on a machine that it hasn't heard from for 5
+minutes.
 
 The design and its limits are in [decision 0005](decisions/0005-recording-what-each-ai-does.md). A script shows as one
 line, for instance, with the programs that it starts.
@@ -107,10 +153,11 @@ You always keep your own sudo. The helper adds a way for the AI, and takes none 
 | --- | --- |
 | one AI, everywhere | pause it in Keyholder |
 | everything on this machine | `sudo systemctl disable --now kh-hostd`. This also ends a command that runs now |
+| lent folders on this machine | `sudo kh-hostd folder end all` |
 | what this machine allows | `sudo kh-hostd policy drop` |
 | one account on this machine | `sudo kh-hostd account remove <name>` |
 
-The last three work without Keyholder.
+The last four work without Keyholder.
 
 ### You lost a passkey
 
@@ -163,6 +210,12 @@ If summaries don't reach Keyholder for an hour, recording counts as stopped too.
 `journalctl -u kh-hostd` says that Keyholder refused one, the two no longer agree on what was sent, for example because
 one of them was restored from a backup. If you know of no such reason, look into it first. Then add the machine again:
 `sudo kh-hostd enrol`.
+
+### A folder isn't taken back
+
+Keyholder alerts you when a machine couldn't take all of a folder back, or didn't say in time that it did. The helper
+tries again every minute. `sudo kh-hostd folder list` shows what is left on the machine, and `journalctl -u kh-hostd`
+says why. If the folder was moved or replaced, put it back at its path, and the helper goes on by itself.
 
 ### Nothing starts any more
 

@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block page_mod %} kh-req{% endblock %}
+{% block content %}
+{% include "halt.html" %}
+<section class="kh-req-top" aria-labelledby="folder-h">
+  <p class="kh-eyebrow">{{ eyebrow }}</p>
+  <h1 id="folder-h">{{ who }} asks {% if write %}to work in a folder{% else %}to read a folder{% endif %} on {{ machine }}</h1>
+  <p class="kh-muted kh-small">{{ asked }}</p>
+</section>
+
+{% if let Some(o) = outcome %}
+<div class="kh-panel" id="outcome">
+  <p>{{ o }}</p>
+  {% for l in counts %}<p>{{ l }}</p>{% endfor %}
+  {% if take_back %}
+  <form method="post" action="/folders/{{ id }}/take-back">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <button class="kh-btn" type="submit">Take back</button>
+  </form>
+  {% endif %}
+  <p><a href="/requests">Back to requests</a>{% if let Some(h) = machine_href %} · <a href="{{ h }}">{{ machine }}</a>{% endif %}</p>
+</div>
+{% endif %}
+
+<div class="kh-req-grid">
+<div class="kh-req-facts">
+<section class="kh-panel" aria-labelledby="facts-h">
+  <div class="kh-panel__head">
+    <h2 id="facts-h" class="kh-eyebrow">What it gets</h2>
+  </div>
+  <p class="kh-key" id="path">{{ path }}</p>
+  {% if let Some(d) = doc %}
+  <dl class="kh-facts">
+    {% for f in d.facts %}
+    <div>
+      <dt>{{ f.dt }}</dt>
+      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% if !flags.is_empty() %}
+  <div class="kh-stack" role="list" aria-label="Worth a look">
+    {% for f in flags %}
+    <div class="kh-flag" role="listitem">
+      <p><b>{{ f.title }}</b></p>
+      {% if let Some(t) = f.detail %}<p>{{ t }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% for l in d.lists %}
+  <section class="kh-stack" aria-label="{{ l.title }}">
+    <h3 class="kh-eyebrow">{{ l.title }}</h3>
+    {% if !l.text.is_empty() %}<p class="kh-muted kh-small">{{ l.text }}</p>{% endif %}
+    <ul class="kh-args">{% for f in l.first %}<li><code>{{ f }}</code></li>{% endfor %}</ul>
+    {% if let Some(m) = l.more %}<p class="kh-muted kh-small">{{ m }}</p>{% endif %}
+  </section>
+  {% endfor %}
+  {% else %}
+  <p class="kh-muted">The machine refused it before it looked into the folder.</p>
+  {% endif %}
+</section>
+<section class="kh-claim" aria-labelledby="claim-h">
+  <h2 id="claim-h" class="kh-claim__label">The AI's reason. This is its claim; Keyholder has not checked it.</h2>
+  <blockquote>{{ reason }}</blockquote>
+</section>
+</div>
+
+<div class="kh-req-side">
+{% if let Some(d) = doc %}
+<details class="kh-more">
+  <summary>Request details</summary>
+  <dl class="kh-facts kh-small">
+    {% for f in d.details %}<div><dt>{{ f.dt }}</dt><dd><code>{{ f.dd }}</code></dd></div>{% endfor %}
+  </dl>
+</details>
+{% endif %}
+
+{% if pending %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+{% if let Some(b) = blocked %}
+<div class="kh-flag" id="blocked"><p>{{ b }}</p></div>
+{% endif %}
+<div class="kh-decide">
+  <p>Count everything the AI could read there as seen. Taking the folder back doesn't take that back.</p>
+  <p class="kh-small">Leaving out what looks like a secret can't find every one. If a password is in another file, the AI can read it.</p>
+  {% if let Some(d) = doc %}
+  <label class="kh-field"><span class="kh-legend">Minutes, {{ d.minutes }} at most</span><input id="minutes" type="number" inputmode="numeric" min="1" max="{{ d.minutes }}" step="1" value="{{ d.minutes }}"></label>
+  {% endif %}
+  <p class="kh-small kh-muted">Your passkey signs exactly what is shown here. The machine {{ machine }} checks that signature itself. The time starts when the folder is open, and you can take it back earlier.</p>
+  <section id="folder-terms" aria-labelledby="folder-signs-h" hidden>
+    <h2 id="folder-signs-h" class="kh-eyebrow">The signed document</h2>
+    <dl class="kh-facts kh-small" id="folder-terms-list"></dl>
+  </section>
+  <div class="kh-decide__row">
+    <form method="post" action="/folders/{{ id }}/decline">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <button class="kh-btn kh-btn--big kh-btn--block" type="submit">Decline</button>
+    </form>
+    <button class="kh-btn kh-btn--big kh-btn--solid" type="button" id="approve-folder" data-folder="{{ id }}"{% if blocked.is_some() %} disabled{% endif %}>Approve with passkey</button>
+  </div>
+  <p class="kh-hint">Declining needs no passkey. Several declines in a row pause this identity.</p>
+</div>
+{% endif %}
+</div>
+</div>
+{% endblock %}

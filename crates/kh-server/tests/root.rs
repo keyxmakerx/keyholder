@@ -1168,3 +1168,90 @@ async fn a_new_passkey_is_vouched_for_by_an_older_one() {
     at(&list, "sudo kh-hostd trust accept");
     assert!(!list.contains("data-passkey="));
 }
+
+#[tokio::test]
+async fn the_folder_pages_follow_a_loan_and_the_rules_form_keeps_the_list() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    w.sign_policy(&m, false).await;
+    let section = m.section().await.unwrap();
+    let ask = async |doc: &kh_core::root::folder::FolderDoc| {
+        let body = json!({ "folder": doc.text(), "reason": WHY });
+        m.api.post("/api/v1/root/folders", &body).await.unwrap()
+    };
+    let outside = m.folder(&section, "agent", "/srv/other").unwrap();
+    assert_eq!(ask(&outside).await.status, StatusCode::FORBIDDEN);
+    let no = w.page(&format!("/folders/{}", outside.id)).await;
+    at(&no, "Refused: the folder isn&#39;t on your list");
+    assert!(!no.contains("approve-folder"));
+
+    let mut doc = m.folder(&section, "agent", "/srv/projects/site").unwrap();
+    doc.left_out.add("<b>x</b>.key".to_owned());
+    ask(&doc).await.ok_json().unwrap();
+    let (id, name) = (doc.id.to_string(), "/srv/projects/site");
+    let card_at = format!("/folders/{id}");
+    let card = w.page(&card_at).await;
+    assert!(!card.contains("<b>x</b>"));
+    at(&card, "id=\"approve-folder\"");
+    at(&card, "as seen");
+    for p in ["/", "/requests"] {
+        let body = w.page(p).await;
+        at(&body, &format!("href=\"{card_at}\""));
+        assert!(!body.contains("data-folder"), "it isn't lent yet");
+    }
+    let (_, r) = w
+        .owner
+        .step_up("grant.approve", Some(&id), json!({ "minutes": 30 }), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    m.report("on").await.unwrap().ok_json().unwrap();
+    let post = async |part: &str, body: Value| {
+        let to = format!("/api/v1/root{card_at}/{part}");
+        m.api.post(&to, &body).await.unwrap().ok_json().unwrap();
+    };
+    post("start", json!({})).await;
+    post("report", json!({ "state": "opened" })).await;
+    let now = w.page("/").await;
+    at(&now, &format!("data-folder=\"{id}\""));
+    post("report", json!({ "state": "closed", "why": "halted" })).await;
+    at(&w.page(&card_at).await, "Closed for now, with ");
+    // Twice is as good as once.
+    for _ in 0..2 {
+        let to = format!("{card_at}/take-back");
+        let r = w.owner.browser.post_form(&to, &[]).await.unwrap();
+        assert_eq!(r.location(), "/");
+    }
+    let card = w.page(&card_at).await;
+    at(&card, "Being taken back.");
+    assert!(!card.contains("take-back\""));
+    post("report", json!({ "state": "stuck" })).await;
+    at(&w.page("/").await, "not taken back yet");
+    let end = json!({ "state": "ended", "why": "taken_back", "handed_over": 1, "programs_ended": 0,
+        "linked_outside": 2, "not_found": 1 });
+    post("report", end).await;
+    let card = w.page(&card_at).await;
+    at(&card, "Over: taken back, just now.");
+    at(&card, "got 1 file that");
+    at(&card, "1 file that the folder held at the start");
+    assert!(!w.page("/").await.contains("data-folder"));
+
+    let host = format!("/machines/{}", m.answer.host);
+    let page = w.page(&host).await;
+    at(&page, name);
+    at(&page, "over: taken back");
+    let rules = w.page(&format!("{host}/rules")).await;
+    at(&rules, "value=\"/srv/projects\"");
+    let time = w
+        .page(&format!("/identities/{}/timeline?kind=folder", w.bot))
+        .await;
+    at(&time, name);
+
+    // Declined with a plain form.
+    let doc = m.folder(&section, "agent", name).unwrap();
+    ask(&doc).await.ok_json().unwrap();
+    let to = format!("/folders/{}/decline", doc.id);
+    let r = w.owner.browser.post_form(&to, &[]).await.unwrap();
+    assert_eq!(r.location(), "/requests");
+    at(&w.page("/requests").await, "declined");
+}

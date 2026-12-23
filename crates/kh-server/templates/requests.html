@@ -4,7 +4,7 @@
 {% include "halt.html" %}
 <div class="kh-stack">
   <h1>Requests</h1>
-  <p class="kh-muted">{% if asks.is_empty() %}Nothing is waiting for you.{% else %}Oldest first. A request for a key that nobody answers expires after a day, one for root after 15 minutes.{% endif %}</p>
+  <p class="kh-muted">{% if asks.is_empty() %}Nothing is waiting for you.{% else %}Oldest first. A request for a key that nobody answers expires after a day, one for root or for a folder after 15 minutes.{% endif %}</p>
 </div>
 
 {% for a in asks %}

@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+use super::folders::{self, FolderRow};
 use super::root_query::{self, MachineRow, RunRow};
 use super::{chrome, fmt, person_or_redirect, runs};
 use crate::auth::people;
@@ -196,6 +197,16 @@ impl Asked {
             when: fmt::ago(r.created_ms, now),
         }
     }
+
+    fn folder(r: &FolderRow, now: i64) -> Self {
+        Self {
+            href: format!("/folders/{}", r.id),
+            who: r.identity.clone(),
+            task: r.shown(),
+            how: folders::how(r, now),
+            when: fmt::ago(r.created_at, now),
+        }
+    }
 }
 
 /// Who may ask for what, in a line.
@@ -205,6 +216,8 @@ struct MayAsk {
     identity: String,
     tasks: String,
     one_off: bool,
+    /// Each folder, and how.
+    folders: Vec<(String, String)>,
 }
 
 /// A task, in the lines the machine's page shows.
@@ -232,6 +245,7 @@ struct ShowPage {
     may_ask: Vec<MayAsk>,
     tasks: Vec<TaskLine>,
     alarms: Vec<String>,
+    leave_out: Vec<String>,
     asked: Vec<Asked>,
     asked_line: String,
 }
@@ -281,7 +295,15 @@ pub async fn show(
         .await?
         .into_iter()
         .collect();
-    let asked = root_query::on_machine(pool, &id).await?;
+    let runs = root_query::on_machine(pool, &id).await?;
+    let lent = folders::on_machine(pool, &id).await?;
+    let mut asked: Vec<(i64, Asked)> = runs
+        .iter()
+        .map(|r| (r.created_ms, Asked::new(r, now)))
+        .chain(lent.iter().map(|r| (r.created_at, Asked::folder(r, now))))
+        .collect();
+    asked.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    asked.truncate(50);
     page(&ShowPage {
         c: chrome(&app, row.name.clone(), "machine", &s).await?,
         m: MachineView::new(&row, now),
@@ -297,6 +319,19 @@ pub async fn show(
                     .unwrap_or_default(),
                 tasks: g.tasks.iter().cloned().collect::<Vec<_>>().join(", "),
                 one_off: g.one_off,
+                folders: g
+                    .folders
+                    .iter()
+                    .map(|(path, r)| {
+                        let how = if r.write {
+                            "read and write"
+                        } else {
+                            "read only"
+                        };
+                        let most = fmt::duration(i64::from(r.max_minutes) * 60);
+                        (path.clone(), format!("{how}, {most} at most"))
+                    })
+                    .collect(),
             })
             .collect(),
         tasks: newest
@@ -309,8 +344,9 @@ pub async fn show(
             })
             .collect(),
         alarms: newest.alarms.into_iter().collect(),
+        leave_out: newest.leave_out.into_iter().collect(),
         asked_line: runs::asked_line(asked.len()),
-        asked: asked.iter().map(|r| Asked::new(r, now)).collect(),
+        asked: asked.into_iter().map(|(_, a)| a).collect(),
     })
 }
 
@@ -394,6 +430,15 @@ struct GrantForm {
     /// The tasks it may ask for, with a space between.
     tasks: String,
     one_off: bool,
+    folders: Vec<FolderForm>,
+}
+
+/// A folder on the owner's list, as the form shows it.
+#[derive(Debug)]
+struct FolderForm {
+    path: String,
+    write: bool,
+    minutes: u32,
 }
 
 impl GrantForm {
@@ -403,6 +448,15 @@ impl GrantForm {
             identity: g.identity.to_string(),
             tasks: g.tasks.iter().cloned().collect::<Vec<_>>().join(" "),
             one_off: g.one_off,
+            folders: g
+                .folders
+                .iter()
+                .map(|(path, r)| FolderForm {
+                    path: path.clone(),
+                    write: r.write,
+                    minutes: r.max_minutes,
+                })
+                .collect(),
         }
     }
 }
@@ -418,10 +472,12 @@ struct RulesPage {
     grants: Vec<GrantForm>,
     tasks: Vec<TaskForm>,
     alarms: String,
+    leave_out: String,
     /// One empty row of each kind, which the page copies.
     blank_grant: [GrantForm; 1],
     blank_task: [TaskForm; 1],
     blank_input: [InputForm; 1],
+    blank_folder: [FolderForm; 1],
 }
 
 /// `GET /machines/{id}/rules`.
@@ -454,6 +510,7 @@ pub async fn rules_page(
             .collect(),
         tasks: now.tasks.iter().map(|(n, t)| TaskForm::new(n, t)).collect(),
         alarms: now.alarms.into_iter().collect::<Vec<_>>().join("\n"),
+        leave_out: now.leave_out.into_iter().collect::<Vec<_>>().join("\n"),
         blank_grant: [GrantForm::default()],
         blank_task: [TaskForm {
             dir: "/".into(),
@@ -461,6 +518,11 @@ pub async fn rules_page(
             ..TaskForm::default()
         }],
         blank_input: [InputForm::new("", &Input::Choice { values: Vec::new() })],
+        blank_folder: [FolderForm {
+            path: String::new(),
+            write: false,
+            minutes: 120,
+        }],
     })
 }
 
@@ -531,12 +593,23 @@ pub async fn check(
         .filter(|(a, g)| g.one_off && !old.accounts.get(*a).is_some_and(|o| o.one_off))
         .map(|(a, _)| a)
         .collect();
+    let writes: Vec<_> = new
+        .accounts
+        .iter()
+        .flat_map(|(a, g)| g.folders.iter().map(move |(p, r)| (a, p, r)))
+        .filter(|(a, p, r)| {
+            let was = old.accounts.get(*a).and_then(|o| o.folders.get(*p));
+            r.write && !was.is_some_and(|o| o.write)
+        })
+        .map(|(a, p, _)| json!({ "account": a, "path": p }))
+        .collect();
     let widens = !old.in_force(&new).difference(&new).is_empty();
     Ok(Json(json!({
         "changes": lines,
         "widens": widens,
         "tasks": tasks,
         "one_off": one_off,
+        "writes": writes,
     }))
     .into_response())
 }

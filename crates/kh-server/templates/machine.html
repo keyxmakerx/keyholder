@@ -9,7 +9,7 @@
 <div class="kh-flag"><p>Its disk is nearly full, noticed {{ t }}. It runs nothing as root when it can't keep its record.</p></div>
 {% endif %}
 {% if let Some(t) = m.unrecorded %}
-<div class="kh-flag"><p>{{ t }} Nothing starts as root there until it does. This says more, on that machine: <code>sudo kh-hostd doctor</code></p></div>
+<div class="kh-flag"><p>{{ t }} Nothing starts as root there, and no folder opens, until it does. This says more, on that machine: <code>sudo kh-hostd doctor</code></p></div>
 {% endif %}
 
 {% if !waiting.is_empty() %}
@@ -34,7 +34,8 @@
     {% for a in may_ask %}
     <div>
       <dt><code>{{ a.account }}</code></dt>
-      <dd>{{ a.identity }}: {% if a.tasks.is_empty() %}no tasks{% else %}{{ a.tasks }}{% endif %}{% if a.one_off %} <span class="kh-muted">It may also ask for one-off commands.</span>{% endif %}</dd>
+      <dd>{{ a.identity }}: {% if a.tasks.is_empty() %}no tasks{% else %}{{ a.tasks }}{% endif %}{% if a.one_off %} <span class="kh-muted">It may also ask for one-off commands.</span>{% endif %}
+        {% if !a.folders.is_empty() %}<ul class="kh-args">{% for f in a.folders %}<li><code>{{ f.0 }}</code> <span class="kh-muted">{{ f.1 }}</span></li>{% endfor %}</ul>{% endif %}</dd>
     </div>
     {% endfor %}
   </dl>
@@ -50,6 +51,10 @@
   {% if !alarms.is_empty() %}
   <h3>Your additions to the alarm list</h3>
   <ul class="kh-args">{% for a in alarms %}<li><code>{{ a }}</code></li>{% endfor %}</ul>
+  {% endif %}
+  {% if !leave_out.is_empty() %}
+  <h3>Your additions to what lent folders leave out</h3>
+  <ul class="kh-args">{% for l in leave_out %}<li><code>{{ l }}</code></li>{% endfor %}</ul>
   {% endif %}
   <div class="kh-row"><a class="kh-btn" href="/machines/{{ m.id }}/rules">Change the rules</a></div>
 </section>

@@ -512,6 +512,10 @@ impl Console<'_> {
             };
             vec![id]
         };
+        if ids.is_empty() {
+            self.say("No folder is lent.")?;
+            return Ok(());
+        }
         for id in &ids {
             folders.ask_to_end(*id)?;
         }

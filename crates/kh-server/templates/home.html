@@ -117,6 +117,32 @@
     </section>
     {% endif %}
 
+    {% if !folders.is_empty() %}
+    <section class="kh-stack" aria-labelledby="folders-h" id="folders">
+      <h2 id="folders-h" class="kh-eyebrow">Folders lent now</h2>
+      <ul class="kh-tags">
+        {% for f in folders %}
+        <li class="kh-keytag{% if f.stuck %} kh-panel--needs{% endif %}" data-folder="{{ f.id }}">
+          <div class="kh-keytag__body">
+            <a class="kh-keytag__key" href="/folders/{{ f.id }}">{{ f.path }}</a>
+            <span class="kh-keytag__who">{{ f.who }} on {{ f.machine }} · {{ f.access }}</span>
+            <span class="kh-keytag__who">{{ f.state }}</span>
+            <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ f.why }}”</span>
+          </div>
+          {% if f.take_back %}
+          <div class="kh-keytag__foot">
+            <form method="post" action="/folders/{{ f.id }}/take-back">
+              <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+              <button class="kh-btn kh-btn--small" type="submit">Take back<span class="kh-visually-hidden"> {{ f.path }} from {{ f.who }}</span></button>
+            </form>
+          </div>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
     {% if !back.is_empty() %}
     <section class="kh-stack" aria-labelledby="back-h">
       <h2 id="back-h" class="kh-eyebrow">Came back in the last day</h2>

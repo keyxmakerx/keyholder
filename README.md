@@ -8,10 +8,10 @@ desk in front of it: a web app for the person, and an API and CLI for the agents
 short-lived credential made for one loan, or one approved action carried out for it. No route returns a value,
 and a test over every route in the agent API proves it on every build.
 
-**Status: early development.** Since 0.2.0 no loan hands out a value: agents use web APIs and git over HTTPS
-[through a broker](docs/broker.md) that adds the key. [A root helper](docs/root-helper.md) runs tasks as root once
-a person has approved them. **Every key lent with 0.1.0-beta.1 or 0.1.0-beta.2 reached the agent's machine: rotate
-it.**
+**Status: early development.** Since 0.2.0 no loan hands out a value: agents use web APIs and git over HTTPS [through a
+broker](docs/broker.md) that adds the key. [A root helper](docs/root-helper.md) runs tasks as root, and lends folders on
+a machine, once a person has approved them. **Every key lent with 0.1.0-beta.1 or 0.1.0-beta.2 reached the agent's
+machine: rotate it.**
 
 ## How it works
 

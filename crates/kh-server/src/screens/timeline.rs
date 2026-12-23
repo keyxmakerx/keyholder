@@ -16,7 +16,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 
-use super::{chrome, fmt, person_or_redirect, query};
+use super::{chrome, fmt, folders, person_or_redirect, query};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
 use crate::web::{AppState, Chrome, page};
@@ -30,6 +30,7 @@ const KINDS: &[(&str, &str)] = &[
     ("key", "Keys"),
     ("request", "Requests with a key"),
     ("root", "Root commands"),
+    ("folder", "Folders"),
     ("program", "Programs it started"),
     ("gap", "Gaps in the recording"),
 ];
@@ -241,6 +242,23 @@ async fn root(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResul
     Ok(())
 }
 
+async fn lent(pool: &SqlitePool, w: &Want<'_>, now: i64, out: &mut Vec<Entry>) -> AppResult<()> {
+    for r in folders::asked(pool, w.identity, (w.from, w.until), w.host, SOME).await? {
+        let verb = if r.may_write { "work in" } else { "read" };
+        out.push(Entry {
+            at: r.created_at,
+            kind: "folder",
+            what: format!("Asked to {verb} the folder {}", r.shown()),
+            link: Some(format!("/folders/{}", r.id)),
+            text: Some(shown(&r.reason)),
+            notes: vec![folders::how(&r, now)],
+            machine: Some(r.machine),
+            key: r.id,
+        });
+    }
+    Ok(())
+}
+
 async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResult<()> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -377,7 +395,8 @@ async fn machines(pool: &SqlitePool, identity: &str) -> AppResult<BTreeMap<Strin
     let mut found: BTreeMap<String, String> = sqlx::query_as(
         "SELECT h.id, h.name FROM hosts h
           WHERE EXISTS (SELECT 1 FROM activity_programs p WHERE p.identity_id = ?1 AND p.host_id = h.id)
-             OR EXISTS (SELECT 1 FROM root_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)",
+             OR EXISTS (SELECT 1 FROM root_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)
+             OR EXISTS (SELECT 1 FROM folder_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)",
     )
     .bind(identity)
     .fetch_all(pool)
@@ -512,6 +531,9 @@ pub async fn show(
     }
     if is("root") {
         root(pool, &want, &mut all).await?;
+    }
+    if is("folder") {
+        lent(pool, &want, now, &mut all).await?;
     }
     if is("program") {
         programs(pool, &want, &mut all).await?;
