@@ -1,11 +1,11 @@
-//! How `kh sudo` and the machine's helper talk: a length in four bytes, then JSON with fixed fields.
+//! How `kh sudo` and `kh folder` talk with the machine's helper: a length in four bytes, then JSON with fixed fields.
 //!
 //! A message over the limit for its direction ends the connection before it is read.
 
-use crate::id::RootRunId;
+use crate::id::{FolderLoanId, RootRunId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read, Write};
 
 /// Where the helper listens for agents.
@@ -28,7 +28,7 @@ pub struct Ask {
     pub files: BTreeMap<String, String>,
 }
 
-/// A task or a one-off command.
+/// A task, a one-off command, or something about folders.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum What {
@@ -46,9 +46,45 @@ pub enum What {
         /// Its arguments.
         args: Vec<String>,
     },
+    /// A folder for some time.
+    Folder {
+        /// Its whole real path.
+        path: String,
+        /// Whether to write to it too.
+        write: bool,
+        /// For how long.
+        minutes: u32,
+        /// Files in it that look like secrets and are needed all the same, by their paths from the folder.
+        include: BTreeSet<String>,
+    },
+    /// The folders this account has now.
+    FolderList,
+    /// Giving a folder back early.
+    FolderDone {
+        /// The loan.
+        id: FolderLoanId,
+    },
 }
 
-/// What the helper tells `kh sudo`. The words are the helper's own, never Keyholder's or the program's.
+/// A folder that is lent to the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LentFolder {
+    /// The loan.
+    pub id: FolderLoanId,
+    /// The folder.
+    pub path: String,
+    /// Where the caller finds it.
+    pub place: String,
+    /// Whether it may write there.
+    pub write: bool,
+    /// How many minutes are left, rounded up.
+    pub minutes_left: u32,
+    /// Whether it is closed for now.
+    pub closed: bool,
+}
+
+/// What the helper tells `kh sudo` and `kh folder`. The words are the helper's own, never Keyholder's or the program's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "say", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Say {
@@ -59,8 +95,25 @@ pub enum Say {
         /// The request.
         id: RootRunId,
     },
+    /// The same for a folder.
+    FolderWaiting {
+        /// The request.
+        id: FolderLoanId,
+    },
     /// Approved, checked again, and about to start.
     Starting,
+    /// The end: the folder is open.
+    Lent {
+        /// How.
+        folder: LentFolder,
+    },
+    /// The end: the caller's folders.
+    Folders {
+        /// All of them.
+        folders: Vec<LentFolder>,
+    },
+    /// The end: the folder is given back.
+    GivenBack,
     /// The end: it ran and exited by itself.
     Exited {
         /// Its exit code.
@@ -96,7 +149,10 @@ impl Say {
     /// Whether nothing comes after this.
     #[must_use]
     pub const fn is_end(&self) -> bool {
-        !matches!(self, Self::Received | Self::Waiting { .. } | Self::Starting)
+        !matches!(
+            self,
+            Self::Received | Self::Waiting { .. } | Self::FolderWaiting { .. } | Self::Starting
+        )
     }
 }
 

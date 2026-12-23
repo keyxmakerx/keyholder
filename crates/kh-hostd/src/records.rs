@@ -158,7 +158,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn gone_is_fine(r: io::Result<()>) -> io::Result<()> {
+pub(crate) fn gone_is_fine(r: io::Result<()>) -> io::Result<()> {
     match r {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         r => r,

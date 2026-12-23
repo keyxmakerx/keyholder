@@ -72,6 +72,14 @@ impl World {
                 .await
                 .unwrap();
         }
+        // The clock goes on for longer than a report counts, so this one is from the future.
+        sqlx::query("INSERT INTO host_recording (host_id, state, since, reported_at) VALUES (?, 'on', ?, ?)")
+            .bind(host.to_string())
+            .bind(T0)
+            .bind(T0 + 24 * 60 * 60_000)
+            .execute(store.pool())
+            .await
+            .unwrap();
         common::proofs_table(&store).await;
         let clock = Arc::new(AtomicI64::new(T0));
         let w = Self {
@@ -254,6 +262,19 @@ async fn a_loan_from_asking_to_taken_back() {
     }
     w.approve(id, 30).await.unwrap();
     assert_eq!(w.order(id).await, FolderOrder::Lend);
+    let recording = async |state: &'static str| {
+        sqlx::query("UPDATE host_recording SET state = ?")
+            .bind(state)
+            .execute(w.store.pool())
+            .await
+            .unwrap();
+    };
+    recording("no_daemon").await;
+    assert!(matches!(
+        w.lender.folder_start(w.host, id).await,
+        Err(LendError::NotRecorded)
+    ));
+    recording("on").await;
     w.lender.folder_start(w.host, id).await.unwrap();
     assert!(matches!(
         w.lender.folder_start(w.host, id).await,

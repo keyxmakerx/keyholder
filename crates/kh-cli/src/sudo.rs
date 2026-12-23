@@ -152,7 +152,7 @@ fn failed(part: &str, message: &str, started: bool) -> Say {
 }
 
 #[cfg(not(unix))]
-fn follow(_: &Ask, _: &Path, _: impl Fn(&Say)) -> Say {
+pub(crate) fn follow(_: &Ask, _: &Path, _: impl Fn(&Say)) -> Say {
     failed(
         "helper",
         "the root helper is for Linux machines only",
@@ -160,8 +160,9 @@ fn follow(_: &Ask, _: &Path, _: impl Fn(&Say)) -> Say {
     )
 }
 
+/// Sends the request and returns the last thing the helper says.
 #[cfg(unix)]
-fn follow(ask: &Ask, socket: &Path, tell: impl Fn(&Say)) -> Say {
+pub(crate) fn follow(ask: &Ask, socket: &Path, tell: impl Fn(&Say)) -> Say {
     let mut s = match UnixStream::connect(socket) {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
@@ -197,7 +198,7 @@ fn follow(ask: &Ask, socket: &Path, tell: impl Fn(&Say)) -> Say {
         // Each is longer than the helper's own limit for that step.
         limit = match &say {
             Say::Received => Duration::from_secs(60),
-            Say::Waiting { .. } => Duration::from_secs(20 * 60),
+            Say::Waiting { .. } | Say::FolderWaiting { .. } => Duration::from_secs(20 * 60),
             Say::Starting => {
                 started = true;
                 Duration::from_secs(70 * 60)
@@ -237,6 +238,7 @@ fn words(say: &Say) -> String {
                 "Nothing ran"
             }
         ),
+        _ => "the root helper's answer makes no sense".to_owned(),
     }
 }
 

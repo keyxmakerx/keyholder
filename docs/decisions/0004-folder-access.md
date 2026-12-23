@@ -53,8 +53,9 @@ listed. No loan is longer than 24 hours.
 
 **The list means real folders, not names.** An entry must be a real path with no links in it. `policy accept` stores
 the folder's file system and inode number with it. For each request the helper opens the listed folder from `/`,
-following no link (`RESOLVE_NO_SYMLINKS`), and compares both numbers. If they changed, it refuses until the owner
-accepts the list again. From there it opens the requested folder with no links, no `..` and no other mounts
+following no link (`RESOLVE_NO_SYMLINKS`), and compares both numbers. (Some file systems get another number at each
+start of the machine, so after one only the inode counts.) If they changed, it refuses until the owner accepts the list
+again. From there it opens the requested folder with no links, no `..` and no other mounts
 (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_XDEV`). The step from `/` may cross a mount, because `/home` or
 `/srv` is often a disk of its own. The two numbers still tie it to the accepted folder.
 
@@ -158,7 +159,7 @@ makes. An AI that can already reach the real path can still use that one.
 ## While it is open
 
 - A loan ends by `CLOCK_BOOTTIME`, which nobody can set and which counts while the machine sleeps.
-- The helper keeps a long poll open to Keyholder, so "Take back" works within seconds. **After 5 minutes without an
+- The helper asks Keyholder every few seconds, so "Take back" works soon. **After 5 minutes without an
   answer it closes the folder**, and opens it again when Keyholder is back, if time is left.
 - The helper repeats its account checks every 30 seconds, as recording does. An account that got sudo loses the folder.
 - `kh sudo` already refuses programs, files and folders that the AI can change, and it counts ACLs. So an open loan
@@ -167,7 +168,7 @@ makes. An AI that can already reach the real path can still use that one.
 ## Taking it back
 
 At the end of the time, on `kh folder done`, "Take back", a pause, "Shut it all down", a removed machine, or
-`sudo kh-hostd folder close <loan>|all`:
+`sudo kh-hostd folder end <loan>|all`:
 
 1. Detach the mount and remove the entry of the top folder. Nothing new can be opened through either.
 2. Restore the ACL and mode of every other entry. If they are still what the helper set, the exact old ones come back.
@@ -177,14 +178,18 @@ At the end of the time, on `kh folder done`, "Take back", a pause, "Shut it all 
    helper freezes the cgroups that the account's processes are in, looks for open and mapped files of the folder in
    `/proc`, ends the processes that have one, or that have a socket with a file handle in transit, and lets the others
    go on. It repeats this until a round finds nothing. It freezes a cgroup only if the account is alone in it, or if it
-   is a login session, where the owner's terminal then stands still for some milliseconds. It never freezes a service
-   or its own cgroup. A shell or an AI that only has its working folder there isn't ended, since the handle of a folder
-   gives nothing once the entries are gone.
+   is a login session, where the owner's terminal then stands still for some milliseconds. It never freezes a service or
+   its own cgroup. Nothing stays frozen for more than 2 seconds in all: a thread of its own lets everything go on, also
+   when the look hangs on a disk, and the helper then looks five times without freezing. What is frozen is written to a
+   file of root's first. If the helper dies, its next start and `kh-hostd folder close`, which systemd runs then, let
+   everything on that list go on. A shell or an AI that only has its working folder there isn't ended, since the handle
+   of a folder gives nothing once the entries are gone.
 4. Call `settle(loan)`, so that recording takes its last look while the files still show who made them.
 5. **Hand over what the AI made.** Each entry owned by the account, or by its ranges in `/etc/subuid`, goes to the owner
    and group of the lent folder. Then its ACL and mode are written anew: no entry for the account, no setuid or setgid
    on files, no write for "everyone". If a file has another name outside the folder, "everyone" gets nothing at all,
-   and the loan's page names it.
+   and the helper's log names it. Keyholder
+   gets the count.
 6. Walk once more to check that no entry of the account is left. Call `unwatch(loan)`. Report the end and the counts to
    Keyholder.
 
@@ -202,7 +207,8 @@ if time is left. A pause and "Shut it all down" end the loan instead. A folder i
 - recording stops (`on_stop`), until `ready` says yes;
 - Keyholder can't be reached for 5 minutes, or is halted because a log doesn't match;
 - **the helper stops.** The service closes all folders when it ends, also after a crash, through a separate command in
-  `ExecStopPost`. After a start it calls `watch` for each loan again and opens what still has time.
+  `ExecStopPost`, `kh-hostd folder close`. After a start it calls `watch` for each loan again and opens what still has
+  time.
 
 **A restart of the machine ends every loan.** The mounts are gone by then, but the entries are on disk, so the helper
 takes them back first, before it connects to Keyholder.
@@ -210,7 +216,7 @@ takes them back first, before it connects to Keyholder.
 ## Parts
 
 All of this is one module of the root process, `kh-hostd/src/folders/`. It needs no new crate and no unsafe code. The
-network process gets four more fixed messages. ACLs are read and written in the kernel's own format, with a parser that
+network process gets six more fixed messages. ACLs are read and written in the kernel's own format, with a parser that
 has size limits and a fuzz target. `fs.protected_hardlinks` must be 1, which is the default of the usual systems; else
 an AI with write access could link a foreign file into the folder and have it opened by the next round. The helper
 checks it before each loan, and so does `kh-hostd doctor`.

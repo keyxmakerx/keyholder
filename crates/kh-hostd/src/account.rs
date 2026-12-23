@@ -235,6 +235,19 @@ pub(crate) fn gids(account: &str) -> Result<Vec<u32>, AccountError> {
         .collect()
 }
 
+/// The name of an account by its number, or the number if it has none.
+///
+/// # Errors
+///
+/// It can't be looked up.
+pub(crate) fn name_of(uid: u32) -> Result<String, AccountError> {
+    let number = uid.to_string();
+    Ok(match id("-nu", &number)?.as_deref() {
+        Some([name]) => name.clone(),
+        _ => number,
+    })
+}
+
 /// The names of these groups. A group with no name keeps its number.
 ///
 /// # Errors

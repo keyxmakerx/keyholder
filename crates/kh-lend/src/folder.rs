@@ -702,7 +702,8 @@ impl<B: Backend> Lender<B> {
     /// # Errors
     ///
     /// [`LendError::NotFound`]; [`LendError::IdentityPaused`]; [`LendError::Halted`]; [`LendError::RequestDecided`]
-    /// when it isn't approved, is over 15 minutes old or was started before.
+    /// when it isn't approved, is over 15 minutes old or was started before; [`LendError::NotRecorded`]. Only the last
+    /// one may pass by itself.
     pub async fn folder_start(&self, host: HostId, id: FolderLoanId) -> Result<(), LendError> {
         let now = self.now();
         let mut tx = self.store().begin_write().await?;
@@ -719,6 +720,12 @@ impl<B: Backend> Lender<B> {
         not_stopped(tx.conn()).await?;
         if r.loan.is_some() || r.state != RootState::Approved || now - r.created_ms > ROOT_TTL_MS {
             return Err(LendError::RequestDecided);
+        }
+        if !matches!(
+            crate::recorded(tx.conn(), host, now).await?,
+            crate::Recorded::Yes { .. }
+        ) {
+            return Err(LendError::NotRecorded);
         }
         sqlx::query("INSERT INTO folder_loans (request_id, started_at) VALUES (?, ?)")
             .bind(id.to_string())

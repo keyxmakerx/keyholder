@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
 use kh_cli::wait::Waited;
-use kh_cli::{Error, broker, duration, output, sudo};
+use kh_cli::{Error, broker, duration, folder, output, sudo};
 use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
@@ -100,6 +100,19 @@ enum Cmd {
         helper or Keyholder failed (nothing ran in any of these), 124 it ran but was ended, or its result isn't\n\
         known. With --json, one object on standard output says which it was.")]
     Sudo(SudoCmd),
+    /// Ask for a folder on this machine for some time.
+    ///
+    /// The owner approves each one. Files that look like secrets are left out, and the folder closes by itself.
+    #[command(
+        args_conflicts_with_subcommands = true,
+        after_help = "Examples:\n  \
+        cd \"$(kh folder /srv/projects/site --write --for 2h --why 'Fix the broken links')\"\n  \
+        kh folder list\n  \
+        kh folder done g_…\n\n\
+        Only the place where the folder is goes to standard output. Exit codes: 0 done, 120 refused, 121 declined,\n\
+        122 not approved in time, 123 the helper or Keyholder failed, 124 the helper went away while it opened."
+    )]
+    Folder(FolderCmd),
     /// Give a loan back early.
     Return {
         /// The loan id, l_….
@@ -154,6 +167,45 @@ struct SudoCmd {
     why: String,
     #[arg(long, hide = true)]
     socket: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct FolderCmd {
+    #[command(subcommand)]
+    what: Option<FolderWhat>,
+    #[command(flatten)]
+    ask: Option<FolderAsk>,
+    #[arg(long, hide = true, global = true)]
+    socket: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum FolderWhat {
+    /// Show the folders that this account has now.
+    List,
+    /// Give a folder back early.
+    Done {
+        /// The loan id, g_….
+        id: String,
+    },
+}
+
+#[derive(Args, Debug)]
+struct FolderAsk {
+    /// The folder's whole real path.
+    path: String,
+    /// Ask to write to it too.
+    #[arg(long)]
+    write: bool,
+    /// For how long, such as 30m or 2h.
+    #[arg(long = "for", value_name = "TIME")]
+    time: String,
+    /// A file in it that looks like a secret and is needed all the same. May be repeated.
+    #[arg(long = "include", value_name = "PATH")]
+    include: Vec<String>,
+    /// Why, in at least 15 characters. Shown to the owner as your claim.
+    #[arg(long)]
+    why: String,
 }
 
 #[derive(Args, Debug)]
@@ -248,11 +300,33 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             })?;
             return Ok(sudo::run(&ask, s.socket.clone(), cli.json));
         }
+        Cmd::Folder(f) => {
+            let ask = match (&f.what, &f.ask) {
+                (Some(FolderWhat::List), _) => folder::list(),
+                (Some(FolderWhat::Done { id }), _) => folder::done(id)?,
+                (None, Some(a)) => {
+                    check_text(TextField::Reason, &a.why)?;
+                    folder::ask(&folder::Asked {
+                        path: &a.path,
+                        write: a.write,
+                        secs: duration::parse_secs(&a.time)?,
+                        include: &a.include,
+                        why: &a.why,
+                    })?
+                }
+                (None, None) => {
+                    return Err(Error::Usage(
+                        "say which folder, or list, or done".to_owned(),
+                    ));
+                }
+            };
+            return Ok(folder::run(&ask, f.socket.clone(), cli.json));
+        }
         _ => {}
     }
     let api = connect(&cli)?;
     match &cli.cmd {
-        Cmd::Sudo(_) => Ok(0),
+        Cmd::Sudo(_) | Cmd::Folder(_) => Ok(0),
         Cmd::Whoami => {
             show_value(cli.json, &api.whoami()?);
             Ok(0)

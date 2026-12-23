@@ -12,21 +12,28 @@ mod helper;
 
 use common::{World, world};
 use helper::{Cgroups, copy, safe_dir, script};
+use kh_core::id::FolderLoanId;
+use kh_core::root::folder::FolderDoc;
 use kh_hostd::console::{Console, Stopped};
 use kh_hostd::daemon::{Place, serve};
+use kh_hostd::folders::keeper::Watch;
 use kh_hostd::run::Runner;
 use kh_hostd::trust::Trust;
 use kh_noleak::{Harness, Shape};
 use serde_json::{Value, json};
 use std::fs::{self, Permissions};
-use std::io::Cursor;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Cursor};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 const NOBODY: u32 = 65534;
+/// The owner of the folder. No such account has to be there.
+const SAM: u32 = 54_060;
 const WHY: &str = "the site needs its new config";
 
 /// A program that was built with this test.
@@ -67,16 +74,42 @@ struct Agent {
 impl Agent {
     /// Starts `kh sudo` in the agent's account.
     fn sudo(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
+        let socket = self.socket.to_str().unwrap();
+        let first = ["--json", "sudo", "--socket", socket, "--why", WHY];
+        self.start(&[&first, args].concat())
+    }
+
+    /// Starts `kh folder` there.
+    fn folder(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
+        let socket = self.socket.to_str().unwrap();
+        self.start(&[&["--json", "folder"], args, &["--socket", socket]].concat())
+    }
+
+    fn start(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
         let mut c = Command::new(&self.kh);
-        c.args(["--json", "sudo", "--why", WHY, "--socket"])
-            .arg(&self.socket)
-            .args(args)
+        c.args(args)
             .env_clear()
             .current_dir("/")
             .uid(NOBODY)
             .gid(NOBODY)
             .stdin(Stdio::null());
         tokio::task::spawn_blocking(move || c.output().unwrap())
+    }
+}
+
+/// Lets folders be lent without a record of what is done in them. That record has its own test.
+#[derive(Debug)]
+struct Unwatched;
+
+impl Watch for Unwatched {
+    fn watch(&self, _: &FolderDoc, _: &OwnedFd) -> io::Result<()> {
+        Ok(())
+    }
+    fn settle(&self, _: FolderLoanId) -> io::Result<()> {
+        Ok(())
+    }
+    fn unwatch(&self, _: FolderLoanId) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -116,6 +149,76 @@ async fn save_policy(w: &mut World, host: &str, rules: &Value) {
     r.ok_json().unwrap();
 }
 
+/// The one folder request, once it is in one of these states, or the one loan.
+async fn folder_is(w: &World, state: &str) -> String {
+    for _ in 0..400 {
+        let id: Option<String> = sqlx::query_scalar(
+            "SELECT r.id FROM folder_requests r LEFT JOIN folder_loans l ON l.request_id = r.id
+              WHERE coalesce(l.state, r.state) = ?",
+        )
+        .bind(state)
+        .fetch_optional(w.store.pool())
+        .await
+        .unwrap();
+        if let Some(id) = id {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no folder is {state}");
+}
+
+/// A folder is asked for, approved, used and given back.
+async fn lend(w: &mut World, h: &mut Harness, agent: &Agent, folder: &Path) {
+    let path = folder.to_str().unwrap();
+    let ask = ["--why", WHY, "--write", "--for", "1h", path];
+    let run = agent.folder(&ask);
+    let id = folder_is(w, "pending").await;
+    let (_, r) = w
+        .owner
+        .step_up("grant.approve", Some(&id), json!({ "minutes": 30 }), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let o = run.await.unwrap();
+    let (code, said) = end(&o);
+    assert_eq!(code, Some(0), "{o:?}");
+    assert_eq!(
+        (&said["say"], &said["folder"]["minutes_left"]),
+        (&json!("lent"), &json!(30))
+    );
+    h.observe("kh folder's standard output", &o.stdout);
+    h.observe("kh folder's standard error", &o.stderr);
+    folder_is(w, "open").await;
+    let place = said["folder"]["place"].as_str().unwrap().to_owned();
+    let as_ai = |script: String| {
+        Command::new("/bin/sh")
+            .args(["-c", &script])
+            .uid(NOBODY)
+            .gid(NOBODY)
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(as_ai(format!(
+        "cat {place}/notes >/dev/null && echo x > {place}/new"
+    )));
+    assert!(!as_ai(format!("cat {place}/.env 2>/dev/null")));
+
+    let o = agent.folder(&["list"]).await.unwrap();
+    assert_eq!(end(&o).1["folders"][0]["id"], json!(id));
+    let o = agent.folder(&["done", &id]).await.unwrap();
+    assert_eq!(end(&o), (Some(0), json!({ "say": "given_back" })), "{o:?}");
+    assert!(!as_ai(format!("ls {place} 2>/dev/null")));
+    assert_eq!(fs::metadata(folder.join("new")).unwrap().uid(), SAM);
+    assert_eq!(folder_is(w, "ended").await, id);
+    let why: String = sqlx::query_scalar("SELECT ended_why FROM folder_loans")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(why, "given_back");
+}
+
 fn end(o: &Output) -> (Option<i32>, Value) {
     let last = String::from_utf8_lossy(&o.stdout);
     let v = serde_json::from_str(last.trim()).unwrap_or(Value::Null);
@@ -133,6 +236,7 @@ fn machine(dir: &Path) -> (Place, Agent) {
         state: dir.join("state"),
         run: dir.join("run"),
         socket: dir.join("run/agent.sock"),
+        places: dir.join("places"),
         program: dir.join("kh-hostd"),
         net_program: dir.join("kh-hostd-net"),
         net_ids: Some((NOBODY - 1, NOBODY - 1)),
@@ -193,6 +297,8 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     }
     let mut h = Harness::new();
     let printed = h.plant("a root command's output", Shape::Secret);
+    let in_file = h.plant("a file in a lent folder", Shape::Secret);
+    let in_secret = h.plant("a file that a lent folder leaves out", Shape::Secret);
     let mut w = world().await;
     let dir = safe_dir();
     let (place, agent) = machine(dir.path());
@@ -206,7 +312,7 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         starter: dir.path().join("kh-hostd"),
     };
     let service = place.clone();
-    std::thread::spawn(move || serve(&service, runner).unwrap());
+    std::thread::spawn(move || serve(&service, runner, Arc::new(Unwatched)).unwrap());
     while !place.socket.exists() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -222,8 +328,19 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         printed.value()
     );
     let job = script(dir.path(), "job", &text);
+    let sams = tempfile::Builder::new()
+        .prefix("kh-helper-test-")
+        .tempdir_in("/srv")
+        .unwrap();
+    fs::write(sams.path().join("notes"), in_file.value()).unwrap();
+    fs::write(sams.path().join(".env"), in_secret.value()).unwrap();
+    for p in ["", "notes", ".env"] {
+        chown(sams.path().join(p), Some(SAM), Some(SAM)).unwrap();
+    }
+    let folders = json!({ sams.path().to_str().unwrap(): { "write": true, "max_minutes": 60 } });
     let rules = json!({
-        "accounts": { "nobody": { "identity": w.bot, "tasks": ["job"], "one_off": true } },
+        "accounts": { "nobody": {
+            "identity": w.bot, "tasks": ["job"], "one_off": true, "folders": folders } },
         "tasks": { "job": { "title": "A job", "program": job, "args": ["{who}"],
             "inputs": { "who": { "type": "name" } }, "timeout_secs": 20 } },
         "alarms": [],
@@ -287,6 +404,8 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     let o = run.await.unwrap();
     assert_eq!(end(&o).0, Some(0), "{o:?}");
     assert_eq!(fs::read_to_string(&target).unwrap(), "listen 80\n");
+
+    lend(&mut w, &mut h, &agent, sams.path()).await;
 
     // The task again, now that the owner has taken everything away: it applies at once, with no console.
     let none = json!({ "accounts": {}, "tasks": {}, "alarms": [] });

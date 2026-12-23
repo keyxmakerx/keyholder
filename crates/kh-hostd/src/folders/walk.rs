@@ -6,6 +6,7 @@
 use kh_core::root::folder::is_secret_name;
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, StatxFlags, openat2};
 use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
@@ -153,6 +154,49 @@ pub fn open_inside(folder: impl AsFd, path: &str) -> io::Result<OwnedFd> {
     let path = if path.is_empty() { "." } else { path };
     let flags = HANDLE | OFlags::DIRECTORY;
     Ok(openat2(folder, path, flags, Mode::empty(), INSIDE)?)
+}
+
+/// Which folder a path was, so that another one in its place is noticed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    inode: u64,
+    dev: u64,
+    /// The boot in which `dev` was read. Some file systems get another number at the next one.
+    boot: String,
+}
+
+/// This boot's own id.
+///
+/// # Errors
+///
+/// It can't be read.
+pub fn boot_id() -> io::Result<String> {
+    Ok(std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+        .trim()
+        .to_owned())
+}
+
+impl Pin {
+    /// The folder behind a handle.
+    ///
+    /// # Errors
+    ///
+    /// It can't be looked at.
+    pub fn of(fd: impl AsFd) -> io::Result<Self> {
+        let s = Seen::of(fd)?;
+        Ok(Self {
+            inode: s.inode,
+            dev: s.dev,
+            boot: boot_id()?,
+        })
+    }
+
+    /// Whether this one, read before, is the same folder as the newly read `now`.
+    #[must_use]
+    pub fn is(&self, now: &Self) -> bool {
+        self.inode == now.inode && (self.boot != now.boot || self.dev == now.dev)
+    }
 }
 
 struct Level {

@@ -1,11 +1,13 @@
 //! The service itself: starts clean, listens for agents, and looks after things now and then.
 
 use crate::account;
+use crate::folders::Folders;
+use crate::folders::keeper::{Keeper, Watch};
 use crate::netproc::{NetProcess, Source};
 use crate::recording::{Places, Recorder};
 use crate::records::Records;
 use crate::run::Runner;
-use crate::service::{Service, clear_inputs};
+use crate::service::{Service, boot_secs, clear_inputs};
 use crate::trust::TrustFile;
 use kh_core::root::talk::SOCKET;
 use std::collections::BTreeMap;
@@ -23,6 +25,8 @@ use std::time::Duration;
 const TICK: Duration = Duration::from_secs(60);
 /// The least time between two such rounds.
 const PAUSE: Duration = Duration::from_secs(5);
+/// How often the lent folders are looked after.
+const FOLDERS: Duration = Duration::from_secs(1);
 /// How many connections may be open at once, over all accounts.
 const MOST: usize = 64;
 /// The account of the network process.
@@ -37,6 +41,8 @@ pub struct Place {
     pub run: PathBuf,
     /// The socket for agents.
     pub socket: PathBuf,
+    /// Where the accounts find the folders that are lent to them.
+    pub places: PathBuf,
     /// The helper's own program, where any account may start it.
     pub program: PathBuf,
     /// The network process's program.
@@ -60,6 +66,7 @@ impl Place {
             state: "/var/lib/kh-hostd".into(),
             run: "/run/kh-hostd".into(),
             socket: SOCKET.into(),
+            places: "/run/keyholder".into(),
             net_program: program.with_file_name("kh-hostd-net"),
             program,
             net_ids: Some(ids),
@@ -101,6 +108,16 @@ impl Place {
         }
     }
 
+    /// Where the lent folders are.
+    #[must_use]
+    pub fn folders(&self) -> Folders {
+        Folders {
+            records: self.state.join("folders"),
+            places: self.places.clone(),
+            cgroups: "/sys/fs/cgroup".into(),
+        }
+    }
+
     /// The machine's records.
     ///
     /// # Errors
@@ -125,12 +142,14 @@ fn listen(at: &Path) -> io::Result<UnixListener> {
     Ok(l)
 }
 
-/// Runs the service, with programs under `runner`. Only comes back if it can't.
+/// Runs the service, with programs under `runner`, and with `watch` to record what is done in lent folders. Only comes back if it can't.
 ///
 /// # Errors
 ///
 /// Something that it needs isn't there. Then nothing can be run as root through it.
-pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
+pub fn serve(place: &Place, runner: Runner, watch: Arc<dyn Watch>) -> io::Result<()> {
+    // First of all, because an earlier helper may have left a folder open.
+    let keeper = Keeper::start(place.folders(), watch, boot_secs)?;
     runner.clear()?;
     clear_inputs(Path::new("/run/kh-hostd/in"))?;
     let records = place.records()?;
@@ -148,9 +167,17 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         records,
         recording: recorder.clone(),
         runner,
+        keeper,
         running: Mutex::new(()),
         busy: Mutex::new(BTreeMap::new()),
     });
+    let folders = service.clone();
+    std::thread::Builder::new().spawn(move || {
+        loop {
+            folders.keep_folders();
+            std::thread::sleep(FOLDERS);
+        }
+    })?;
     let ticker = service.clone();
     std::thread::Builder::new().spawn(move || {
         loop {

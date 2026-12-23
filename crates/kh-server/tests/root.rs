@@ -326,6 +326,9 @@ async fn a_folder_is_lent_for_the_minutes_the_owner_signed_and_taken_back() {
         w.agent.get(&path).await.unwrap().status,
         StatusCode::UNAUTHORIZED
     );
+    // It hasn't said that it records.
+    assert_eq!(post("start", json!({})).await, StatusCode::CONFLICT);
+    m.report("on").await.unwrap().ok_json().unwrap();
     assert_eq!(post("start", json!({})).await, StatusCode::OK);
     for bad in [
         json!({ "state": "opened", "extra": 1 }),

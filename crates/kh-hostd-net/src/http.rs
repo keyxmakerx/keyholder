@@ -40,6 +40,14 @@ struct State {
 }
 
 #[derive(Deserialize)]
+struct Folder {
+    state: String,
+    order: String,
+    minutes: Option<u32>,
+    proof: Option<Signed>,
+}
+
+#[derive(Deserialize)]
 struct Policy {
     policy: Option<NewPolicy>,
     passkeys: Vec<String>,
@@ -178,6 +186,12 @@ impl Keyholder {
             state: s.state,
             proof: s.proof,
         };
+        let folder = |f: Folder| Reply::Folder {
+            state: f.state,
+            order: f.order,
+            minutes: f.minutes,
+            proof: f.proof,
+        };
         match call {
             Call::Find => self.find(),
             Call::Enrol { random, proof } => {
@@ -240,6 +254,51 @@ impl Keyholder {
             Call::Result { id, report } => {
                 let body = serde_json::to_value(&report).map_err(|_| Failed::Unreachable)?;
                 answer(self.post(&format!("requests/{id}/result"), &body)).map(done)
+            }
+            Call::FolderAsk {
+                folder: doc,
+                reason,
+            } => {
+                let body = json!({ "folder": doc, "reason": reason });
+                answer(self.post("folders", &body)).map(folder)
+            }
+            Call::FolderRefused {
+                id,
+                account,
+                path,
+                write,
+                reason,
+                rule,
+            } => {
+                let body = json!({
+                    "id": id, "account": account, "path": path, "write": write, "reason": reason, "rule": rule,
+                });
+                answer(self.post("folders/refusals", &body)).map(folder)
+            }
+            Call::FolderWait { id, known, wait } => {
+                let secs = if wait { WAIT_SECS } else { 0 };
+                let known = match known.as_str() {
+                    "lend" | "close" => known,
+                    _ => "wait".to_owned(),
+                };
+                answer(
+                    self.get(&format!("folders/{id}?wait={secs}&known={known}"))
+                        .timeout(Duration::from_secs(secs) + CALL_TIME),
+                )
+                .map(folder)
+            }
+            Call::FolderCancel { id } => answer(
+                self.client
+                    .delete(self.url(&format!("folders/{id}")))
+                    .bearer_auth(self.token.as_str()),
+            )
+            .map(done),
+            Call::FolderStart { id } => {
+                answer(self.post(&format!("folders/{id}/start"), &json!({}))).map(done)
+            }
+            Call::FolderReport { id, report } => {
+                let body = serde_json::to_value(&report).map_err(|_| Failed::Unreachable)?;
+                answer(self.post(&format!("folders/{id}/report"), &body)).map(done)
             }
         }
     }

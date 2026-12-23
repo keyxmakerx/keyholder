@@ -6,6 +6,8 @@ After=network-online.target auditd.service
 
 [Service]
 ExecStart=/usr/local/sbin/kh-hostd serve
+# However it stopped, no folder stays open without it. The next start opens those that still have time.
+ExecStopPost=/usr/local/sbin/kh-hostd folder close
 Restart=always
 RestartSec=5
 # Each run gets a cgroup of its own under this service's, and is ended with it.

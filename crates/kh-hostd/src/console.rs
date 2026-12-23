@@ -4,6 +4,8 @@
 
 use crate::account;
 use crate::daemon::Place;
+use crate::folders::check_kernel;
+use crate::folders::walk::{Pin, Seen, open_real};
 use crate::netproc::Source;
 use crate::paths::could_read;
 use crate::program::{hash, hex};
@@ -13,13 +15,16 @@ use crate::run::Runner;
 use crate::service::{Net, refresh};
 use crate::trust::Trust;
 use crate::wire::{Call, Connect, Reply};
+use kh_core::root::Section;
 use kh_core::root::shown::shown;
 use kh_proof::enrol::{Answer, Code, MAX_ANSWER_BYTES};
 use rustix::fs::{Mode, OFlags};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, Read as _, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Duration;
 
 /// Why a command stopped, in words for the owner.
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +41,55 @@ type Done = Result<(), Stopped>;
 
 fn stop<T>(why: impl Into<String>) -> Result<T, Stopped> {
     Err(Stopped(why.into()))
+}
+
+/// How long to wait for the service to end loans.
+const END_TIME: Duration = Duration::from_secs(120);
+
+/// The folders on the owner's list, as they are on this machine now.
+struct Look {
+    pins: BTreeMap<String, Pin>,
+    /// What the owner should see of them.
+    lines: Vec<String>,
+    /// Whether one that is there isn't the one that was accepted.
+    changed: bool,
+}
+
+fn look_at_folders(t: &Trust, section: &Section) -> io::Result<Look> {
+    let known = t.pinned_folders();
+    let mut look = Look {
+        pins: BTreeMap::new(),
+        lines: Vec::new(),
+        changed: false,
+    };
+    let all: BTreeSet<&String> = section
+        .accounts
+        .values()
+        .flat_map(|g| g.folders.keys())
+        .collect();
+    for path in all {
+        let Ok(fd) = open_real(path) else {
+            let why =
+                "isn't a folder on this machine, or its path goes through a link: it can't be lent";
+            look.lines.push(format!("{} {why}", shown(path)));
+            continue;
+        };
+        let now = Pin::of(&fd)?;
+        let owner = account::name_of(Seen::of(&fd)?.uid).map_err(io::Error::other)?;
+        let news = match known.get(path) {
+            Some(old) if old.is(&now) => "",
+            Some(_) => ". It is ANOTHER folder than the one you accepted before",
+            None => ". It is new",
+        };
+        look.changed |= !news.is_empty();
+        look.lines.push(format!(
+            "{} belongs to {}{news}",
+            shown(path),
+            shown(&owner)
+        ));
+        look.pins.insert(path.clone(), now);
+    }
+    Ok(look)
 }
 
 /// The owner at the machine.
@@ -319,8 +373,21 @@ impl Console<'_> {
         added(place)?;
         self.fetch(place)?;
         let (mark, t) = place.trust().with(|t| (t.pending_mark(), t.clone()))?;
+        let look = look_at_folders(&t, t.pending().unwrap_or(t.in_force()))?;
         let Some(new) = t.pending() else {
-            self.say("Nothing waits.")?;
+            if !look.changed {
+                self.say("Nothing waits.")?;
+                return Ok(());
+            }
+            self.say("Not every folder on your list is the one that you accepted before:\n")?;
+            for line in &look.lines {
+                self.say(format!("  {line}"))?;
+            }
+            if !self.yes("\nMay these be lent, when you approve it?")? {
+                return stop("nothing was accepted");
+            }
+            place.trust().with(|t| t.pin_folders(look.pins))?;
+            self.say("Done.")?;
             return Ok(());
         };
         self.say(format!("Policy {} changes this:\n", new.serial))?;
@@ -336,12 +403,18 @@ impl Console<'_> {
                 "\n{a} was not added on this machine, so it can't ask for anything yet."
             ))?;
         }
+        if !look.lines.is_empty() {
+            self.say("\nThe folders:")?;
+        }
+        for line in &look.lines {
+            self.say(format!("  {line}"))?;
+        }
         if !self.yes("\nAllow this on this machine?")? {
             return stop("nothing was accepted");
         }
         place
             .trust()
-            .with(|t| t.accept_policy(&mark))?
+            .with(|t| t.accept_policy(&mark).map(|()| t.pin_folders(look.pins)))?
             .map_err(|e| Stopped(e.to_string()))?;
         // So that the machine's page shows it. The service does the same within a minute.
         let _ = refresh(&place.net(), &place.trust(), &place.records()?, None);
@@ -395,6 +468,93 @@ impl Console<'_> {
                 .map_err(|e| Stopped(e.to_string()))?;
             self.say("Accepted.")?;
         }
+        Ok(())
+    }
+
+    /// Shows the folders that are lent now.
+    ///
+    /// # Errors
+    ///
+    /// They can't be read.
+    pub fn folder_list(&mut self, place: &Place) -> Done {
+        let folders = place.folders();
+        let all = folders.all()?;
+        if all.is_empty() {
+            self.say("No folder is lent.")?;
+        }
+        for id in all {
+            match folders.load(id) {
+                Ok(u) => {
+                    let d = &u.loan.doc;
+                    let how = if d.write { "to write to" } else { "to read" };
+                    let line = format!("{id}  {} for {} {how}", shown(&d.path), shown(&d.account));
+                    self.say(line)?;
+                }
+                Err(e) => self.say(format!("{id}  can't be read: {}", shown(&e.to_string())))?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends one loan, or all of them, without Keyholder.
+    ///
+    /// # Errors
+    ///
+    /// Something is left.
+    pub fn folder_end(&mut self, place: &Place, which: &str) -> Done {
+        let folders = place.folders();
+        let all = folders.all()?;
+        let ids = if which == "all" {
+            all
+        } else {
+            let Some(id) = all.into_iter().find(|id| id.to_string() == which) else {
+                return stop(format!("{} is not lent", shown(which)));
+            };
+            vec![id]
+        };
+        for id in &ids {
+            folders.ask_to_end(*id)?;
+        }
+        // While the service runs, only it touches the folders.
+        if let Some(_lock) = folders.lock()? {
+            let left = folders.close(&ids)?;
+            if !left.is_empty() {
+                return stop(format!("something is left: {}", shown(&left.join("; "))));
+            }
+            self.say("Taken back. The service hands over the AI's files when it runs again.")?;
+            return Ok(());
+        }
+        for _ in 0..END_TIME.as_secs() {
+            let all = folders.all()?;
+            if !ids.iter().any(|id| all.contains(id)) {
+                self.say("Taken back.")?;
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        stop("it isn't taken back wholly yet. The service goes on: see journalctl -u kh-hostd")
+    }
+
+    /// Takes back all access until the service runs again.
+    ///
+    /// # Errors
+    ///
+    /// Something is left.
+    pub fn folder_close(&mut self, place: &Place) -> Done {
+        let folders = place.folders();
+        let Some(_lock) = folders.lock()? else {
+            return stop("the service runs, and looks after the folders itself");
+        };
+        // Whatever else is left: a service that died may have left a terminal frozen.
+        folders.freezer().thaw()?;
+        if folders.all()?.is_empty() {
+            return Ok(());
+        }
+        let left = folders.close(&folders.all()?)?;
+        if !left.is_empty() {
+            return stop(format!("something is left: {}", shown(&left.join("; "))));
+        }
+        self.say("Every lent folder is closed until the service runs again.")?;
         Ok(())
     }
 
@@ -485,6 +645,21 @@ impl Console<'_> {
                 self,
                 format!("the state of the recording can't be read: {e}"),
             )?,
+        }
+        if let Err(e) = check_kernel()
+            && !t.listed_folders().is_empty()
+        {
+            bad(self, e.message)?;
+        }
+        if look_at_folders(&t, t.in_force())?.changed {
+            bad(
+                self,
+                "a folder on your list isn't the one that you accepted, so it isn't lent: kh-hostd policy accept"
+                    .to_owned(),
+            )?;
+        }
+        for id in place.folders().all()? {
+            self.say(format!("note     the folder loan {id} isn't over"))?;
         }
         match records.low_disk() {
             Ok(false) => self.say("ok       disk space")?,
