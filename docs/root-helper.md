@@ -96,6 +96,8 @@ kh folder done g_…
 **At the end, every program of the AI's that is still in the folder is ended**: one that has a file of it open, one that
 works in it, and one in a sandbox or container of its own, even if that never used the folder. So the AI itself should
 start outside the folder and run its commands there as above. If you start it inside the folder, it ends with the loan.
+If the AI has so much running or open that the look for those programs takes more than 5 seconds, all of its programs on
+the machine are ended.
 
 **Before you approve, know this:**
 
@@ -135,6 +137,9 @@ own in `/var/log/audit`. Keep that folder readable by root only.
 looks at the folder itself, every 5 minutes and once more at the end, and lists what is different. If no record says who
 changed a file, the page says so. That can be you, or a program that kept the file open for a long time.
 A refused try, such as reading a file that was left out, isn't listed. You see only the command, if there was one.
+Very large folders, or very many changes at once, can't always be looked at wholly before the loan ends. The page says
+so then. Keyholder also lists at most 10,000 lines for each account and each loan in 24 hours, and counts the rest. The
+whole record is on the machine.
 
 The helper keeps the text of a changed file from before and after, in `/var/lib/kh-hostd/files/`, for root to read. It
 does that for text files up to 256 KB that don't look like secrets, for 90 days at most and up to 2 GB for loans that

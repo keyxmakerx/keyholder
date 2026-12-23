@@ -1,6 +1,6 @@
 //! What machines say about their recording, and the summaries they send. Decision 0005.
 
-use kh_core::activity::{Batch, Recording};
+use kh_core::activity::{Batch, FileAction, Recording};
 use kh_core::id::HostId;
 use kh_core::root::policy::Section;
 use kh_store::{Store, WriteTx};
@@ -14,6 +14,13 @@ use crate::web::error::AppResult;
 
 /// How long the rows stay. Their batch and its event stay for good.
 const KEEP_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+/// How many rows one account's programs may take in a day, and one lent folder's files. What comes after that is only
+/// counted, so that no AI can fill the disk with what may not be deleted, or use up the room of another one. Reading a file
+/// leaves half of the room to what changes one.
+const MOST_A_DAY: i64 = 10_000;
+/// How many rows a whole machine may take in a day.
+const MOST_OF_A_MACHINE: i64 = 100_000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The least time between two alerts of one kind about one machine.
 const QUIET_MS: i64 = 15 * 60 * 1000;
 
@@ -172,6 +179,9 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         }
         return Ok(Taken::No { tell });
     }
+    let mut b = b.clone();
+    fit_the_day(&mut tx, &id, &mut b, now).await?;
+    let b = &b;
     let listed: u64 = b.ran.iter().map(|r| u64::from(r.times)).sum();
     let uses: u64 = b.files.iter().map(|f| u64::from(f.times)).sum();
     let record = hex::decode(&b.record_sha256).unwrap_or_default();
@@ -197,8 +207,9 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     for r in &b.ran {
         sqlx::query(
             "INSERT INTO activity_programs
-                 (host_id, batch, at, times, account, identity_id, program, line, cut, as_root, ring, until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (host_id, batch, at, times, account, identity_id, program, line, cut, as_root, ring, login,
+                  until)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(number)
@@ -211,6 +222,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         .bind(r.cut)
         .bind(r.root)
         .bind(r.ring)
+        .bind(&r.login)
         .bind(now + KEEP_MS)
         .execute(tx.conn())
         .await?;
@@ -236,6 +248,53 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     Ok(Taken::Yes)
 }
 
+/// Takes out the rows for which there is no more room today, and counts them with those that the machine left out.
+async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> AppResult<()> {
+    let mut today: BTreeMap<(bool, String), i64> = BTreeMap::new();
+    for (is_file, sql) in [
+        (
+            false,
+            "SELECT account, count(*) FROM activity_programs WHERE host_id = ? AND until > ? GROUP BY account",
+        ),
+        (
+            true,
+            "SELECT loan_id, count(*) FROM activity_files WHERE host_id = ? AND until > ? GROUP BY loan_id",
+        ),
+    ] {
+        let rows: Vec<(String, i64)> = sqlx::query_as(sql)
+            .bind(host)
+            .bind(now + KEEP_MS - DAY_MS)
+            .fetch_all(tx.conn())
+            .await?;
+        today.extend(rows.into_iter().map(|(whose, n)| ((is_file, whose), n)));
+    }
+    let mut all: i64 = today.values().sum();
+    let mut fits = |whose: (bool, String), most: i64| {
+        let n = today.entry(whose).or_default();
+        let ok = *n < most && all < MOST_OF_A_MACHINE;
+        *n += i64::from(ok);
+        all += i64::from(ok);
+        ok
+    };
+    let (mut more, mut more_files) = (b.more, b.more_files);
+    b.ran.retain(|r| {
+        let ok = fits((false, r.account.clone()), MOST_A_DAY);
+        more = more.saturating_add(if ok { 0 } else { u64::from(r.times) });
+        ok
+    });
+    b.files.retain(|f| {
+        let most = match f.action {
+            FileAction::Read => MOST_A_DAY / 2,
+            _ => MOST_A_DAY,
+        };
+        let ok = fits((true, f.loan.to_string()), most);
+        more_files = more_files.saturating_add(if ok { 0 } else { u64::from(f.times) });
+        ok
+    });
+    (b.more, b.more_files) = (more, more_files);
+    Ok(())
+}
+
 /// Stores what was done with files in lent folders.
 async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<()> {
     let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
@@ -256,8 +315,8 @@ async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<(
         sqlx::query(
             "INSERT INTO activity_files
                  (host_id, batch, at, times, loan_id, identity_id, account, action, path, new_path, program, size, cut,
-                  as_root, until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  as_root, login, until)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(host)
         .bind(int(b.number))
@@ -273,6 +332,7 @@ async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<(
         .bind(f.size.map(int))
         .bind(f.cut)
         .bind(f.root)
+        .bind(&f.login)
         .bind(now + KEEP_MS)
         .execute(tx.conn())
         .await?;

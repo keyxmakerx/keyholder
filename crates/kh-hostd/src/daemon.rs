@@ -166,7 +166,12 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         .recursive(true)
         .mode(0o755)
         .create(&place.run)?;
-    let recorder = Recorder::start(place.recording(), place.trust(), files.clone())?;
+    let recorder = Recorder::start(
+        place.recording(),
+        place.trust(),
+        files.clone(),
+        runner.clone(),
+    )?;
     let watcher = recorder.clone();
     std::thread::Builder::new().spawn(move || watcher.watch())?;
     std::thread::Builder::new().spawn(move || files.run())?;

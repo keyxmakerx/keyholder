@@ -5,13 +5,14 @@
 //! build it in and keep it off: their kernel starts an x32 program, but answers its calls with `ENOSYS`. No file says
 //! which, so the helper tries, with the smallest x32 program there is.
 
+use crate::run::Runner;
 use rustix::fs::{MemfdFlags, memfd_create};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 /// The argument that makes `kh-hostd` try it.
 pub const WORD: &str = "__x32";
@@ -29,6 +30,8 @@ const NO_SUCH_CALL: i32 = 38;
 const EXIT: u32 = 0x4000_003C;
 /// An account without rights, which every Linux has.
 const NOBODY: u32 = 65534;
+/// How long it may take.
+const TIME: Duration = Duration::from_secs(5);
 
 /// A whole 32-bit ELF file for the given machine with these instructions.
 fn program(machine: u16, code: &[u8]) -> Vec<u8> {
@@ -121,24 +124,17 @@ pub fn main() -> ExitCode {
 /// # Errors
 ///
 /// It can't be tried, which must count as yes.
-pub fn is_on(program: &Path) -> io::Result<bool> {
-    // This also takes away all other groups.
-    let o = Command::new(program)
-        .arg(WORD)
-        .uid(NOBODY)
-        .gid(NOBODY)
-        .current_dir("/")
-        .env_clear()
-        .stdin(Stdio::null())
-        .output()?;
-    match o.status.code().map(u8::try_from) {
+pub fn is_on(runner: &Runner, program: &Path) -> io::Result<bool> {
+    let mut test = runner
+        .brief((NOBODY, NOBODY), program, &[WORD])
+        .map_err(io::Error::other)?;
+    let ended = test
+        .wait(Instant::now() + TIME)?
+        .ok_or_else(|| io::Error::other("the x32 test doesn't end"))?;
+    match ended.code().map(u8::try_from) {
         Some(Ok(ON)) => Ok(true),
         Some(Ok(OFF)) => Ok(false),
-        _ => Err(io::Error::other(format!(
-            "the x32 test failed ({}): {}",
-            o.status,
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))),
+        _ => Err(io::Error::other(format!("the x32 test failed ({ended})"))),
     }
 }
 

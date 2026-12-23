@@ -1248,7 +1248,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [at, times, account, program, line, cut, root, ring]
+            required: [at, times, account, program, line, cut, root, ring, login]
             properties:
               at: { type: integer, minimum: 0 }
               times: { type: integer, minimum: 1, description: How often the same thing happened in this batch. }
@@ -1261,6 +1261,11 @@ components:
               cut: { type: boolean, description: Whether something was left off. }
               root: { type: boolean, description: Whether it ran as root for the account. }
               ring: { type: boolean, description: "Whether this is a use of io_uring, whose work isn't recorded." }
+              login:
+                type: [string, "null"]
+                minLength: 1
+                maxLength: 64
+                description: The other added account that its login names, if there is one.
         more: { type: integer, minimum: 0, description: How many starts are only in the machine's own record. }
         files:
           type: array
@@ -1269,7 +1274,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [at, times, account, loan, action, path, to, program, size, cut, root]
+            required: [at, times, account, loan, action, path, to, program, size, cut, root, login]
             properties:
               at: { type: integer, minimum: 0 }
               times: { type: integer, minimum: 1 }
@@ -1282,6 +1287,11 @@ components:
               size: { type: [integer, "null"], minimum: 0, description: "In bytes, if it was looked at afterwards." }
               cut: { type: boolean }
               root: { type: boolean }
+              login:
+                type: [string, "null"]
+                minLength: 1
+                maxLength: 64
+                description: The other added account that its login names, if there is one.
         more_files: { type: integer, minimum: 0, description: How many uses of files are only in the machine's own record. }
         record_sha256:
           type: string
