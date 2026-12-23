@@ -117,10 +117,20 @@ approved command starts. The record is in `/var/lib/kh-hostd/activity/`, for roo
 at most. It holds arguments as they were typed, so a password in one is in the record too. `auditd` keeps a copy of its
 own in `/var/log/audit`. Keep that folder readable by root only.
 
+**In a lent folder,** each file that the AI reads, makes, changes, renames or deletes is recorded too. The helper also
+looks at the folder itself, every 5 minutes and once more at the end, and lists what is different. If no record says who
+changed a file, the page says so. That can be you, or a program that kept the file open for a long time.
+A refused try, such as reading a file that was left out, isn't listed. You see only the command, if there was one.
+
+The helper keeps the text of a changed file from before and after, in `/var/lib/kh-hostd/files/`, for root to read. It
+does that for text files up to 256 KB that don't look like secrets, for 90 days at most and up to 2 GB for loans that
+are over. This never leaves the machine.
+
 About once a minute the helper sends Keyholder a summary, which you find under Identities, on the AI's page: the
-programs, their arguments up to 1,000 characters, and how often each ran. It first removes what looks like a password, a
-key or a token. **It can't recognise every secret**, so one of an unusual shape can end up in Keyholder's database and
-backups. Keyholder keeps summaries for 90 days, and their hashes for good.
+programs, their arguments up to 1,000 characters, how often each ran, and the names and sizes of files used in lent
+folders. From the arguments it first removes what looks like a password, a key or a token. **It can't recognise every
+secret**, so one of an unusual shape can end up in Keyholder's database and backups, and so can one in a file's name.
+Keyholder keeps summaries for 90 days, and their hashes for good.
 
 **If recording stops, no root command starts and every lent folder closes.** The helper tests it every 30 seconds and
 before each run, by starting a harmless program as the AI's account and looking for the record of it. Keyholder alerts

@@ -2,12 +2,10 @@
 
 use kh_hostd::console::Console;
 use kh_hostd::daemon::{self, Place};
-use kh_hostd::folders::keeper::NoWatch;
 use kh_hostd::run::Runner;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 const USAGE: &str = "\
 kh-hostd: runs what the owner approved as root, for an AI that has no root itself
@@ -43,7 +41,7 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let place = Place::installed()?;
     if let ["serve"] = args {
-        daemon::serve(&place, Runner::here()?, Arc::new(NoWatch))?;
+        daemon::serve(&place, Runner::here()?)?;
         return Ok(ExitCode::FAILURE);
     }
     let mut c = Console {

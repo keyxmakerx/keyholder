@@ -12,23 +12,18 @@ mod helper;
 
 use common::{World, world};
 use helper::{Cgroups, copy, safe_dir, script};
-use kh_core::id::FolderLoanId;
-use kh_core::root::folder::FolderDoc;
 use kh_hostd::console::{Console, Stopped};
 use kh_hostd::daemon::{Place, serve};
-use kh_hostd::folders::keeper::Watch;
 use kh_hostd::run::Runner;
 use kh_hostd::trust::Trust;
 use kh_noleak::{Harness, Shape};
 use serde_json::{Value, json};
 use std::fs::{self, Permissions};
-use std::io::{self, Cursor};
-use std::os::fd::OwnedFd;
+use std::io::Cursor;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
 use std::time::Duration;
 
 const NOBODY: u32 = 65534;
@@ -94,22 +89,6 @@ impl Agent {
             .gid(NOBODY)
             .stdin(Stdio::null());
         tokio::task::spawn_blocking(move || c.output().unwrap())
-    }
-}
-
-/// Lets folders be lent without a record of what is done in them. That record has its own test.
-#[derive(Debug)]
-struct Unwatched;
-
-impl Watch for Unwatched {
-    fn watch(&self, _: &FolderDoc, _: &OwnedFd) -> io::Result<()> {
-        Ok(())
-    }
-    fn settle(&self, _: FolderLoanId) -> io::Result<()> {
-        Ok(())
-    }
-    fn unwatch(&self, _: FolderLoanId) -> io::Result<()> {
-        Ok(())
     }
 }
 
@@ -312,8 +291,9 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         starter: dir.path().join("kh-hostd"),
     };
     let service = place.clone();
-    std::thread::spawn(move || serve(&service, runner, Arc::new(Unwatched)).unwrap());
-    while !place.socket.exists() {
+    std::thread::spawn(move || serve(&service, runner).unwrap());
+    // A program of the AI's from before the first look counts as not recorded, so the AI comes after it.
+    while !(place.socket.exists() && place.recording().boot.exists()) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
@@ -406,6 +386,31 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "listen 80\n");
 
     lend(&mut w, &mut h, &agent, sams.path()).await;
+    // What was done with the files is with Keyholder, and what they held is on this machine.
+    let used: Vec<(String, String, Option<String>)> = loop {
+        let rows = sqlx::query_as(
+            "SELECT action, path, account FROM activity_files WHERE identity_id IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(w.store.pool())
+        .await
+        .unwrap();
+        if !rows.is_empty() {
+            break rows;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    for (action, path) in [("read", "notes"), ("created", "new")] {
+        let row = (
+            action.to_owned(),
+            path.to_owned(),
+            Some("nobody".to_owned()),
+        );
+        assert!(used.contains(&row), "{row:?}: {used:?}");
+    }
+    assert!(
+        used.iter().all(|(.., account)| account.is_some()),
+        "{used:?}"
+    );
 
     // The task again, now that the owner has taken everything away: it applies at once, with no console.
     let none = json!({ "accounts": {}, "tasks": {}, "alarms": [] });

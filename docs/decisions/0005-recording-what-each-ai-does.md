@@ -36,7 +36,7 @@ An audit daemon (`auditd`) must be installed and running. The helper doesn't rep
 | `execve` and `execveat` that succeed, 64-bit and 32-bit, by the account's **uid** | everything started as the account, also from cron, a service or a user namespace |
 | the same by its **login uid** | what a login of the account starts after it became another user |
 | the same by the account's ranges in `/etc/subuid` | containers without root, which run under other uids |
-| any access under a lent folder, by the same three | reads, writes, renames, deletes, changes of mode |
+| any access under a lent folder that succeeds, by the same three | reads, writes, renames, deletes, changes of mode |
 | file calls made through `io_uring`, by uid | a second layer only. `io_uring` has to be off for the account; see "When recording stops" |
 
 **Root runs too.** The helper sets the login uid of a run it starts to the account that asked. The programs that an
@@ -67,8 +67,19 @@ It opens files relative to the folder's handle, with no links and no other file 
 on a pipe or device.
 
 Copies are kept once per content, so before and after are two hashes. What changed is worked out only when the owner
-asks. A folder with more than 50,000 files, or more than 1 GiB of text to copy, can still be lent. The card then says
-that changes are listed by name and size only.
+asks. A folder with more than 50,000 files, or more than 4 GiB to read at the first look, can still be lent. Changes in
+it are then found by name, size and time only, with no hashes and no copies. One loan keeps at most 1 GiB of copies, and
+loans that are over keep 2 GiB together, the newest first.
+
+Before it judges a difference, the helper starts its test program and waits for the record of it. Records come in order,
+so by then it has read all that explain the difference.
+
+A program can write to a file long after it opened it, and only the opening leaves a record. If the file was looked at
+in between, such a change shows as "not known by whom". At the end of the loan, every file that the AI opened for
+writing is read again, since a memory map can change a file without moving its times.
+
+If the owner moves a lent folder and the kernel loses the rule for it, the rule can't be made again. Then recording
+stops, as below, until that loan is over.
 
 ## What is kept where
 
@@ -83,16 +94,20 @@ that changes are listed by name and size only.
   leaves the machine: secret-looking flags and the value after them, `name=value` pairs, passwords in URLs,
   authorization headers and long random strings. It can't recognise every secret. The page says so.
 - **Keyholder gets no hash of a single file**, since the hash of a short secret can be guessed.
-- **Batches.** The helper sends a numbered batch at most once a minute, with up to 500 commands and 500 file actions.
-  Repeats are counted, not listed. What doesn't fit is given as a number, and is on the machine. A mark in the
-  machine's record says where each batch ends, so after a restart nothing is missing and no number is used twice.
+- **The same again.** A file that the same program uses in the same way again within a batch is written down once, in
+  both records. Otherwise reading one file over and over could push everything else out of the 2 GiB. The batch says how
+  often. Looking into a folder, or at a file's size and attributes, isn't recorded at all.
+- **Batches.** The helper sends a numbered batch at most once a minute, with up to 500 commands and 500 file actions, of
+  which at most 250 are reads. Repeats are counted, not listed. What doesn't fit is given as a number, and is on the
+  machine. A mark in the machine's record says where each batch ends, so after a restart nothing is missing and no
+  number is used twice.
 - **The event log** gets one `activity.recorded` event per batch, with the counts, the SHA-256 of what Keyholder
   stored and the SHA-256 of the machine's full record for that batch, which starts with a random number. Neither copy
   can be changed later without it showing. The rows themselves are in tables that can be emptied after 90 days.
 - **Keyholder unreachable:** batches wait on disk. After an hour with one undelivered, recording counts as stopped.
   Once 500 wait, no new one is closed: the last one goes on, and counts what it can't list.
-- Nothing here is ever returned to an agent. The no-leak suite gets a marker value in an argument, a file's name and a
-  file's contents.
+- Nothing here is ever returned to an agent. The no-leak suite gets a marker value in an argument and in a file's
+  contents.
 
 ## When recording stops
 
@@ -186,7 +201,7 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0060 recording state of a machine, 0061 batches and their rows |
+| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions |
 | Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown` |
 | Step-ups | `activity.gap_seen`, `activity.show` |
 | Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch). Both only with the machine's `khh_` token |
@@ -209,6 +224,8 @@ still need to read every file in lent folders, so it would add a boundary with l
 - **It records, it doesn't prevent.** What the account may do by itself, it still may.
 - **What happens inside a program.** `python3 x.py` is one line. What the script did shows only as the programs it
   starts and the files it touches in a lent folder. Files elsewhere, and network traffic, aren't recorded.
+- **A try that was refused.** Only what succeeds is recorded. `cat .env` on a file that was left out of a loan shows as
+  the command, not as a try to read that file, and a script that tries the same shows only as the script.
 - **Work handed to another account or machine**, over SSH or through a service that acts for the AI.
 - **Between two looks.** A file that is changed twice within two seconds shows as one change. A stop is noticed within
   30 seconds at most, and what was done in a lent folder in that time shows in the next walk, but reads may not.
@@ -241,6 +258,7 @@ Tested on Ubuntu 24.04 with auditd 3.1.2 and Linux 6.18 on 2026-12-22:
 | Delete every rule with `auditctl -D`, as Ubuntu's rules file does when `auditd` starts | the helper puts its rules back at its next check. A restart of the service itself was not tried |
 | Stop `auditd` | the rules stay, and the kernel shows no daemon connected |
 | 150,000 opens as fast as possible, with a slow reader | the reader's socket reported losses (`ENOBUFS`), while the kernel's own count stayed 0. Both have to be watched |
+| The helper's own reader, with 100,000 opens and then 100,000 new files as fast as possible in a watched folder | 3.4 s and 3.0 s, nothing lost, and the last look took 2.5 s |
 | The same opens outside the watched folder | 0.14 s, against 5.1 s inside |
 | Rename the watched folder, then delete it | still recorded after the rename. The rule went away with the folder |
 
@@ -267,3 +285,7 @@ Each step is its own pull request, with its part of the threat model:
 4. Folder watching and copies, together with folder access.
 5. "Show what changed", and the owner's passkey after lost records.
 6. The installer's check for `auditd`, and the documentation. `doctor` grows with each step.
+
+For 0.2.0-beta.4:
+
+- Record refused tries in lent folders, especially of files that were left out.

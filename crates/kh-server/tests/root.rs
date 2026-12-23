@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use kh_core::activity::{Batch, Ran};
+use kh_core::activity::{Batch, FileAction, Ran, Touched};
 use kh_core::id::IdentityId;
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::Terms;
@@ -603,6 +603,8 @@ fn batch(number: u64, ran: &[Ran]) -> Batch {
         to: 2_000,
         ran: ran.to_vec(),
         more: 3,
+        files: Vec::new(),
+        more_files: 0,
         record_sha256: "0a".repeat(32),
     }
 }
@@ -1167,6 +1169,82 @@ async fn a_new_passkey_is_vouched_for_by_an_older_one() {
     let list = w.page("/machines").await;
     at(&list, "sudo kh-hostd trust accept");
     assert!(!list.contains("data-passkey="));
+}
+
+#[tokio::test]
+async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    w.sign_policy(&m, false).await;
+    let section = m.section().await.unwrap();
+    let doc = m.folder(&section, "agent", "/srv/projects/site").unwrap();
+    let body = json!({ "folder": doc.text(), "reason": WHY });
+    m.api
+        .post("/api/v1/root/folders", &body)
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let now = u64::try_from(kh_store::now_ms()).unwrap();
+    let used = |action, path: &str, account: Option<&str>| Touched {
+        at: now,
+        times: 1,
+        account: account.map(str::to_owned),
+        loan: doc.id,
+        action,
+        path: path.to_owned(),
+        to: (action == FileAction::Renamed).then(|| "b.txt".to_owned()),
+        program: account.map_or("", |_| "/usr/bin/sed").to_owned(),
+        size: Some(43_000),
+        cut: false,
+        root: false,
+    };
+    let mut b = batch(1, &[]);
+    (b.from, b.to, b.more, b.more_files) = (now, now, 0, 9);
+    b.files = vec![
+        used(FileAction::Renamed, "a.txt", Some("agent")),
+        used(FileAction::Written, "<b>x</b>", Some("agent")),
+        used(FileAction::Written, "theirs", None),
+        used(FileAction::Unchecked, "", None),
+        Touched {
+            loan: kh_core::id::FolderLoanId::from_parts(7, [7; 10]).unwrap(),
+            ..used(FileAction::Read, "of-no-loan", Some("agent"))
+        },
+    ];
+    m.api
+        .post("/api/v1/root/activity", &serde_json::to_value(&b).unwrap())
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    let page = w.page(&format!("/identities/{}/timeline", w.bot)).await;
+    at(
+        &page,
+        "/srv/projects/site/a.txt to /srv/projects/site/b.txt",
+    );
+    at(&page, "/srv/projects/site/&#60;b&#62;x&#60;/b&#62;");
+    at(&page, "with /usr/bin/sed, 43 KB afterwards");
+    at(&page, "File changed by someone else, or not known by whom");
+    at(&page, "The folder wasn&#39;t where it was");
+    at(&page, "9 more uses of files than could be listed");
+    at(&page, &format!("/folders/{}", doc.id));
+    assert!(!page.contains("of-no-loan"));
+    let data: String =
+        sqlx::query_scalar("SELECT data FROM events WHERE kind = 'activity.recorded'")
+            .fetch_one(w.store.pool())
+            .await
+            .unwrap();
+    let data: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(
+        (&data["files"], &data["more_files"]),
+        (&json!(5), &json!(9))
+    );
+    for sql in [
+        "DELETE FROM activity_files",
+        "UPDATE activity_files SET path = ''",
+    ] {
+        sqlx::query(sql).execute(w.store.pool()).await.unwrap_err();
+    }
 }
 
 #[tokio::test]

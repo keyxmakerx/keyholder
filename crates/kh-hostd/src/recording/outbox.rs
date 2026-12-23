@@ -5,17 +5,20 @@
 //! are put into a batch again. A batch is only sent once its mark is in the log.
 
 use super::Account;
+use super::files::{Deed, Found};
 use super::log::{Line, Log, now_ms};
 use super::parse::{Event, KEY_RING};
 use crate::program::hex;
 use crate::records;
 use crate::service::random;
-use kh_core::activity::{Batch, MAX_ROWS, MAX_ROWS_BYTES, Ran};
+use kh_core::activity::{
+    Batch, FileAction, MAX_FILES_BYTES, MAX_ROWS, MAX_ROWS_BYTES, Ran, Touched,
+};
 use kh_core::id::HostId;
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::os::unix::fs::DirBuilderExt;
@@ -26,6 +29,10 @@ use std::time::{Duration, Instant, SystemTime};
 const EVERY: Duration = Duration::from_secs(60);
 /// How many batches may wait. After that the last one is added to until there is room.
 const MOST: usize = 500;
+/// How many of a batch's files may only have been read, so that reading can't crowd out changes.
+const MOST_READ: usize = MAX_ROWS / 2;
+/// How many different things done with files one batch remembers, to write each of them once.
+const MOST_KNOWN: usize = 50_000;
 
 /// Kept beside the batches, for when the log's last mark was removed with an old file.
 #[derive(Debug, Serialize, Deserialize)]
@@ -44,6 +51,57 @@ struct Open {
     ran: Vec<Ran>,
     bytes: usize,
     more: u64,
+    files: Vec<Touched>,
+    files_bytes: usize,
+    files_read: usize,
+    more_files: u64,
+    /// The place in `files` of what was done already, or `None` if there was no room for it.
+    known: HashMap<Deed, Option<usize>>,
+}
+
+impl Open {
+    fn new(at: u64) -> Self {
+        Self {
+            since: Instant::now(),
+            from: at,
+            to: at,
+            ran: Vec::new(),
+            bytes: 0,
+            more: 0,
+            files: Vec::new(),
+            files_bytes: 0,
+            files_read: 0,
+            more_files: 0,
+            known: HashMap::new(),
+        }
+    }
+
+    fn reach(&mut self, at: u64) {
+        self.from = self.from.min(at);
+        self.to = self.to.max(at);
+    }
+
+    /// Lists something that was done with a file. Returns its place, if there was room.
+    fn list(&mut self, t: Touched) -> Option<usize> {
+        let t = t.fit();
+        if let Some(i) = self.files.iter().position(|x| x.same(&t)) {
+            self.files[i].times = self.files[i].times.saturating_add(1);
+            return Some(i);
+        }
+        let bytes = serde_json::to_vec(&t).map_or(usize::MAX, |v| v.len() + 1);
+        let read = t.action == FileAction::Read;
+        if self.files.len() >= MAX_ROWS
+            || self.files_bytes.saturating_add(bytes) > MAX_FILES_BYTES
+            || (read && self.files_read >= MOST_READ)
+        {
+            self.more_files += 1;
+            return None;
+        }
+        self.files_read += usize::from(read);
+        self.files_bytes += bytes;
+        self.files.push(t);
+        Some(self.files.len() - 1)
+    }
 }
 
 /// The number that a batch's record starts with, and the hash of it so far.
@@ -109,35 +167,38 @@ fn mark(line: &[u8]) -> Option<(HostId, u64)> {
     (m.what == "batch").then_some((m.host, m.number))
 }
 
-/// An event, if this line is one.
-fn did(line: &[u8]) -> Option<Event> {
+/// What a line says that goes into a batch.
+enum Old {
+    Did(Event),
+    File(Deed),
+    Found(Found),
+}
+
+fn old(line: &[u8]) -> Option<Old> {
     let mut v: serde_json::Value = serde_json::from_slice(line).ok()?;
     let what = v.as_object_mut()?.remove("what")?;
-    if what != "did" {
-        return None;
+    match what.as_str()? {
+        "did" => serde_json::from_value(v).ok().map(Old::Did),
+        "file" => serde_json::from_value(v).ok().map(Old::File),
+        "found" => serde_json::from_value(v).ok().map(Old::Found),
+        _ => None,
     }
-    serde_json::from_value(v).ok()
+}
+
+/// Whose an event is: whoever logged in, since a root command of the account runs as another.
+fn whose(accounts: &[Account], auid: u32, uid: u32) -> Option<&Account> {
+    accounts
+        .iter()
+        .find(|a| a.uid == auid)
+        .or_else(|| accounts.iter().find(|a| a.has_uid(uid)))
 }
 
 impl To {
     /// Adds one event to the batch.
     fn count(&mut self, e: &Event, accounts: &[Account]) {
-        let o = self.open.get_or_insert_with(|| Open {
-            since: Instant::now(),
-            from: e.at,
-            to: e.at,
-            ran: Vec::new(),
-            bytes: 0,
-            more: 0,
-        });
-        o.from = o.from.min(e.at);
-        o.to = o.to.max(e.at);
-        // Whoever logged in, since a root command of the account runs as another.
-        let whose = accounts
-            .iter()
-            .find(|a| a.uid == e.auid)
-            .or_else(|| accounts.iter().find(|a| a.has_uid(e.uid)));
-        let Some(a) = whose else {
+        let o = self.open.get_or_insert_with(|| Open::new(e.at));
+        o.reach(e.at);
+        let Some(a) = whose(accounts, e.auid, e.uid) else {
             o.more += 1;
             return;
         };
@@ -162,6 +223,84 @@ impl To {
         o.bytes += bytes;
         o.ran.push(r);
     }
+
+    /// Whether the same was done in this batch already, and counts it then.
+    fn again(&mut self, d: &Deed) -> bool {
+        let Some(o) = &mut self.open else {
+            return false;
+        };
+        let Some(at) = o.known.get(&same(d)) else {
+            return false;
+        };
+        match at {
+            Some(i) => o.files[*i].times = o.files[*i].times.saturating_add(1),
+            None => o.more_files += 1,
+        }
+        o.reach(d.at);
+        true
+    }
+
+    /// Adds something that was done with a file.
+    fn file(&mut self, d: &Deed, accounts: &[Account]) {
+        let o = self.open.get_or_insert_with(|| Open::new(d.at));
+        o.reach(d.at);
+        let at = o.list(Touched {
+            at: d.at,
+            times: 1,
+            account: whose(accounts, d.auid, d.uid).map(|a| a.name.clone()),
+            loan: d.loan,
+            action: d.action,
+            path: d.path.clone(),
+            to: d.to.clone(),
+            program: d.program.clone(),
+            size: None,
+            cut: d.cut,
+            root: d.uid == 0 || d.euid == 0,
+        });
+        if o.known.len() < MOST_KNOWN {
+            o.known.insert(same(d), at);
+        }
+    }
+
+    /// Adds what a look found. If a record explains it, that has a row already, which only gets the size.
+    fn found(&mut self, f: &Found) {
+        let size = f.now.as_ref().map(|c| c.size);
+        if f.program.is_some() {
+            let rows = self.open.iter_mut().flat_map(|o| &mut o.files);
+            for r in rows.filter(|r| r.loan == f.loan && r.path == f.path) {
+                if matches!(r.action, FileAction::Created | FileAction::Written) {
+                    r.size = size;
+                }
+            }
+            return;
+        }
+        let o = self.open.get_or_insert_with(|| Open::new(f.at));
+        o.reach(f.at);
+        o.list(Touched {
+            at: f.at,
+            times: 1,
+            account: None,
+            loan: f.loan,
+            action: f.action,
+            path: f.path.clone(),
+            to: None,
+            program: String::new(),
+            size,
+            cut: false,
+            root: false,
+        });
+    }
+}
+
+/// What tells one thing from another, without the time and the process.
+fn same(d: &Deed) -> Deed {
+    Deed {
+        at: 0,
+        serial: 0,
+        pid: 0,
+        ppid: 0,
+        ..d.clone()
+    }
 }
 
 impl Outbox {
@@ -184,7 +323,7 @@ impl Outbox {
         })
     }
 
-    fn file(&self, number: u64) -> PathBuf {
+    fn waits_at(&self, number: u64) -> PathBuf {
         self.dir.join("out").join(format!("{number}.json"))
     }
 
@@ -210,11 +349,26 @@ impl Outbox {
         let text = self.log.add(line)?;
         if let Some(to) = &mut self.to {
             to.sum.hash.update(&text);
-            if let Line::Did(e) = line {
-                to.count(e, &self.accounts);
+            match line {
+                Line::Did(e) => to.count(e, &self.accounts),
+                Line::File(d) => to.file(d, &self.accounts),
+                Line::Found(f) => to.found(f),
+                _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Adds something that was done with a file, or counts it if the same was done in this batch before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::add`].
+    pub fn file(&mut self, d: &Deed) -> io::Result<()> {
+        if self.to.as_mut().is_some_and(|t| t.again(d)) {
+            return Ok(());
+        }
+        self.add(&Line::File(d))
     }
 
     /// Puts everything on the disk, and closes a batch that is due. Returns whether it closed one.
@@ -253,10 +407,12 @@ impl Outbox {
             to: o.to,
             ran: o.ran,
             more: o.more,
+            files: o.files,
+            more_files: o.more_files,
             record_sha256: hex(&sum.hash.finalize()),
         };
         self.log.sync()?;
-        let path = self.file(number);
+        let path = self.waits_at(number);
         let done = records::replace(&path, &serde_json::to_vec(&batch)?)
             .and_then(|()| self.mark(host, number, &sum.salt, &batch.record_sha256));
         if let Err(e) = done {
@@ -354,8 +510,11 @@ impl Outbox {
                     continue;
                 }
                 to.sum.hash.update(&l);
-                if let Some(e) = did(&l) {
-                    to.count(&e, &self.accounts);
+                match old(&l) {
+                    Some(Old::Did(e)) => to.count(&e, &self.accounts),
+                    Some(Old::File(d)) => to.file(&d, &self.accounts),
+                    Some(Old::Found(f)) => to.found(&f),
+                    None => {}
                 }
             }
         }
@@ -392,7 +551,7 @@ impl Outbox {
         let Some((n, _)) = first else {
             return Ok(None);
         };
-        let f: File = records::open(&self.file(*n), OFlags::RDONLY)?;
+        let f: File = records::open(&self.waits_at(*n), OFlags::RDONLY)?;
         Ok(Some(serde_json::from_reader(BufReader::new(f))?))
     }
 
@@ -402,7 +561,7 @@ impl Outbox {
     ///
     /// It can't be removed. Then it is sent again, which does no harm.
     pub fn delivered(&mut self, host: HostId, number: u64) -> io::Result<()> {
-        let path = self.file(number);
+        let path = self.waits_at(number);
         if let Some(to) = self.to.as_mut().filter(|t| t.host == host)
             && to.waiting.front().is_some_and(|(n, _)| *n == number)
         {
@@ -517,6 +676,83 @@ mod tests {
         assert_eq!(b.ran[0].times, 2);
         let (made, noted) = from_the_log(d.path(), 1);
         assert_eq!((&made, &noted), (&b.record_sha256, &b.record_sha256));
+    }
+
+    fn deed(at: u64, action: FileAction, path: &str) -> Deed {
+        Deed {
+            at,
+            serial: at,
+            loan: kh_core::id::FolderLoanId::from_parts(1, [1; 10]).unwrap(),
+            action,
+            path: path.to_owned(),
+            to: None,
+            program: "/bin/x".to_owned(),
+            pid: 1,
+            ppid: 1,
+            auid: u32::MAX,
+            uid: 1001,
+            euid: 1001,
+            cut: false,
+        }
+    }
+
+    fn found(path: &str, size: u64, program: Option<&str>) -> Found {
+        Found {
+            at: 9,
+            loan: kh_core::id::FolderLoanId::from_parts(1, [1; 10]).unwrap(),
+            action: FileAction::Written,
+            path: path.to_owned(),
+            was: None,
+            now: Some(super::super::files::Content {
+                size,
+                sha256: Some("only-on-this-machine".to_owned()),
+                copy: true,
+            }),
+            program: program.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn uses_of_files_are_written_once_and_counted_and_reading_leaves_room() {
+        let d = tempfile::tempdir().unwrap();
+        let mut o = open(d.path(), 1);
+        for i in 0..400 {
+            for _ in 0..2 {
+                o.file(&deed(1, FileAction::Read, &format!("r{i}")))
+                    .unwrap();
+            }
+        }
+        for at in 2..5 {
+            o.file(&deed(at, FileAction::Written, "w")).unwrap();
+        }
+        o.add(&Line::Found(&found("w", 7, Some("/bin/x")))).unwrap();
+        o.add(&Line::Found(&found("theirs", 8, None))).unwrap();
+        o.log.sync().unwrap();
+        // It ends here, and goes on from the log.
+        drop(o);
+        let mut o = open(d.path(), 1);
+        o.close().unwrap();
+        let sent = all(&mut o, 1);
+        let b = &sent[0];
+        let row = |p: &str| b.files.iter().find(|f| f.path == p).unwrap();
+        assert_eq!(b.files.len(), MOST_READ + 2);
+        // After a restart, only what was written down counts.
+        assert_eq!((b.more_files, row("r0").times), (400 - 250, 1));
+        assert_eq!((row("w").times, row("w").size), (1, Some(7)));
+        assert_eq!(
+            (&row("theirs").account, row("theirs").size),
+            (&None, Some(8))
+        );
+        assert!(!serde_json::to_string(b).unwrap().contains("only-on"));
+        let (made, noted) = from_the_log(d.path(), 1);
+        assert_eq!((&made, &noted), (&b.record_sha256, &b.record_sha256));
+
+        for at in 2..5 {
+            o.file(&deed(at, FileAction::Written, "w")).unwrap();
+        }
+        o.close().unwrap();
+        let sent = all(&mut o, 1);
+        assert_eq!((sent[0].files[0].times, sent[0].to), (3, 4));
     }
 
     #[test]

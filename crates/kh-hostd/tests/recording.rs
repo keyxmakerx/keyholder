@@ -8,11 +8,19 @@
 mod common;
 
 use common::{Key, ORIGIN, copy, host, root, safe_dir};
+use kh_core::activity::{FileAction, Touched};
+use kh_core::id::{FolderLoanId, IdentityId};
+use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
+use kh_hostd::folders::keeper::Watch;
+use kh_hostd::folders::walk::open_real;
+use kh_hostd::recording::files::Files;
 use kh_hostd::recording::kernel::{Control, Heard, Listener};
 use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, resume, x32};
 use kh_hostd::trust::{Trust, TrustFile};
 use kh_proof::enrol::Answer;
-use std::fs;
+use std::collections::BTreeSet;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -97,6 +105,224 @@ fn recorded(dir: &Path, last: &str) -> serde_json::Value {
     }
 }
 
+fn lent(path: &Path, id: u8) -> FolderDoc {
+    let m = fs::metadata(path).unwrap();
+    FolderDoc {
+        v: FOLDER_VERSION,
+        id: FolderLoanId::from_parts(1, [id; 10]).unwrap(),
+        host: host(1),
+        nonce: String::new(),
+        account: AGENT.0.to_owned(),
+        uid: AGENT.1,
+        identity: IdentityId::from_parts(1, [1; 10]).unwrap(),
+        serial: 1,
+        path: path.to_str().unwrap().to_owned(),
+        dev: m.dev(),
+        inode: m.ino(),
+        owner: "root".to_owned(),
+        write: true,
+        minutes: 60,
+        files: 9,
+        folders: 2,
+        bytes: 0,
+        largest: Vec::new(),
+        left_out: Listed::default(),
+        included: BTreeSet::new(),
+        git: false,
+        starts_programs: Listed::default(),
+        already_open: false,
+    }
+}
+
+/// What the lines say was done, with who did it.
+fn rows(r: &Recorder) -> Vec<Touched> {
+    r.settle().unwrap();
+    let mut all = Vec::new();
+    while let Some(b) = r.unsent(host(1)).unwrap() {
+        b.check().unwrap();
+        r.delivered(host(1), b.number).unwrap();
+        all.extend(b.files);
+    }
+    all
+}
+
+fn in_a_lent_folder(r: &Recorder, files: &Files, log: &Path) {
+    use FileAction::{Created, Deleted, Read, Renamed, Rights, Written};
+    let site = tempfile::Builder::new()
+        .prefix("kh-lent-")
+        .tempdir_in("/srv")
+        .unwrap();
+    let at = |p: &str| site.path().join(p);
+    let put = |p: &str, text: &str| {
+        fs::write(at(p), text).unwrap();
+        fs::set_permissions(at(p), Permissions::from_mode(0o666)).unwrap();
+    };
+    fs::create_dir(at("sub")).unwrap();
+    for d in ["", "sub"] {
+        fs::set_permissions(at(d), Permissions::from_mode(0o777)).unwrap();
+    }
+    for p in ["read", "edited", "saved", "moved", "gone", "theirs", "mode"] {
+        put(p, &format!("{p} before\n"));
+    }
+    put(".env", "TOKEN=hunter2-before\n");
+    put("sub/inner", "inner\n");
+    let doc = lent(site.path(), 1);
+    let top = open_real(&doc.path).unwrap();
+    files.watch(&doc, &top).unwrap();
+    // The first look must not count as what the AI did, nor anything that others only read.
+    fs::read(at("read")).unwrap();
+    assert_eq!(rows(r), []);
+
+    let here = format!("cd {}; ", doc.path);
+    as_agent(&format!(
+        "{here} cat read read > /dev/null; echo more >> edited; echo new > new; echo b > sub/.tmp; \
+         echo saved again > .s; mv .s saved; mv moved sub/moved; mv sub deep; echo x >> deep/inner; rm gone; \
+         chmod 600 new; echo T=hunter2-after > .env; ls -l > /dev/null; echo t > short; rm short; \
+         ln -s /etc/passwd link; mkdir made; cat /etc/passwd > /dev/null",
+    ));
+    fs::write(at("theirs"), "theirs after\n").unwrap();
+    // Looks at everything right away.
+    files.watch(&doc, &top).unwrap();
+    files.settle(doc.id).unwrap();
+    let all = rows(r);
+    let has = |a: FileAction, p: &str| {
+        let hits: Vec<_> = all
+            .iter()
+            .filter(|t| t.action == a && t.path == p)
+            .collect();
+        assert_eq!(hits.len(), 1, "{a:?} {p}: {all:#?}");
+        hits[0]
+    };
+    for (a, p) in [
+        (Read, "read"),
+        (Written, "edited"),
+        (Created, "new"),
+        (Created, "sub/.tmp"),
+        (Created, ".s"),
+        (Written, "deep/inner"),
+        (Deleted, "gone"),
+        (Rights, "new"),
+        (Written, ".env"),
+        (Created, "short"),
+        (Deleted, "short"),
+        (Created, "link"),
+        (Created, "made"),
+    ] {
+        let t = has(a, p);
+        assert_eq!(t.account.as_deref(), Some("nobody"), "{t:?}");
+        assert!(t.program.starts_with("/usr/"), "{t:?}");
+    }
+    assert_eq!(has(Written, "edited").size, Some(19));
+    assert_eq!(has(Renamed, ".s").to.as_deref(), Some("saved"));
+    assert_eq!(has(Renamed, "moved").to.as_deref(), Some("sub/moved"));
+    assert_eq!(has(Renamed, "sub").to.as_deref(), Some("deep"));
+    // Nobody recorded this one, so it isn't put down to the AI.
+    let t = has(Written, "theirs");
+    assert_eq!((&t.account, t.program.as_str()), (&None, ""));
+    assert_eq!(all.iter().filter(|t| t.account.is_none()).count(), 1);
+
+    // On this machine: what changed, with the text before and after, but not of a file that looks like a secret.
+    let own = log.parent().unwrap().join("files").join(doc.id.to_string());
+    let changes = fs::read_to_string(own.join("changes")).unwrap();
+    let change = |p: &str| -> serde_json::Value {
+        changes
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .find(|c| c["path"] == p)
+            .unwrap_or_else(|| panic!("{p}: {changes}"))
+    };
+    let text = |c: &serde_json::Value| {
+        fs::read_to_string(own.join("copies").join(c["sha256"].as_str().unwrap())).unwrap()
+    };
+    for (p, was, now) in [
+        ("edited", "edited before\n", "edited before\nmore\n"),
+        ("saved", "saved before\n", "saved again\n"),
+        ("theirs", "theirs before\n", "theirs after\n"),
+    ] {
+        let c = change(p);
+        assert_eq!(
+            (text(&c["was"]).as_str(), text(&c["now"]).as_str()),
+            (was, now)
+        );
+    }
+    assert_eq!(text(&change("gone")["was"]), "gone before\n");
+    let env = change(".env");
+    assert_eq!(
+        (&env["was"]["copy"], &env["now"]["copy"]),
+        (&false.into(), &false.into())
+    );
+    files.unwatch(doc.id).unwrap();
+    let copies: Vec<String> = fs::read_dir(own.join("copies"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert!(!copies.iter().any(|c| c.contains("hunter2")));
+    // Nothing is kept of what didn't change.
+    assert!(!copies.iter().any(|c| c == "read before\n"));
+    assert!(!own.join("index").exists());
+
+    // A program that writes long after it opened the file: no record says when. The next look finds it.
+    let doc = lent(site.path(), 2);
+    files.watch(&doc, &top).unwrap();
+    let mut late = Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!("{here} exec 3>>edited; read x; echo late >&3"),
+        ])
+        .uid(AGENT.1)
+        .gid(AGENT.1)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let opened = Instant::now();
+    while !rows(r)
+        .iter()
+        .any(|t| t.action == Written && t.path == "edited" && t.account.is_some())
+    {
+        assert!(opened.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    files.settle(doc.id).unwrap();
+    assert_eq!(rows(r), []);
+    drop(late.stdin.take());
+    assert!(late.wait().unwrap().success());
+    files.settle(doc.id).unwrap();
+    let all = rows(r);
+    assert_eq!((all.len(), all[0].path.as_str()), (1, "edited"), "{all:?}");
+    assert_eq!((all[0].action, &all[0].account), (Written, &None));
+
+    // As after a crash: another recorder finds what was changed meanwhile.
+    let again = Files::new(log.parent().unwrap().join("files"), "/run/keyholder".into());
+    fs::write(at("read"), "read after\n").unwrap();
+    assert!(again.settle(doc.id).is_err(), "nobody records yet");
+    drop(again);
+    files.settle(doc.id).unwrap();
+    let all = rows(r);
+    assert_eq!((all.len(), all[0].path.as_str()), (1, "read"), "{all:?}");
+    files.unwatch(doc.id).unwrap();
+    files.unwatch(doc.id).unwrap();
+
+    // Work as heavy as an install must not lose anything.
+    let doc = lent(site.path(), 3);
+    files.watch(&doc, &top).unwrap();
+    as_agent(&format!(
+        "{here} mkdir many; cd many; i=0; while [ $i -lt 3000 ]; do echo $i > $i; mv $i a$i; i=$((i+1)); done; \
+         cat a* > /dev/null; cat a* > /dev/null; rm -r ../many",
+    ));
+    r.ready("nobody").unwrap();
+    files.settle(doc.id).unwrap();
+    files.unwatch(doc.id).unwrap();
+    let mut many = 0;
+    while let Some(b) = r.unsent(host(1)).unwrap() {
+        b.check().unwrap();
+        assert!(b.files.iter().all(|f| f.account.is_some()), "{:?}", b.files);
+        many += b.more_files + b.files.iter().map(|f| u64::from(f.times)).sum::<u64>();
+        r.delivered(host(1), b.number).unwrap();
+    }
+    // Made, renamed, read twice and removed, and the folder itself made and removed.
+    assert_eq!(many, 3000 * 5 + 2);
+}
+
 #[test]
 fn what_the_account_does_is_recorded_or_nothing_may_start() {
     if !root() {
@@ -125,7 +351,8 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     };
     // The kernels that this runs on have x32 off or left out. One where it is on can't be used for this test.
     assert!(!x32::is_on(&places.probe).unwrap());
-    let r = Recorder::start(places.clone(), trust.clone()).unwrap();
+    let files = Files::new(dir.path().join("files"), "/run/keyholder".into());
+    let r = Recorder::start(places.clone(), trust.clone(), files.clone()).unwrap();
     assert_eq!(r.state(), Err(Stop::Starting));
     assert!(last_found(&places).unwrap().is_some());
 
@@ -166,6 +393,8 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     assert_eq!((root.account.as_str(), root.root), ("nobody", true));
     r.delivered(host(1), batch.number).unwrap();
     assert_eq!(r.unsent(host(1)).unwrap(), None);
+
+    in_a_lent_folder(&r, &files, &places.log);
 
     // Rules that hide things, in front of the helper's or for all new processes. The first is put right.
     {

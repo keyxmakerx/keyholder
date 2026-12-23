@@ -3,6 +3,7 @@
 //! The full record stays on the machine. Both sides use these types: the helper makes them so that they pass
 //! [`Batch::check`], and Keyholder checks them again, since it trusts no machine.
 
+use crate::id::FolderLoanId;
 use crate::redact::redact_args;
 use crate::root::shown::{check_line, shown};
 use serde::{Deserialize, Serialize};
@@ -13,10 +14,14 @@ use std::fmt::Write as _;
 pub const MAX_LINE: usize = 1000;
 /// The most characters of a program's path that leave the machine.
 pub const MAX_PROGRAM: usize = 300;
-/// The most programs one batch lists.
+/// The most characters of a file's path that leave the machine.
+pub const MAX_PATH: usize = 500;
+/// The most programs one batch lists, and the most things done with files.
 pub const MAX_ROWS: usize = 500;
-/// The most bytes of JSON for all rows of a batch.
-pub const MAX_ROWS_BYTES: usize = 400 * 1024;
+/// The most bytes of JSON for all programs of a batch.
+pub const MAX_ROWS_BYTES: usize = 250 * 1024;
+/// The most bytes of JSON for all things done with files.
+pub const MAX_FILES_BYTES: usize = 150 * 1024;
 /// How long Keyholder believes a machine's last word that recording works.
 pub const REPORT_COUNTS_MS: i64 = 5 * 60 * 1000;
 
@@ -229,6 +234,97 @@ impl Ran {
     }
 }
 
+/// What was done with a file in a lent folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAction {
+    /// Opened for reading.
+    Read,
+    /// Made.
+    Created,
+    /// Opened for writing, or found to be different.
+    Written,
+    /// Given another name.
+    Renamed,
+    /// Removed.
+    Deleted,
+    /// Its owner, mode or attributes were changed.
+    Rights,
+    /// Nothing is known: the folder couldn't be looked at.
+    Unchecked,
+}
+
+impl FileAction {
+    /// The name in the API and the database.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Created => "created",
+            Self::Written => "written",
+            Self::Renamed => "renamed",
+            Self::Deleted => "deleted",
+            Self::Rights => "rights",
+            Self::Unchecked => "unchecked",
+        }
+    }
+}
+
+/// One thing that was done with a file in a lent folder, or the same thing several times.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Touched {
+    /// When first, in Unix milliseconds.
+    pub at: u64,
+    /// How often in this batch.
+    pub times: u32,
+    /// The account, or `None` if no record says who it was.
+    pub account: Option<String>,
+    /// The loan.
+    pub loan: FolderLoanId,
+    /// What was done.
+    pub action: FileAction,
+    /// The file, from the lent folder. Empty for that folder itself.
+    pub path: String,
+    /// Its new name, if it was renamed.
+    pub to: Option<String>,
+    /// The program that did it. Empty if that isn't known.
+    pub program: String,
+    /// Its size afterwards, if that was looked at.
+    pub size: Option<u64>,
+    /// Whether something was left off.
+    pub cut: bool,
+    /// Whether root did it, for the account.
+    pub root: bool,
+}
+
+impl Touched {
+    /// Makes every text in it fit to be shown.
+    #[must_use]
+    pub fn fit(mut self) -> Self {
+        let texts = [
+            (Some(&mut self.path), MAX_PATH),
+            (self.to.as_mut(), MAX_PATH),
+            (Some(&mut self.program), MAX_PROGRAM),
+        ];
+        for (t, most) in texts {
+            if let Some(t) = t {
+                *t = visible(t);
+                self.cut |= cut(t, most);
+            }
+        }
+        self
+    }
+
+    /// Whether both are the same but for the time, the count and the size.
+    #[must_use]
+    pub fn same(&self, o: &Self) -> bool {
+        (self.loan, self.action, &self.path, &self.to, &self.program)
+            == (o.loan, o.action, &o.path, &o.to, &o.program)
+            && (&self.account, self.cut, self.root) == (&o.account, o.cut, o.root)
+    }
+}
+
 /// What the accounts of one machine did in about a minute.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -243,6 +339,10 @@ pub struct Batch {
     pub ran: Vec<Ran>,
     /// How many more starts there were than fit.
     pub more: u64,
+    /// What was done with files in lent folders.
+    pub files: Vec<Touched>,
+    /// How many more of those there were than fit.
+    pub more_files: u64,
     /// The SHA-256 of the machine's full record for it, in hex. That record starts with a random number, so nothing in
     /// it can be guessed from this.
     pub record_sha256: String,
@@ -279,8 +379,14 @@ impl Batch {
             self.from <= self.to && self.to <= LAST_MS,
             "the times are out of range",
         )?;
-        bad(self.more <= LAST_MS, "the count is out of range")?;
-        bad(self.ran.len() <= MAX_ROWS, "there are too many rows")?;
+        bad(
+            self.more <= LAST_MS && self.more_files <= LAST_MS,
+            "the count is out of range",
+        )?;
+        bad(
+            self.ran.len() <= MAX_ROWS && self.files.len() <= MAX_ROWS,
+            "there are too many rows",
+        )?;
         bad(
             self.record_sha256.len() == 64
                 && self
@@ -289,13 +395,32 @@ impl Batch {
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
             "a hash is 64 hex digits",
         )?;
+        let fits = |t: &str, most| t.chars().count() <= most && check_line(t).is_ok();
+        let name = |a: &str| {
+            bad(
+                !a.is_empty() && fits(a, 64),
+                "an account's name can't be shown",
+            )
+        };
+        for f in &self.files {
+            bad(
+                f.times >= 1 && f.at <= LAST_MS && f.size.is_none_or(|s| s <= LAST_MS),
+                "a row is out of range",
+            )?;
+            bad(
+                (f.action == FileAction::Renamed) == f.to.is_some(),
+                "only a renamed file has another name",
+            )?;
+            f.account.as_deref().map_or(Ok(()), name)?;
+            bad(fits(&f.program, MAX_PROGRAM), "a program can't be shown")?;
+            bad(
+                fits(&f.path, MAX_PATH) && f.to.as_ref().is_none_or(|t| fits(t, MAX_PATH)),
+                "a path can't be shown",
+            )?;
+        }
         for r in &self.ran {
             bad(r.times >= 1 && r.at <= LAST_MS, "a row is out of range")?;
-            let fits = |t: &str, most| t.chars().count() <= most && check_line(t).is_ok();
-            bad(
-                !r.account.is_empty() && fits(&r.account, 64),
-                "an account's name can't be shown",
-            )?;
+            name(&r.account)?;
             bad(fits(&r.program, MAX_PROGRAM), "a program can't be shown")?;
             bad(fits(&r.line, MAX_LINE), "arguments can't be shown")?;
         }
@@ -330,6 +455,8 @@ mod tests {
             to: 9,
             ran,
             more: 0,
+            files: Vec::new(),
+            more_files: 0,
             record_sha256: "0a".repeat(32),
         }
     }
@@ -383,6 +510,50 @@ mod tests {
         change(|b| b.ran[0].line = "x".repeat(MAX_LINE + 1));
         change(|b| b.ran[0].account.clear());
         change(|b| b.ran = vec![b.ran[0].clone(); MAX_ROWS + 1]);
+    }
+
+    #[test]
+    fn whatever_a_file_is_called_makes_a_row_that_passes() {
+        let row = |path: &str| {
+            Touched {
+                at: 1,
+                times: 1,
+                account: None,
+                loan: FolderLoanId::from_parts(1, [1; 10]).unwrap(),
+                action: FileAction::Renamed,
+                path: path.to_owned(),
+                to: Some(format!("{path}x")),
+                program: path.to_owned(),
+                size: Some(1),
+                cut: false,
+                root: false,
+            }
+            .fit()
+        };
+        let mut b = batch(Vec::new());
+        let long = "a/".repeat(900);
+        b.files = [
+            "",
+            " ",
+            "a\nb",
+            "\u{202e}gpj.exe",
+            "e\u{301}\u{301}\u{301}\u{301}",
+            &long,
+        ]
+        .map(row)
+        .into();
+        b.check().unwrap();
+        assert!(b.files[5].cut && !b.files[2].cut);
+        let change = |f: fn(&mut Touched)| {
+            let mut b = b.clone();
+            f(&mut b.files[2]);
+            b.check().unwrap_err();
+        };
+        change(|f| f.to = None);
+        change(|f| f.action = FileAction::Read);
+        change(|f| f.path = "a\nb".to_owned());
+        change(|f| f.account = Some(String::new()));
+        change(|f| f.times = 0);
     }
 
     #[test]

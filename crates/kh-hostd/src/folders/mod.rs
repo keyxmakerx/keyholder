@@ -171,7 +171,7 @@ pub struct Undo {
     freezer: Freezer,
 }
 
-fn private(dir: &Path) -> io::Result<()> {
+pub(crate) fn private(dir: &Path) -> io::Result<()> {
     match DirBuilder::new().mode(0o700).create(dir) {
         Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
         _ => {}
@@ -188,7 +188,7 @@ fn private(dir: &Path) -> io::Result<()> {
 }
 
 /// Lets a walk hold as many folders open as the machine allows.
-fn raise_limit() {
+pub(crate) fn raise_limit() {
     let l = getrlimit(Resource::Nofile);
     let most = Rlimit {
         current: l.maximum,

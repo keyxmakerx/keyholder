@@ -1,5 +1,5 @@
 //! What one AI did, from everything that Keyholder keeps: keys, requests through the broker, root commands, the
-//! programs its accounts started, and where nothing was recorded. Decision 0005.
+//! programs its accounts started, what was done with files in lent folders, and where nothing was recorded. Decision 0005.
 //!
 //! Much of the text here was chosen by the AI. The page shows it as text, with what can't be seen written out, and has
 //! no script.
@@ -32,6 +32,7 @@ const KINDS: &[(&str, &str)] = &[
     ("root", "Root commands"),
     ("folder", "Folders"),
     ("program", "Programs it started"),
+    ("file", "Files in lent folders"),
     ("gap", "Gaps in the recording"),
 ];
 
@@ -320,6 +321,96 @@ async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppR
     Ok(())
 }
 
+async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResult<()> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: i64,
+        at: i64,
+        times: i64,
+        account: Option<String>,
+        loan_id: String,
+        action: String,
+        path: String,
+        new_path: Option<String>,
+        program: String,
+        size: Option<i64>,
+        cut: bool,
+        as_root: bool,
+        folder: String,
+        machine: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT f.id, f.at, f.times, f.account, f.loan_id, f.action, f.path, f.new_path, f.program, f.size, f.cut,
+                f.as_root, r.path AS folder, h.name AS machine
+           FROM activity_files f JOIN hosts h ON h.id = f.host_id JOIN folder_requests r ON r.id = f.loan_id
+          WHERE f.identity_id = ?1 AND f.at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR f.host_id = ?4)
+          ORDER BY f.at DESC, f.id DESC LIMIT ?5",
+    )
+    .bind(w.identity)
+    .bind(w.from)
+    .bind(w.until)
+    .bind(w.host)
+    .bind(SOME)
+    .fetch_all(pool)
+    .await?;
+    for r in rows {
+        let what = match (r.action.as_str(), &r.account) {
+            ("unchecked", _) => {
+                "The folder wasn't where it was when the loan ended, so what changed there isn't known"
+            }
+            ("read", _) => "Read a file",
+            ("created", Some(_)) => "Made a file or folder",
+            ("written", Some(_)) => "Opened a file to change it",
+            ("renamed", _) => "Renamed a file or folder",
+            ("deleted", Some(_)) => "Deleted a file or folder",
+            ("rights", _) => "Changed a file's rights",
+            ("created", None) => "New file or folder, made by someone else or not known by whom",
+            ("deleted", None) => {
+                "File or folder gone, deleted by someone else or not known by whom"
+            }
+            _ => "File changed by someone else, or not known by whom",
+        };
+        let whole = |p: &str| {
+            let folder = r.folder.trim_end_matches('/');
+            if p.is_empty() {
+                shown(folder)
+            } else {
+                shown(&format!("{folder}/{p}"))
+            }
+        };
+        let mut notes = Vec::new();
+        if !r.program.is_empty() {
+            notes.push(format!("with {}", shown(&r.program)));
+        }
+        if r.as_root {
+            notes.push("as root".to_owned());
+        }
+        if let Some(s) = r.size.and_then(|s| u64::try_from(s).ok()) {
+            notes.push(format!("{} afterwards", folders::size(s)));
+        }
+        if r.times > 1 {
+            notes.push(format!("{} times within a minute or so", r.times));
+        }
+        if r.cut {
+            notes.push("cut, the rest is on the machine".to_owned());
+        }
+        out.push(Entry {
+            at: r.at,
+            key: format!("f{:019}", r.id),
+            kind: "file",
+            machine: Some(r.machine),
+            link: Some(format!("/folders/{}", r.loan_id)),
+            what: what.to_owned(),
+            text: Some(match &r.new_path {
+                Some(to) => format!("{} to {}", whole(&r.path), whole(to)),
+                None => whole(&r.path),
+            }),
+            notes,
+        });
+    }
+    Ok(())
+}
+
 /// The stops and starts of recording on the identity's machines, and batches with more than could be listed.
 async fn gaps(
     pool: &SqlitePool,
@@ -363,9 +454,9 @@ async fn gaps(
             text: None,
             notes: Vec::new(),
         }));
-        let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
-            "SELECT number, to_at, more FROM activity_batches
-              WHERE host_id = ? AND more > 0 AND to_at BETWEEN ? AND ? ORDER BY to_at DESC LIMIT ?",
+        let rows: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT number, to_at, more, more_files FROM activity_batches
+              WHERE host_id = ? AND more + more_files > 0 AND to_at BETWEEN ? AND ? ORDER BY to_at DESC LIMIT ?",
         )
         .bind(host)
         .bind(w.from)
@@ -373,15 +464,19 @@ async fn gaps(
         .bind(SOME)
         .fetch_all(pool)
         .await?;
-        out.extend(rows.into_iter().map(|(number, at, more)| Entry {
+        out.extend(rows.into_iter().map(|(number, at, more, files)| Entry {
             at,
             key: format!("b{number:019}{host}"),
             kind: "gap",
             machine: Some(name.clone()),
             link: None,
             what: format!(
-                "{more} more starts of programs than could be listed, by any of the AI accounts there. They are in the \
-                 machine's own record."
+                "{} than could be listed, by any of the AI accounts there. The machine's own record has them.",
+                match (more, files) {
+                    (_, 0) => format!("{more} more starts of programs"),
+                    (0, _) => format!("{files} more uses of files"),
+                    _ => format!("{more} more starts of programs and {files} more uses of files"),
+                }
             ),
             text: None,
             notes: Vec::new(),
@@ -537,6 +632,9 @@ pub async fn show(
     }
     if is("program") {
         programs(pool, &want, &mut all).await?;
+    }
+    if is("file") {
+        files(pool, &want, &mut all).await?;
     }
     if is("gap") {
         gaps(pool, &want, &hosts, &mut all).await?;

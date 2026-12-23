@@ -4,6 +4,7 @@
 //! also starts a harmless program as the account and waits for the record of it. Nothing may run as root, and no
 //! folder may be lent, unless [`Ready::ready`] says yes.
 
+pub mod files;
 pub mod kernel;
 pub mod log;
 pub mod outbox;
@@ -15,12 +16,13 @@ use crate::account;
 use crate::records;
 use crate::service::random;
 use crate::trust::TrustFile;
+use files::{Files, Found};
 use kernel::{Control, Heard, Listener, Status};
-use kh_core::activity::{Batch, Recording};
-use kh_core::id::HostId;
+use kh_core::activity::{Batch, FileAction, Recording};
+use kh_core::id::{FolderLoanId, HostId};
 use log::{Line, now_ms};
 use outbox::Outbox;
-use parse::{Assembler, CONFIG_CHANGE, Event};
+use parse::{Assembler, CONFIG_CHANGE, Event, KEY_FILE};
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -427,6 +429,7 @@ pub struct Recorder {
     /// `Ok` while recording works.
     state: Mutex<Result<(), Stop>>,
     log: Arc<Mutex<Outbox>>,
+    files: Arc<Files>,
 }
 
 impl Recorder {
@@ -435,7 +438,7 @@ impl Recorder {
     /// # Errors
     ///
     /// The folder for the records can't be made.
-    pub fn start(places: Places, trust: TrustFile) -> io::Result<Arc<Self>> {
+    pub fn start(places: Places, trust: TrustFile, files: Arc<Files>) -> io::Result<Arc<Self>> {
         let log = Arc::new(Mutex::new(Outbox::open(&places.log)?));
         let r = Arc::new(Self {
             places,
@@ -444,7 +447,9 @@ impl Recorder {
             looking: Mutex::default(),
             state: Mutex::new(Err(Stop::Starting)),
             log,
+            files,
         });
+        r.files.belongs(Arc::downgrade(&r));
         r.listen();
         Ok(r)
     }
@@ -466,8 +471,9 @@ impl Recorder {
             Err(e) => return end(&shared, &e),
         };
         let theirs = shared.clone();
+        let files = self.files.clone();
         let begun = std::thread::Builder::new().spawn(move || {
-            let e = hear(l, &theirs, &log);
+            let e = hear(l, &theirs, &log, &files);
             end(&theirs, &e);
         });
         if let Err(e) = begun {
@@ -519,6 +525,57 @@ impl Recorder {
         let r = self.log().close();
         self.shared.tell();
         r
+    }
+
+    /// Writes down what a look at a lent folder found.
+    fn found(&self, f: &Found) -> io::Result<()> {
+        self.log().add(&Line::Found(f))
+    }
+
+    /// Writes down that a lent folder couldn't be looked at when its loan ended.
+    fn unchecked(&self, loan: FolderLoanId) -> io::Result<()> {
+        self.found(&Found {
+            at: now_ms(),
+            loan,
+            action: FileAction::Unchecked,
+            path: String::new(),
+            was: None,
+            now: None,
+            program: None,
+        })?;
+        self.settle()
+    }
+
+    /// Waits until every record of what was done before this call has been read. Records come in order, so the one of a
+    /// program that starts now is behind them all.
+    fn caught_up(&self, account: &str) {
+        let uid = account::numbers(account).map(|(uid, _)| uid);
+        let probed = uid.is_ok_and(|uid| {
+            let a = Account {
+                name: account.to_owned(),
+                uid,
+                uids: Vec::new(),
+                gids: Vec::new(),
+            };
+            self.probe(&a).is_ok()
+        });
+        if !probed {
+            // The next check says why. Until then, this is long enough unless much happens.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// The names that the owner added to those that look like secrets.
+    fn names_left_out(&self) -> BTreeSet<String> {
+        self.trust
+            .with(|t| t.section().leave_out)
+            .unwrap_or_default()
+    }
+
+    /// Has the rules looked at soon.
+    fn rules_changed(&self) {
+        self.shared.told().changed = true;
+        self.shared.news.notify_all();
     }
 
     /// Whether recording worked at the last check.
@@ -711,12 +768,10 @@ impl Recorder {
         if status.enabled == 0 {
             return Err(Stop::Off);
         }
-        let wanted: Vec<rules::Rule> = accounts
-            .iter()
-            .flat_map(|a| rules::wanted(a.uid, &a.uids))
-            .collect();
         let bad = |e: io::Error| Stop::Rules(e.to_string());
         let listed = control.rules().map_err(bad)?;
+        let mut wanted = self.files.rules(accounts, &listed)?;
+        wanted.extend(accounts.iter().flat_map(|a| rules::wanted(a.uid, &a.uids)));
         if listed.iter().any(rules::Rule::blinds_tasks) {
             return Err(Stop::TasksBlind);
         }
@@ -824,7 +879,7 @@ impl Ready for Recorder {
 }
 
 /// Reads records until that fails, and returns why.
-fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>) -> io::Error {
+fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>, files: &Files) -> io::Error {
     let lock = || log.lock().unwrap_or_else(PoisonError::into_inner);
     let kept = |r: io::Result<()>| {
         let mut t = shared.told();
@@ -860,7 +915,13 @@ fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>) -> io::Error {
         if let Some(e) = event
             && !was_probe(&e, shared)
         {
-            let r = lock().add(&Line::Did(&e));
+            let r = if e.key.starts_with(KEY_FILE) {
+                let deeds = files.heard(&e);
+                let mut log = lock();
+                deeds.iter().try_for_each(|d| log.file(d))
+            } else {
+                lock().add(&Line::Did(&e))
+            };
             if r.is_err() {
                 kept(r);
             }

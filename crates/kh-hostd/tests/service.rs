@@ -687,6 +687,8 @@ fn each_round_reports_the_recording_and_sends_what_waits() {
         to: 1,
         ran: vec![],
         more: 0,
+        files: Vec::new(),
+        more_files: 0,
         record_sha256: "00".repeat(32),
     };
     *w.gate.unsent.lock().unwrap() = (1..=25).map(batch).collect();
