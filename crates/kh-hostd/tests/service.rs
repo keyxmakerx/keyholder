@@ -250,6 +250,8 @@ struct Eye {
     calls: Arc<Mutex<Vec<String>>>,
     folder: PathBuf,
     broken: AtomicBool,
+    /// The last look at a folder doesn't end while this is set.
+    slow: AtomicBool,
 }
 
 impl Eye {
@@ -268,7 +270,11 @@ impl Watch for Eye {
         self.note("watch")
     }
     fn settle(&self, _: FolderLoanId) -> io::Result<()> {
-        self.note("settle")
+        self.note("settle")?;
+        while self.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(())
     }
     fn unwatch(&self, _: FolderLoanId) -> io::Result<()> {
         self.note("unwatch")
@@ -384,6 +390,7 @@ impl World {
             calls: net.calls.clone(),
             folder: sams.path().join("site"),
             broken: AtomicBool::default(),
+            slow: AtomicBool::new(false),
         });
         let cgroups = Cgroups::new();
         let gate = Arc::new(Gate::default());
@@ -396,7 +403,9 @@ impl World {
                 cgroups: cgroups.0.clone(),
                 starter: env!("CARGO_BIN_EXE_kh-hostd").into(),
             },
-            keeper: Keeper::start(folders(&dir), eye.clone(), clock).unwrap(),
+            keeper: Keeper::start(folders(&dir), eye.clone(), clock)
+                .unwrap()
+                .into(),
             running: Mutex::default(),
             busy: Mutex::default(),
         });
@@ -816,7 +825,9 @@ impl World {
     /// Goes on by some seconds, and returns what Keyholder has heard since the last time.
     fn later(&self, secs: u64) -> Vec<String> {
         AHEAD.set(AHEAD.get() + secs);
-        self.service.keep_folders();
+        while self.service.keep_folders() {
+            self.service.keeper.wait();
+        }
         let told = std::mem::take(&mut *self.net.told.lock().unwrap());
         told.into_iter()
             .map(|r| match r {
@@ -863,7 +874,9 @@ impl World {
             records,
             recording,
             runner,
-            keeper: Keeper::start(folders(&dir), eye.clone(), clock).unwrap(),
+            keeper: Keeper::start(folders(&dir), eye.clone(), clock)
+                .unwrap()
+                .into(),
             running: Mutex::default(),
             busy: Mutex::default(),
         });
@@ -961,9 +974,9 @@ fn a_folder_closes_when_something_stops_and_opens_again() {
     assert!(as_ai(&see).is_none() && w.list()[0].closed);
     w.gate.before.store(false, Ordering::SeqCst);
     // Recording has to pass its whole test, not only the last look.
-    w.gate.stopped.store(true, Ordering::SeqCst);
+    w.eye.broken.store(true, Ordering::SeqCst);
     assert_eq!(w.later(40), [""; 0]);
-    w.gate.stopped.store(false, Ordering::SeqCst);
+    w.eye.broken.store(false, Ordering::SeqCst);
     assert_eq!(w.later(40), ["opened"]);
     assert!(as_ai(&see).is_some());
 
@@ -1014,6 +1027,53 @@ fn the_ai_gives_a_folder_back_and_another_cannot() {
     keeper.join().unwrap();
     assert_eq!(say, Say::GivenBack);
     assert!(!is_open(&w.site()));
+}
+
+#[test]
+fn one_folder_never_keeps_another_open() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let docs = w.sams.path().join("docs");
+    fs::create_dir(&docs).unwrap();
+    chown(&docs, Some(SAM), Some(SAM)).unwrap();
+    let first = w.lend();
+    assert!(matches!(w.folder(&docs, true, &[]), Say::Lent { .. }));
+    assert_eq!(w.later(1), ["opened", "opened"]);
+    let soon = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("not in 10 seconds: {what}");
+    };
+
+    // The AI can make the last look at a folder take as long as it likes.
+    w.eye.slow.store(true, Ordering::SeqCst);
+    assert!(w.service.keeper.give_back("nobody", first.id));
+    w.service.keep_folders();
+    soon("as good as over for the AI", &|| {
+        w.service.keeper.stuck(first.id).is_none()
+    });
+    assert!(!is_open(&w.site()) && is_open(&docs));
+    assert_eq!(w.list().len(), 1);
+
+    AHEAD.set(AHEAD.get() + 31 * 60);
+    w.service.keep_folders();
+    soon("the time is up", &|| !is_open(&docs));
+    // A helper that starts now would know that the first is over, though it has time left.
+    let stop = state(&w.dir).join(format!("folders/{}.stop", first.id));
+    assert_eq!(fs::read_to_string(stop).unwrap(), "\"given_back\"");
+
+    w.eye.slow.store(false, Ordering::SeqCst);
+    w.service.keeper.wait();
+    let mut told = w.later(1);
+    told.sort_unstable();
+    assert_eq!(told, ["ended given_back 0", "ended time_up 0"]);
+    assert_eq!(folders(&w.dir).all().unwrap(), []);
 }
 
 #[test]

@@ -189,8 +189,9 @@ async fn lend(w: &mut World, h: &mut Harness, agent: &Agent, folder: &Path) {
     let o = agent.folder(&["done", &id]).await.unwrap();
     assert_eq!(end(&o), (Some(0), json!({ "say": "given_back" })), "{o:?}");
     assert!(!as_ai(format!("ls {place} 2>/dev/null")));
-    assert_eq!(fs::metadata(folder.join("new")).unwrap().uid(), SAM);
     assert_eq!(folder_is(w, "ended").await, id);
+    // The AI hears that it gave the folder back as soon as it has no access, before the files change hands.
+    assert_eq!(fs::metadata(folder.join("new")).unwrap().uid(), SAM);
     let why: String = sqlx::query_scalar("SELECT ended_why FROM folder_loans")
         .fetch_one(w.store.pool())
         .await

@@ -74,14 +74,30 @@ An AI can also ask for a folder of yours for some time. You approve each one wit
    longest time, and whether the AI may ask to change files there. It may then ask for this folder or one inside it.
 2. Run `sudo kh-hostd policy accept` on the machine. It shows who each folder belongs to, and remembers exactly that
    folder. If you ever replace it with another one at the same path, run this again.
+3. Run `sudo kh-hostd doctor`. On many systems a new account may use other uids in containers, and no folder is lent to
+   such an account, because those uids could read the files that are left out. If so, `doctor` prints the command that
+   takes them away, for example:
+
+   ```sh
+   sudo usermod --del-subuids 165536-231071 --del-subgids 165536-231071 agent
+   ```
+
+   Stop the account's containers first.
 
 The AI then asks, and works in the place that the command prints:
 
 ```sh
-cd "$(kh folder /srv/projects/site --write --for 2h --why 'Fix the menu on small screens')"
+site="$(kh folder /srv/projects/site --write --for 2h --why 'Fix the menu on small screens')"
+(cd "$site" && make test)
 kh folder list
 kh folder done g_…
 ```
+
+**At the end, every program of the AI's that is still in the folder is ended**: one that has a file of it open, one that
+works in it, and one in a sandbox or container of its own, even if that never used the folder. So the AI itself should
+start outside the folder and run its commands there as above. If you start it inside the folder, it ends with the loan.
+If the AI has so much running or open that the look for those programs takes more than 5 seconds, all of its programs on
+the machine are ended.
 
 **Before you approve, know this:**
 
@@ -97,10 +113,10 @@ that has another name outside it, and one on a network drive. For changing files
 no task, service or timer on the machine may name it. The refusal says which.
 
 A folder ends when its time is up, when you press **Take back** on Now, when the AI gives it back, when Keyholder pauses
-the AI, when you shut everything down, and when the machine restarts. Programs of the AI's that still hold a file of it
-open are ended then, and what the AI made goes to the folder's owner. It also closes, and opens again by itself, while
-recording has stopped, while the helper isn't running, and when Keyholder didn't answer for 5 minutes. Replacing or
-revoking the AI's token doesn't end it.
+the AI, when you shut everything down, and when the machine restarts. What the AI made with write access then goes to
+the folder's owner. A folder also closes, and opens again by itself, while recording has stopped, while the helper isn't
+running, and when Keyholder didn't answer for 5 minutes. The AI's programs in it are ended then too. Replacing or
+revoking the AI's token doesn't end a loan.
 
 Git refuses to work in a folder of another account until the AI's account names it as safe:
 `git config --global --add safe.directory <the place that kh folder printed>`. It also fails on a commit that would

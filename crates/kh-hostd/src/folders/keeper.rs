@@ -1,6 +1,8 @@
 //! The loans that run: opening one after the owner's tap, closing it when something stops, and ending it in time.
 //!
-//! One thread looks after all of them, about once a second. What must survive a crash is on the disk: each loan's
+//! One thread looks after all of them, about once a second. It decides, and waits for no work: closing, ending and opening
+//! again happen on a thread of the loan's own, because an AI decides how much there is to do in its folder. So one can't
+//! keep another open past its time. What must survive a crash is on the disk: each loan's
 //! file, the time it ends, and an end that Keyholder hasn't heard of.
 
 use super::survey::{Refusal, check_file_system, check_not_run, reachable, survey, unit_places};
@@ -25,7 +27,7 @@ use std::io::{self, ErrorKind, Read};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 /// The least time between two questions to Keyholder about one folder, in seconds. More folders are asked about less
@@ -49,7 +51,8 @@ pub trait Watch: std::fmt::Debug + Send + Sync {
     /// It can't be recorded, so the folder must not open.
     fn watch(&self, loan: &FolderDoc, top: &OwnedFd) -> io::Result<()>;
 
-    /// Takes a last look, after the access is gone and before files change hands.
+    /// Takes a last look, after the access is gone and before files change hands. For one loan, this and the others are
+    /// never called at once. It may come without the folder having opened since the last `watch`.
     ///
     /// # Errors
     ///
@@ -101,7 +104,27 @@ struct View {
     stuck: bool,
     /// The account gives it back.
     back: bool,
+    /// Nobody has access any more, and only the last look and the handing over are left.
+    over: bool,
 }
+
+/// What a loan's own thread does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Job {
+    /// Takes the access back and ends the loan, for this reason.
+    End(String),
+    /// Takes the access back for now, for this reason.
+    Close(&'static str),
+    /// Takes back what was left the last time.
+    CloseRest,
+    /// Has everything recorded again. This can take long.
+    Watch,
+    /// Gives the access again.
+    Open,
+}
+
+/// A loan, and what is to be done. Whoever does it has it locked meanwhile.
+type Slot = Arc<Mutex<Held>>;
 
 /// One loan as the helper sees it now.
 #[derive(Debug)]
@@ -121,7 +144,13 @@ struct Held {
     stop: Option<String>,
     /// Before this nothing is tried again.
     not_before: u64,
+    /// How long to wait from the next look on, after work that came to nothing.
+    pause: u64,
     stuck: bool,
+    /// Recording has begun again since the folder closed.
+    watched: bool,
+    /// What its thread does, or is about to.
+    job: Option<Job>,
     /// The names the owner leaves out, as they are now.
     more: BTreeSet<String>,
     unsent: VecDeque<FolderReport>,
@@ -136,7 +165,7 @@ pub struct Keeper {
     pub watch: Arc<dyn Watch>,
     /// Where the machine says what it starts by itself.
     pub units: Vec<PathBuf>,
-    held: Mutex<BTreeMap<FolderLoanId, Held>>,
+    held: Mutex<BTreeMap<FolderLoanId, Slot>>,
     /// What is lent, or being opened, right now.
     views: Mutex<BTreeMap<FolderLoanId, View>>,
     /// Seconds since the boot.
@@ -147,6 +176,10 @@ pub struct Keeper {
 
 fn unlocked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn slot(h: Held) -> Slot {
+    Arc::new(Mutex::new(h))
 }
 
 fn overlap(a: &str, b: &str) -> bool {
@@ -211,7 +244,7 @@ impl Folders {
         }
     }
 
-    /// Asks the service to end a loan. It looks for this about once a second.
+    /// Asks the service to end a loan, for the owner at the console. It looks for this about once a second.
     ///
     /// # Errors
     ///
@@ -227,16 +260,29 @@ impl Folders {
     /// The loans' files can't be read.
     pub fn close(&self, ids: &[FolderLoanId]) -> io::Result<Vec<String>> {
         self.freezer().thaw()?;
-        let mut left = Vec::new();
-        for id in ids {
-            match self.load(*id).map(|mut u| u.close()) {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => left.push(format!("{id}: {e}")),
-                Err(e) => left.push(format!("{id}: {e}")),
-            }
-        }
-        Ok(left)
+        let close = |id: &FolderLoanId| match self.load(*id).map(|mut u| u.close()) {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(format!("{id}: {e}")),
+            Err(e) => Some(format!("{id}: {e}")),
+        };
+        Ok(all_at_once(ids.iter(), close)
+            .into_iter()
+            .flatten()
+            .collect())
     }
+}
+
+/// Does something for each loan, without one waiting for another.
+fn all_at_once<T: Send, R: Send>(
+    of: impl Iterator<Item = T>,
+    work: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    std::thread::scope(|s| {
+        let all: Vec<_> = of.map(|t| s.spawn(|| work(t))).collect();
+        all.into_iter()
+            .map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    })
 }
 
 /// Asks Keyholder until it doesn't answer.
@@ -310,7 +356,10 @@ impl Keeper {
                 checked: 0,
                 stop: stop.map(str::to_owned),
                 not_before: 0,
+                pause: 0,
                 stuck: false,
+                watched: false,
+                job: None,
                 more: BTreeSet::new(),
                 unsent: VecDeque::new(),
             };
@@ -319,22 +368,19 @@ impl Keeper {
                     why: "helper_restarted".to_owned(),
                 });
             }
-            let closed = h.load(&folders, id).and_then(|u| {
-                u.close()
-                    .map(|_| ())
-                    .map_err(|e| io::Error::other(e.to_string()))
-            });
-            if let Err(e) = closed {
-                h.failed(id, &e, now);
-            }
             held.insert(id, h);
         }
+        all_at_once(held.iter_mut(), |(id, h)| {
+            if let Err(e) = h.close(&folders, *id) {
+                h.failed(*id, &e);
+            }
+        });
         let views = held.iter().map(|(id, h)| (*id, h.view())).collect();
         Ok(Self {
             folders,
             watch,
             units: unit_places(),
-            held: Mutex::new(held),
+            held: Mutex::new(held.into_iter().map(|(id, h)| (id, slot(h))).collect()),
             views: Mutex::new(views),
             clock,
             _lock: lock,
@@ -347,7 +393,7 @@ impl Keeper {
         let now = (self.clock)();
         unlocked(&self.views)
             .iter()
-            .filter(|(_, v)| v.until.is_some())
+            .filter(|(_, v)| v.until.is_some() && !v.over)
             .filter_map(|(id, v)| {
                 let doc = v.doc.as_ref().filter(|d| d.account == account)?;
                 Some(v.shown(*id, doc, now))
@@ -358,9 +404,9 @@ impl Keeper {
     /// Ends one of the account's loans soon. Returns whether there is such a loan.
     pub fn give_back(&self, account: &str, id: FolderLoanId) -> bool {
         let mut views = unlocked(&self.views);
-        let v = views
-            .get_mut(&id)
-            .filter(|v| v.until.is_some() && v.doc.as_ref().is_some_and(|d| d.account == account));
+        let v = views.get_mut(&id).filter(|v| {
+            v.until.is_some() && !v.over && v.doc.as_ref().is_some_and(|d| d.account == account)
+        });
         if let Some(v) = v {
             v.back = true;
             return true;
@@ -368,10 +414,13 @@ impl Keeper {
         false
     }
 
-    /// Whether a loan is still here, and if so, whether something keeps it from ending.
+    /// Whether an account may still have access through a loan, and if so, whether something keeps it from ending.
     #[must_use]
     pub fn stuck(&self, id: FolderLoanId) -> Option<bool> {
-        unlocked(&self.views).get(&id).map(|v| v.stuck)
+        unlocked(&self.views)
+            .get(&id)
+            .filter(|v| !v.over)
+            .map(|v| v.stuck)
     }
 
     /// Looks at a folder that an account asks for, and writes the folder document.
@@ -387,7 +436,7 @@ impl Keeper {
         w: &Wanted,
         nonce: String,
     ) -> Result<FolderDoc, OpenError> {
-        let top = self.check(section, pins, w)?;
+        let top = self.check(section, pins, w, who.uid)?;
         let seen = Seen::of(&top)?;
         let near = reachable(who, &w.path)?;
         let (found, _) = survey(&top, who, w.write, &w.names, near)?;
@@ -430,9 +479,11 @@ impl Keeper {
         section: &Section,
         pins: &BTreeMap<String, Option<Pin>>,
         w: &Wanted,
+        uid: u32,
     ) -> Result<OwnedFd, OpenError> {
         let entry = listed(section, &w.account, &w.path, w.write, w.minutes)
             .map_err(|e| not_allowed(&e))?;
+        super::check_ranges(&w.account, uid)?;
         let again = || {
             Refusal::new(
                 "folder_not_accepted",
@@ -498,6 +549,7 @@ impl Keeper {
             open: false,
             stuck: false,
             back: false,
+            over: false,
         };
         unlocked(&self.views).insert(w.id, v);
         let r = self.try_open(section, who, pins, w, &doc, minutes, approval, begin);
@@ -519,7 +571,7 @@ impl Keeper {
         approval: Approval,
         begin: &mut dyn FnMut() -> Result<(), OpenError>,
     ) -> Result<LentFolder, OpenError> {
-        let top = self.check(section, pins, w)?;
+        let top = self.check(section, pins, w, who.uid)?;
         let seen = Seen::of(&top)?;
         if (seen.dev, seen.inode, w.path.as_str()) != (doc.dev, doc.inode, doc.path.as_str()) {
             return Err(Refusal::new(
@@ -587,7 +639,10 @@ impl Keeper {
             checked: now,
             stop: None,
             not_before: 0,
+            pause: 0,
             stuck: false,
+            watched: false,
+            job: None,
             more: w.names.more.clone(),
             unsent: [FolderReport::Opened].into(),
         };
@@ -624,7 +679,10 @@ impl Keeper {
                 checked: now,
                 stop: Some("not_opened".to_owned()),
                 not_before: 0,
+                pause: 0,
                 stuck: false,
+                watched: false,
+                job: None,
                 more: BTreeSet::new(),
                 unsent: VecDeque::new(),
             };
@@ -645,15 +703,27 @@ impl Keeper {
     }
 
     fn keep(&self, id: FolderLoanId, h: Held) {
-        let mut views = unlocked(&self.views);
-        let back = views.get(&id).is_some_and(|v| v.back);
-        views.insert(id, View { back, ..h.view() });
-        drop(views);
-        unlocked(&self.held).insert(id, h);
+        self.show(id, &h);
+        unlocked(&self.held).insert(id, slot(h));
     }
 
-    /// Looks after every loan once.
-    pub fn tick(&self, a: Around<'_>) {
+    /// Lets others see where a loan stands.
+    fn show(&self, id: FolderLoanId, h: &Held) {
+        let mut views = unlocked(&self.views);
+        let v = views.get(&id);
+        let (back, over) = (v.is_some_and(|v| v.back), v.is_some_and(|v| v.over));
+        views.insert(
+            id,
+            View {
+                back,
+                over,
+                ..h.view()
+            },
+        );
+    }
+
+    /// Looks after every loan once. Returns whether this began anything that takes longer.
+    pub fn tick(self: &Arc<Self>, a: Around<'_>) -> bool {
         // One unanswered call is enough. Waiting for each loan's own would hold up those whose time is up.
         let net = Patient {
             net: a.net,
@@ -661,21 +731,51 @@ impl Keeper {
         };
         let a = Around { net: &net, ..a };
         self.tell_ends(a.net);
-        let ids: Vec<FolderLoanId> = unlocked(&self.held).keys().copied().collect();
-        let every = ASK_EVERY.max(2 * ids.len() as u64);
-        for id in ids {
-            // Taken out while it is worked on, so that a slow one holds up no list and no request.
-            let Some(mut h) = unlocked(&self.held).remove(&id) else {
-                continue;
+        let all: Vec<(FolderLoanId, Slot)> = unlocked(&self.held)
+            .iter()
+            .map(|(id, h)| (*id, h.clone()))
+            .collect();
+        let every = ASK_EVERY.max(2 * all.len() as u64);
+        let mut begun = false;
+        for (id, slot) in all {
+            let mut h = match slot.try_lock() {
+                Ok(h) => h,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                // Its thread is at work, so the folder is closed, or about to be.
+                Err(TryLockError::WouldBlock) => continue,
             };
+            if h.job.is_some() {
+                continue;
+            }
+            if h.pause > 0 {
+                h.not_before = (self.clock)() + std::mem::take(&mut h.pause);
+            }
             if unlocked(&self.views).get(&id).is_some_and(|v| v.back) && h.stop.is_none() {
                 h.stop = Some("given_back".to_owned());
                 h.not_before = 0;
             }
-            if self.one(id, &mut h, a, every) {
-                unlocked(&self.views).remove(&id);
-            } else {
-                self.keep(id, h);
+            h.job = self.one(id, &mut h, a, every);
+            self.show(id, &h);
+            if h.job.is_none() {
+                continue;
+            }
+            drop(h);
+            begun = true;
+            let (keeper, own) = (self.clone(), slot.clone());
+            if let Err(e) = std::thread::Builder::new().spawn(move || keeper.work(id, &own)) {
+                eprintln!("kh-hostd: no thread for the folder {id}: {e}");
+                self.work(id, &slot);
+            }
+        }
+        begun
+    }
+
+    /// Waits until everything that [`Keeper::tick`] began is done.
+    pub fn wait(&self) {
+        let all: Vec<Slot> = unlocked(&self.held).values().cloned().collect();
+        for slot in all {
+            while unlocked(&slot).job.is_some() {
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
     }
@@ -710,8 +810,8 @@ impl Keeper {
         }
     }
 
-    /// Looks after one loan. Returns whether it is over.
-    fn one(&self, id: FolderLoanId, h: &mut Held, a: Around<'_>, every: u64) -> bool {
+    /// Decides what one loan needs now.
+    fn one(&self, id: FolderLoanId, h: &mut Held, a: Around<'_>, every: u64) -> Option<Job> {
         let now = (self.clock)();
         h.ask(id, a.net, now, every);
         if h.stop.is_none() && now >= h.checked + CHECK_EVERY {
@@ -722,7 +822,9 @@ impl Keeper {
             }
         }
         if h.stop.is_none() && self.folders.beside(id, "stop").exists() {
-            h.stop = Some("console".to_owned());
+            // What can't be read is no reason to go on.
+            let why = self.folders.read(id, "stop").ok().flatten();
+            h.stop = Some(why.unwrap_or_else(|| "console".to_owned()));
             h.not_before = 0;
         }
         let end = h.stop.clone().or_else(|| {
@@ -733,20 +835,7 @@ impl Keeper {
             }
         });
         if let Some(why) = end {
-            if now < h.not_before {
-                return false;
-            }
-            return match self.end(id, h, &why) {
-                Ok(()) => {
-                    self.tell_ends(a.net);
-                    true
-                }
-                Err(e) => {
-                    h.failed(id, &e, now);
-                    h.stop = Some(why);
-                    false
-                }
-            };
+            return (now >= h.not_before).then_some(Job::End(why));
         }
         let close = if a.recording.last().is_err() {
             Some("recording_stopped")
@@ -757,74 +846,94 @@ impl Keeper {
         } else {
             None
         };
+        if close.is_some() {
+            h.watched = false;
+        }
+        let wait = now < h.not_before;
         match close {
-            Some(why) if h.open => {
-                let r = h
-                    .undo
-                    .as_mut()
-                    .ok_or_else(|| io::Error::other("the loan's file isn't read"))
-                    .and_then(|u| u.close().map_err(|e| io::Error::other(e.to_string())));
-                h.open = false;
-                h.not_before = now + REOPEN_EVERY;
-                match r {
-                    Ok(_) => h.unsent.push_back(FolderReport::Closed {
-                        why: why.to_owned(),
-                    }),
-                    Err(e) => h.failed(id, &e, now),
-                }
+            Some(why) if h.open => return Some(Job::Close(why)),
+            None if !h.open && h.order == "lend" && !wait => {
+                return Some(if h.watched { Job::Open } else { Job::Watch });
             }
-            None if !h.open && h.order == "lend" && now >= h.not_before => {
-                match self.reopen(id, h, a.recording) {
-                    Ok(()) => {
-                        h.open = true;
-                        h.stuck = false;
-                        h.unsent.push_back(FolderReport::Opened);
-                    }
-                    Err(e) => {
-                        eprintln!("kh-hostd: the folder {id} stays closed: {e}");
-                        h.not_before = now + REOPEN_EVERY;
-                    }
-                }
-            }
+            // What couldn't be closed wholly is tried again, also while it stays closed.
+            _ if h.stuck && !h.open && !wait => return Some(Job::CloseRest),
             _ => {}
         }
-        // What couldn't be closed wholly is tried again, also while it stays closed.
-        if h.stuck && !h.open && now >= h.not_before {
-            let r = h
-                .load(&self.folders, id)
-                .and_then(|u| u.close().map_err(|e| io::Error::other(e.to_string())));
-            match r {
-                Ok(_) => h.stuck = false,
-                Err(e) => h.failed(id, &e, now),
-            }
-        }
         h.tell(id, a.net);
-        false
+        None
     }
 
-    fn reopen(
-        &self,
-        id: FolderLoanId,
-        h: &mut Held,
-        recording: &dyn Ready,
-    ) -> Result<(), OpenError> {
-        let more = h.more.clone();
-        let undo = h.load(&self.folders, id)?;
-        let doc = undo.loan.doc.clone();
-        recording.ready(&doc.account).map_err(io::Error::other)?;
-        self.watch.watch(&doc, &undo.top)?;
-        let names = Names {
-            more,
-            included: doc.included,
+    /// Does what [`Keeper::one`] decided. If this breaks, the loan is as it was, and the next look decides anew.
+    fn work(&self, id: FolderLoanId, slot: &Slot) {
+        let mut h = unlocked(slot);
+        let Some(job) = h.job.take() else { return };
+        let r = match &job {
+            Job::End(why) => self.end(id, &mut h, why),
+            Job::Close(_) | Job::CloseRest => h.close(&self.folders, id),
+            // This also tests whether everything is recorded.
+            Job::Watch => h
+                .load(&self.folders, id)
+                .and_then(|u| self.watch.watch(&u.loan.doc, &u.top)),
+            Job::Open => h.reopen(&self.folders, id),
         };
-        undo.reopen(&names)
+        match (job, r) {
+            (Job::End(_), Ok(())) => {
+                unlocked(&self.held).remove(&id);
+                unlocked(&self.views).remove(&id);
+                return;
+            }
+            (Job::End(why), Err(e)) => {
+                h.open = false;
+                h.stop = Some(why);
+                h.failed(id, &e);
+            }
+            (Job::Close(why), r) => {
+                h.open = false;
+                h.pause = REOPEN_EVERY;
+                match r {
+                    Ok(()) => h.unsent.push_back(FolderReport::Closed {
+                        why: why.to_owned(),
+                    }),
+                    Err(e) => h.failed(id, &e),
+                }
+            }
+            (Job::CloseRest, Ok(())) => h.stuck = false,
+            (Job::CloseRest, Err(e)) => h.failed(id, &e),
+            (Job::Watch, Ok(())) => h.watched = true,
+            (Job::Open, Ok(())) => {
+                h.watched = false;
+                h.open = true;
+                h.stuck = false;
+                h.unsent.push_back(FolderReport::Opened);
+            }
+            (Job::Watch | Job::Open, Err(e)) => {
+                eprintln!("kh-hostd: the folder {id} stays closed: {e}");
+                h.watched = false;
+                h.pause = REOPEN_EVERY;
+                if let Err(e) = h.close(&self.folders, id) {
+                    h.failed(id, &e);
+                }
+            }
+        }
+        self.show(id, &h);
     }
 
     fn end(&self, id: FolderLoanId, h: &mut Held, why: &str) -> io::Result<()> {
         let told: Option<FolderReport> = self.folders.read(id, "ended")?;
         let undo = h.load(&self.folders, id)?;
+        let mut settle = || {
+            // From here on it only takes time, and nobody has to wait for it.
+            if let Some(v) = unlocked(&self.views).get_mut(&id) {
+                v.over = true;
+            }
+            // The reason must outlast this helper, or the next one would open the folder again.
+            if !self.folders.beside(id, "stop").exists() {
+                self.folders.write(id, "stop", &why)?;
+            }
+            self.watch.settle(id)
+        };
         let done = undo
-            .end(&mut || self.watch.settle(id))
+            .end(&mut settle)
             .map_err(|e| io::Error::other(e.to_string()))?;
         self.watch.unwatch(id)?;
         for p in &done.linked_outside {
@@ -882,10 +991,30 @@ impl Held {
             doc: self.doc.clone(),
             place: self.place.clone(),
             until: self.until,
-            open: self.open,
+            // Closing begins at once.
+            open: self.open && self.job.is_none(),
             stuck: self.stuck,
             back: false,
+            over: false,
         }
+    }
+
+    fn reopen(&mut self, folders: &Folders, id: FolderLoanId) -> io::Result<()> {
+        let more = self.more.clone();
+        let undo = self.load(folders, id)?;
+        let names = Names {
+            more,
+            included: undo.loan.doc.included.clone(),
+        };
+        undo.reopen(&names)
+            .map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    fn close(&mut self, folders: &Folders, id: FolderLoanId) -> io::Result<()> {
+        self.load(folders, id)?
+            .close()
+            .map(|_| ())
+            .map_err(|e| io::Error::other(e.to_string()))
     }
 
     /// Reads the loan's file, unless that was done.
@@ -900,9 +1029,9 @@ impl Held {
     }
 
     /// Notes that something is left, tells it once, and tries again later.
-    fn failed(&mut self, id: FolderLoanId, e: &io::Error, now: u64) {
+    fn failed(&mut self, id: FolderLoanId, e: &io::Error) {
         eprintln!("kh-hostd: the folder {id} isn't taken back wholly: {e}");
-        self.not_before = now + AGAIN;
+        self.pause = AGAIN;
         if !self.stuck {
             self.stuck = true;
             self.unsent.push_back(FolderReport::Stuck);
@@ -966,7 +1095,14 @@ impl Held {
             return Some("rules_changed".to_owned());
         }
         match account::check(&doc.account, &groups) {
-            Ok(w) if w.uid == doc.uid => None,
+            Ok(w) if w.uid == doc.uid => {
+                super::check_ranges(&doc.account, doc.uid)
+                    .err()
+                    .map(|r| match r.rule {
+                        "container_uids" => r.rule.to_owned(),
+                        _ => "cannot_check".to_owned(),
+                    })
+            }
             Ok(_) => Some("account_changed".to_owned()),
             Err(account::AccountError::Unclear(_)) => Some("cannot_check".to_owned()),
             Err(_) => Some("account_has_root".to_owned()),

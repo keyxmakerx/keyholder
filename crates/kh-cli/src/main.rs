@@ -106,9 +106,11 @@ enum Cmd {
     #[command(
         args_conflicts_with_subcommands = true,
         after_help = "Examples:\n  \
-        cd \"$(kh folder /srv/projects/site --write --for 2h --why 'Fix the broken links')\"\n  \
+        site=\"$(kh folder /srv/projects/site --write --for 2h --why 'Fix the broken links')\"\n  \
+        (cd \"$site\" && make test)\n  \
         kh folder list\n  \
         kh folder done g_…\n\n\
+        Programs that are still in the folder when it closes are ended, so don't stay there yourself.\n\n\
         Only the place where the folder is goes to standard output. Exit codes: 0 done, 120 refused, 121 declined,\n\
         122 not approved in time, 123 the helper or Keyholder failed, 124 the helper went away while it opened."
     )]

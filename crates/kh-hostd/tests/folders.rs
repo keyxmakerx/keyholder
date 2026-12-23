@@ -13,17 +13,18 @@ use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::acl::Rights;
-use kh_hostd::folders::holders::{Uids, only};
+use kh_hostd::folders::holders::{Uids, end_holders, only};
 use kh_hostd::folders::keeper::{Keeper, Watch};
+use kh_hostd::folders::reach::{Files, Look};
 use kh_hostd::folders::survey::{Found, Refusal, check_not_run, reachable, survey};
 use kh_hostd::folders::walk::{Names, Order, Seen, open_inside, open_real, walk};
 use kh_hostd::folders::{Folders, Loan, OpenError, Undo};
 use kh_hostd::paths::Who;
 use kh_hostd::records::Approval;
-use rustix::fs::{CWD, FileType, Mode};
+use rustix::fs::{CWD, FileType, Mode, OFlags};
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const SAM: u32 = 54_000;
@@ -574,20 +575,283 @@ fn programs_with_an_open_file_end_and_others_go_on() {
     let mut u = w.open(true);
     let mut reads = w.start("exec 3< $P/index.html");
     let mut writes = w.start("exec 3> $P/own; rm $P/own; exec 4>> $P/css/main.css");
-    let mut there = w.start("cd $P");
+    let mut there = w.start("cd $P/css");
     let mut else_where = w.start("true");
     let done = end(&mut u);
-    assert_eq!(done.programs_ended, 2);
-    for c in [&mut reads, &mut writes] {
+    assert_eq!(done.programs_ended, 3);
+    for c in [&mut reads, &mut writes, &mut there] {
         assert_eq!(c.wait().unwrap().signal(), Some(9));
     }
-    for c in [&mut there, &mut else_where] {
-        assert!(c.try_wait().unwrap().is_none());
-        let stat = fs::read_to_string(format!("/proc/{}/status", c.id())).unwrap();
-        assert!(stat.contains("State:\tS"), "it goes on: {stat}");
-        c.kill().unwrap();
-        c.wait().unwrap();
+    assert!(else_where.try_wait().unwrap().is_none());
+    let stat = fs::read_to_string(format!("/proc/{}/status", else_where.id())).unwrap();
+    assert!(stat.contains("State:\tS"), "it goes on: {stat}");
+    else_where.kill().unwrap();
+    else_where.wait().unwrap();
+}
+
+/// Each of these keeps a way in that needs no entry, because everyone may read the files and only the home is closed.
+#[test]
+fn nobody_stays_inside_after_the_end() {
+    if !root() {
+        return;
     }
+    // Says that it is ready, waits for the end of the loan, and reads. `$G` is that for a shell inside another.
+    let go = "echo ready; read x";
+    let read = "cat index.html .env css/main.css";
+    let own = "mount -t tmpfs none /mnt; mkdir /mnt/m /mnt/n";
+    let ns = |script: String| (true, format!("exec unshare -Urm sh -c '{script}'"));
+    for (how, (needs_ns, script)) in [
+        ("stands in it", (false, format!("cd $P; {go}; {read}"))),
+        (
+            "stands deeper",
+            (false, format!("cd $P/css; {go}; cd ..; {read}")),
+        ),
+        (
+            "holds the folder",
+            (
+                false,
+                format!("exec 5< $P; {go}; cd /proc/self/fd/5; {read}"),
+            ),
+        ),
+        (
+            "has a mount of its own",
+            ns(format!(
+                "{own}; mount --bind $P /mnt/m && {go}; cd /mnt/m; {read}"
+            )),
+        ),
+        (
+            "kept a copy of all mounts",
+            ns(format!("test -e $P/css && {go}; cd $P; {read}")),
+        ),
+        (
+            "has another file system on top",
+            ns(format!(
+                "{own}; mount -t overlay -o lowerdir=$P:/mnt/n none /mnt/m && cd /mnt/m && {go}; {read}"
+            )),
+        ),
+        (
+            "hides its mounts",
+            ns(format!(
+                "{own}; mount --bind $P /mnt/m && mount -t tmpfs none /mnt/n && mkdir /mnt/n/usr && \
+                 mount --rbind /usr /mnt/n/usr && \
+                 ln -s usr/bin usr/lib usr/lib64 /mnt/n && exec chroot /mnt/n sh -c \"{go}\""
+            )),
+        ),
+        (
+            "holds mounts that nobody is in",
+            (
+                true,
+                format!(
+                    "exec unshare -Ur sh -c 'unshare -m sleep 1 & sleep 0.5; exec 5< /proc/$!/ns/mnt && wait && {go}; \
+                     nsenter --mount=/proc/self/fd/5 cat $P/index.html $P/.env'"
+                ),
+            ),
+        ),
+    ] {
+        let w = World::new();
+        let mut u = w.open(false);
+        let mut c = w
+            .command(&script)
+            .env("P", w.folders.places.join("agent/site"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(c.stdout.take().unwrap());
+        let mut line = String::new();
+        said.read_line(&mut line).unwrap();
+        if needs_ns && line.is_empty() {
+            println!("not run: this machine gives the account no namespace of its own ({how})");
+            c.wait().unwrap();
+            end(&mut u);
+            continue;
+        }
+        assert_eq!(line, "ready\n", "{how}");
+        assert!(end(&mut u).programs_ended >= 1, "{how}");
+        drop(c.stdin.take());
+        line.clear();
+        said.read_to_string(&mut line).unwrap();
+        assert_eq!(line, "", "{how}");
+        assert_eq!(c.wait().unwrap().signal(), Some(9), "{how}");
+    }
+}
+
+/// How far up a program's folders reach is the AI's to decide, and so is how many it has open.
+#[test]
+fn very_deep_folders_elsewhere_hold_up_no_end() {
+    if !root() {
+        return;
+    }
+    let (w, other) = (World::new(), World::new());
+    let deep = w.dir.path().join("deep");
+    fs::create_dir(&deep).unwrap();
+    let mut at = open_real(deep.to_str().unwrap()).unwrap();
+    let mut held = Vec::new();
+    for i in 0..10_000 {
+        rustix::fs::mkdirat(&at, "d", Mode::from_raw_mode(0o755)).unwrap();
+        let flags = OFlags::DIRECTORY | OFlags::CLOEXEC;
+        at = rustix::fs::openat(&at, "d", flags, Mode::empty()).unwrap();
+        if i >= 5000 && i % 250 == 249 {
+            held.push(at.try_clone().unwrap());
+        }
+    }
+    let mut decoys: Vec<Child> = held
+        .chunks(2)
+        .map(|h| {
+            let mut c = w.command("exec sleep 60");
+            c.stdin(h[0].try_clone().unwrap());
+            c.stdout(h[1].try_clone().unwrap());
+            c.spawn().unwrap()
+        })
+        .collect();
+    let mut loans = [w.open(false), other.open(false)];
+    let mut inside = [w.start("cd $P"), other.start("cd $P")];
+    let mut outside = other.start("true");
+    let began = Instant::now();
+    let took = std::thread::scope(|s| {
+        let all = loans.each_mut().map(|u| {
+            s.spawn(|| {
+                assert!(end(u).programs_ended >= 1);
+                began.elapsed()
+            })
+        });
+        all.map(|t| t.join().unwrap())
+    });
+    assert!(took.iter().all(|t| t.as_secs() < 20), "{took:?}");
+    println!("closed after {took:?}");
+    for c in &mut inside {
+        assert_eq!(c.wait().unwrap().signal(), Some(9));
+    }
+    assert!(outside.try_wait().unwrap().is_none());
+    outside.kill().unwrap();
+    outside.wait().unwrap();
+    // All of them are deeper than the helper goes up, so it can't be sure of any, and they count as inside.
+    for c in &mut decoys {
+        assert_eq!(c.wait().unwrap().signal(), Some(9));
+    }
+    Command::new("rm").arg("-rf").arg(&deep).status().unwrap();
+}
+
+/// When the time for the look is up, nobody of the account goes on, and everyone else does.
+#[test]
+fn a_look_that_takes_too_long_ends_all_of_the_account() {
+    if !root() {
+        return;
+    }
+    let (w, other) = (World::new(), World::new());
+    let top = open_real(w.folder.to_str().unwrap()).unwrap();
+    let mut freezer = w.folders.freezer();
+    freezer.look_at_most = Duration::ZERO;
+    // One that has stopped itself, and one that keeps starting others.
+    let mut theirs = [
+        w.start("kill -STOP $$"),
+        w.start("while :; do sleep 0.01 & done"),
+    ];
+    let mut others = other.start("true");
+    let uids = Uids::of("agent", w.ai).unwrap();
+    let n = end_holders(&uids, &top, &Files::default(), &freezer).unwrap();
+    assert!(n >= 2, "{n}");
+    for c in &mut theirs {
+        assert_eq!(c.wait().unwrap().signal(), Some(9));
+    }
+    assert!(others.try_wait().unwrap().is_none());
+    others.kill().unwrap();
+    others.wait().unwrap();
+}
+
+/// Folders that came in after the files were listed, seen from inside.
+#[test]
+fn a_folder_that_is_not_on_the_list_is_inside_too() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let mut u = w.open(false);
+    let top = open_real(w.folder.to_str().unwrap()).unwrap();
+    let seen = Seen::of(&top).unwrap();
+    let files = Files {
+        dev: seen.dev,
+        inodes: [seen.inode].into(),
+    };
+    let mut c = w.start("cd $P/css");
+    let mut other = w.start("cd /usr");
+    let reaches = |c: &Child, files: &Files| {
+        let pid = i32::try_from(c.id()).unwrap();
+        Look::new(&top, files).unwrap().reaches(pid).unwrap()
+    };
+    // A copy of the mount could begin at a new folder, and then nothing above it is on the list.
+    let none = Files {
+        dev: seen.dev,
+        ..Files::default()
+    };
+    assert!(reaches(&c, &files));
+    assert!(!reaches(&c, &none));
+    Command::new("umount")
+        .arg("-l")
+        .arg(&u.loan.place)
+        .status()
+        .unwrap();
+    assert!(reaches(&c, &files) && reaches(&c, &none));
+    assert!(!reaches(&other, &files));
+    end(&mut u);
+    assert_eq!(c.wait().unwrap().signal(), Some(9));
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+/// While someone may still be inside, what was left out stays closed.
+#[test]
+fn what_is_left_out_opens_last() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let before = state(&w.folder);
+    let mut u = w.open(false);
+    let closed = state(&w.folder);
+    // The list of frozen programs can't be written, so nobody can be looked for.
+    let list = w.folders.records.join("frozen");
+    let group = Cgroups::new();
+    let mut c = w.start("cd $P");
+    fs::write(group.0.join("cgroup.procs"), c.id().to_string()).unwrap();
+    fs::create_dir(&list).unwrap();
+    u.close().unwrap_err();
+    let now = state(&w.folder);
+    for p in [".env", "server.txt", ".aws", ".aws/config"] {
+        assert_eq!(now[Path::new(p)], closed[Path::new(p)], "{p}");
+    }
+    assert_eq!(
+        now[Path::new("index.html")],
+        before[Path::new("index.html")]
+    );
+    fs::remove_dir(&list).unwrap();
+    end(&mut u);
+    assert_eq!(c.wait().unwrap().signal(), Some(9));
+    assert_eq!(state(&w.folder), before);
+}
+
+/// The AI can have a folder of its own in a lent one, and write there by its real path.
+#[test]
+fn a_loan_for_reading_hands_nothing_over() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let shared = w.dir.path().join("shared");
+    fs::create_dir_all(shared.join("drop")).unwrap();
+    chown(shared.join("drop"), Some(w.ai), Some(w.ai)).unwrap();
+    let w = World {
+        folder: shared.clone(),
+        ..w
+    };
+    let mut u = w.open(false);
+    w.ai("echo x > $F/drop/tool; chmod 755 $F/drop/tool")
+        .unwrap();
+    assert_eq!(end(&mut u).handed_over, 0);
+    let m = fs::metadata(shared.join("drop/tool")).unwrap();
+    assert_eq!((m.uid(), m.mode() & 0o7777), (w.ai, 0o755));
+    let after = state(&shared);
+    assert!(after.values().all(|(_, _, _, r)| !r.names(w.ai)));
 }
 
 #[test]
@@ -886,6 +1150,39 @@ fn what_a_killed_helper_left_frozen_goes_on() {
         a.becomes(false);
         assert!(!list.exists());
     }
+}
+
+/// Two accounts are looked at together, and one list names what is frozen for both.
+#[test]
+fn what_is_frozen_for_one_account_stays_so_when_another_is_done() {
+    if !root() {
+        return;
+    }
+    let (w, w2) = (World::new(), World::new());
+    let (a, b) = (Alone::new(&w), Alone::new(&w2));
+    fs::create_dir_all(&w.folders.records).unwrap();
+    let freezer = w.folders.freezer();
+    let list = || fs::read_to_string(&freezer.list).unwrap();
+    let all_of = |w: &World| {
+        let frozen = freezer.start(Duration::from_secs(60));
+        let still = frozen.all_of(&Uids::of("agent", w.ai).unwrap()).unwrap().1;
+        (frozen, still)
+    };
+    let (first, second) = (all_of(&w), all_of(&w2));
+    assert!(first.1 && second.1 && a.is_frozen() && b.is_frozen());
+    assert_eq!(list().lines().count(), 2);
+    // What another look froze may go on at any time, so it doesn't count.
+    let third = all_of(&w2);
+    assert!(!third.1);
+    drop(third);
+    assert!(b.is_frozen());
+    drop(first);
+    a.becomes(false);
+    assert!(b.is_frozen());
+    assert_eq!(Path::new(&list()), b.group.0);
+    drop(second);
+    b.becomes(false);
+    assert!(!freezer.list.exists());
 }
 
 #[test]

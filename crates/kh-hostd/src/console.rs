@@ -4,8 +4,8 @@
 
 use crate::account;
 use crate::daemon::Place;
-use crate::folders::check_kernel;
 use crate::folders::walk::{Pin, Seen, open_real};
+use crate::folders::{check_kernel, check_ranges};
 use crate::netproc::Source;
 use crate::paths::could_read;
 use crate::program::{hash, hex};
@@ -649,6 +649,16 @@ impl Console<'_> {
                 self,
                 format!("the state of the recording can't be read: {e}"),
             )?,
+        }
+        for (a, uid) in t.accounts() {
+            let lends = t
+                .section()
+                .accounts
+                .get(a)
+                .is_some_and(|g| !g.folders.is_empty());
+            if lends && let Err(e) = check_ranges(a, *uid) {
+                bad(self, format!("no folder can be lent: {}", e.message))?;
+            }
         }
         if let Err(e) = check_kernel()
             && !t.listed_folders().is_empty()

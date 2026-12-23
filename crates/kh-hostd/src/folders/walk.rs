@@ -43,7 +43,9 @@ impl Seen {
     /// The handle can't be looked at.
     pub fn of(fd: impl AsFd) -> io::Result<Self> {
         let want = StatxFlags::BASIC_STATS | StatxFlags::BTIME;
-        let s = rustix::fs::statx(fd, "", AtFlags::EMPTY_PATH, want)?;
+        // Never waits for a server: a program's handle can be of a network drive that is gone.
+        let at = AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC;
+        let s = rustix::fs::statx(fd, "", at, want)?;
         let has_birth = s.stx_mask & StatxFlags::BTIME.bits() != 0;
         Ok(Self {
             dev: rustix::fs::makedev(s.stx_dev_major, s.stx_dev_minor),
