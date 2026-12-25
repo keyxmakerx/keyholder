@@ -32,4 +32,4 @@ reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "test-util"] }
