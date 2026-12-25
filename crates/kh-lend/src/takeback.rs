@@ -9,8 +9,8 @@
 use kh_core::event::Actor;
 use kh_core::id::{IdentityId, LoanId, PersonId, RequestId};
 use kh_core::model::{LoanEnd, LoanState};
-use kh_store::WriteTx;
 use kh_store::rows::{self, RequestEnd};
+use kh_store::{DELIVERIES_IDENTITY, WriteTx};
 use sqlx::Row;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -389,6 +389,7 @@ impl<B: Backend> Lender<B> {
         self.sweep_root(now).await?;
         self.sweep_folders(now).await?;
         self.sweep_visits(now).await?;
+        self.sweep_deliveries(now).await?;
         self.drain_revocations().await
     }
 
@@ -440,7 +441,8 @@ impl<B: Backend> Lender<B> {
         .await?;
         let (loans, requests) = sweep_identity(&mut tx, None, by, now).await?;
         let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM identities WHERE paused_at IS NULL")
+            sqlx::query_scalar("SELECT id FROM identities WHERE paused_at IS NULL AND id <> ?")
+                .bind(DELIVERIES_IDENTITY)
                 .fetch_all(tx.conn())
                 .await?;
         let mut identities = 0;

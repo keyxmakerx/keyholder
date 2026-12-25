@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use kh_core::activity::{Batch, Recording};
 use kh_core::id::{HostId, RootRunId};
 use kh_lend::{
-    Halt, LendError, RootAsk, RootOutcome, RootRefusal, RootResult, RootState, RootView,
+    Caller, Halt, LendError, RootAsk, RootOutcome, RootRefusal, RootResult, RootState, RootView,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -54,6 +54,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/root/requests/{id}/result", post(result))
         .merge(super::folders::routes())
         .merge(super::visits::routes())
+        .merge(super::deliveries::routes())
 }
 
 pub(super) fn internal(e: AppError) -> ApiError {
@@ -86,6 +87,24 @@ fn enrol_limited(app: &AppState, ip: std::net::IpAddr) -> Result<(), ApiError> {
     }
 }
 
+/// The machine that a token belongs to. A wrong one counts against the address, and a right one against its limit.
+pub(crate) async fn machine(
+    app: &AppState,
+    caller: Caller,
+    token: Option<&str>,
+    bucket: &'static str,
+) -> Result<HostId, ApiError> {
+    let token = token.ok_or_else(|| bad_token(app, caller.ip, None))?;
+    let who = Who::token(caller.ip, token);
+    before_lookup(app, caller.ip, who, bucket)?;
+    let host = host_for_token(&app.store, token)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| bad_token(app, caller.ip, Some(token)))?;
+    count_call(app, who, bucket)?;
+    Ok(host)
+}
+
 /// The calling machine, from its bearer token.
 #[derive(Debug)]
 pub struct Machine {
@@ -103,15 +122,8 @@ impl FromRequestParts<AppState> for Machine {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)
-            .ok_or_else(|| bad_token(app, caller.ip, None))?;
-        let who = Who::token(caller.ip, token);
-        before_lookup(app, caller.ip, who, "api")?;
-        let host = host_for_token(&app.store, token)
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| bad_token(app, caller.ip, Some(token)))?;
-        count_call(app, who, "api")?;
+            .map(str::trim);
+        let host = machine(app, caller, token, "api").await?;
         let lending = app
             .lending
             .clone()

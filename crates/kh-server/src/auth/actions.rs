@@ -37,6 +37,7 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &crate::root::actions::RootApprove,
     &crate::root::actions::FolderApprove,
     &crate::root::actions::SshApprove,
+    &crate::root::actions::DeliveryApprove,
     &crate::root::looks::ActivityShow,
     &crate::root::looks::ActivityGapSeen,
 ];

@@ -1266,6 +1266,207 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /api/v1/root/deliveries:
+    post:
+      tags: [root]
+      operationId: askDelivery
+      summary: Pass on that an agent asks for a delivery
+      description: |
+        `delivery` is the delivery document, exactly as the helper wrote it. Keyholder checks it against the newest policy
+        before a person sees it. A refusal is stored, and counts towards the same brakes as a key request.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeliveryAsk"
+      responses:
+        "200":
+          description: The request, now `pending`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Delivery"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/InvalidText"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/deliveries/refusals:
+    post:
+      tags: [root]
+      operationId: refusedDelivery
+      summary: Record a folder request the helper refused itself
+      description: |
+        The answer is always an error: `403 refused` once it is stored.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeliveryRefused"
+      responses:
+        "200":
+          description: Never sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Delivery"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/InvalidText"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/deliveries/work:
+    get:
+      tags: [root]
+      operationId: deliveryWork
+      summary: Wait for a delivered value that has to go
+      description: |
+        The answer names every delivery that this machine fetched and hasn't removed. One that stands there and isn't
+        named has to go too. The call is held open while there is only `keep` to say.
+      security:
+        - hostToken: []
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: Seconds to wait for something to do. 0 answers at once.
+          schema: { type: integer, minimum: 0, maximum: 30, default: 0 }
+      responses:
+        "200":
+          description: What to do.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryWork"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/deliveries/{id}:
+    parameters:
+      - $ref: "#/components/parameters/DeliveryId"
+    get:
+      tags: [root]
+      operationId: getDelivery
+      summary: Wait for the owner's decision about a delivery
+      description: |
+        Once approved, the answer carries the owner's signature. The helper builds the signed terms from its own
+        delivery document and never from this answer. Then it fetches the value from the broker, with
+        `POST /deliveries/{id}` there, sealed to the key in the document. That works once.
+      security:
+        - hostToken: []
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: Seconds to wait for another order than `wait`. 0 answers at once.
+          schema: { type: integer, minimum: 0, maximum: 30, default: 0 }
+      responses:
+        "200":
+          description: The request and the order to follow.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Delivery"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      tags: [root]
+      operationId: cancelDelivery
+      summary: The agent gave up waiting
+      description: |
+        Works while the identity is paused.
+      security:
+        - hostToken: []
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/deliveries/{id}/report:
+    parameters:
+      - $ref: "#/components/parameters/DeliveryId"
+    post:
+      tags: [root]
+      operationId: reportDelivery
+      summary: Record what the machine did with a delivery
+      description: |
+        Works while lending is halted, so that a value can always be removed. Only `read_by_other` is recorded again
+        when it is sent twice.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeliveryReport"
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /api/v1/root/activity/orders:
     get:
       tags: [root]
@@ -1407,6 +1608,12 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/SshVisitId"
+    DeliveryId:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/DeliveryId"
     FolderLoanId:
       name: id
       in: path
@@ -1551,6 +1758,67 @@ components:
     RootRunId:
       type: string
       pattern: "^x_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    DeliveryId:
+      type: string
+      pattern: "^d_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    DeliveryAsk:
+      type: object
+      additionalProperties: false
+      required: [delivery, reason]
+      properties:
+        delivery: { type: string, maxLength: 32768 }
+        reason: { $ref: "#/components/schemas/Reason" }
+    DeliveryRefused:
+      type: object
+      additionalProperties: false
+      required: [id, account, delivery, reason, rule]
+      properties:
+        id: { $ref: "#/components/schemas/DeliveryId" }
+        account: { type: string, maxLength: 32 }
+        delivery: { type: string, description: What the agent typed. Cut at 64 characters. }
+        reason: { $ref: "#/components/schemas/Reason" }
+        rule: { type: string, pattern: "^[a-z0-9_]{1,64}$" }
+    Delivery:
+      type: object
+      required: [id, state, order, broker]
+      description: It holds nothing about the value.
+      properties:
+        id: { $ref: "#/components/schemas/DeliveryId" }
+        state: { type: string, enum: [pending, approved, declined, refused, cancelled, expired] }
+        order:
+          type: string
+          enum: [wait, fetch, keep, remove]
+          description: |
+            `fetch`: check the owner's signature, fetch the value and write it. `keep`: it stands. `remove`: remove it,
+            or forget the request.
+        broker:
+          type: [string, "null"]
+          description: The broker's address, as a hint only. A machine sends its token to no address but the one that its owner accepted at its console, and refuses the delivery if this is another. `null` if this Keyholder has no broker, and then nothing can be delivered.
+        proof: { $ref: "#/components/schemas/SignedProof" }
+    DeliveryWork:
+      type: object
+      required: [work]
+      properties:
+        work:
+          type: array
+          items:
+            type: object
+            required: [order, id]
+            properties:
+              order: { type: string, enum: [keep, remove] }
+              id: { $ref: "#/components/schemas/DeliveryId" }
+    DeliveryReport:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [written, read_by_other, stuck, removed]
+          description: "`read_by_other`: an account that isn't the service's read the stored value. `stuck`: it can't be removed yet."
+        restarted: { type: boolean, description: Only with `written`. Whether the service was restarted and has the value now. }
+        uid: { type: integer, minimum: 0, description: Only with `read_by_other`. }
+        why: { type: string, pattern: "^[a-z0-9_]{1,64}$", description: Only with `removed`. }
     FolderLoanId:
       type: string
       pattern: "^g_[0-7][0-9a-hjkmnp-tv-z]{25}$"

@@ -104,6 +104,9 @@ CONTRAST = [
     ("on-accent", "accent", 7),
     ("accent", "bg", 7),
     ("accent", "surface", 7),
+    ("ok", "ok-soft", 7),
+    ("ok", "bg", 7),
+    ("ok", "surface", 7),
     ("bg", "body", 7),  # a solid button under the pointer
     *(("line-firm", on, 3) for on in SURFACES),
     ("accent-line", "bg", 3),

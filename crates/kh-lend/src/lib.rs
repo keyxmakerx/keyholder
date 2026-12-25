@@ -20,6 +20,7 @@ mod approve;
 pub mod audit;
 pub mod backend;
 mod broker;
+pub mod delivery;
 mod error;
 pub mod folder;
 mod keys;
@@ -42,6 +43,10 @@ pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
 };
 pub use broker::BrokerAsk;
+pub use delivery::{
+    DeliveryAsk, DeliveryOrder, DeliveryRefusal, DeliveryReport, DeliveryView, Standing,
+    StandingState,
+};
 pub use error::{Halt, LendError};
 pub use folder::{
     FOLDER_APPROVE_ACTION, FolderAsk, FolderLoan, FolderLoanState, FolderOrder, FolderRefusal,
@@ -294,9 +299,10 @@ pub(crate) async fn identity_row(
     id: IdentityId,
 ) -> Result<IdentityRow, LendError> {
     let row = sqlx::query(
-        "SELECT name, ceiling, paused_at, paused_reason, brake_from FROM identities WHERE id = ?",
+        "SELECT name, ceiling, paused_at, paused_reason, brake_from FROM identities WHERE id = ? AND id <> ?",
     )
     .bind(id.to_string())
+    .bind(kh_store::DELIVERIES_IDENTITY)
     .fetch_optional(conn)
     .await?
     .ok_or(LendError::NotFound)?;

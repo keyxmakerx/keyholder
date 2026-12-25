@@ -914,10 +914,12 @@ async fn wizard_steps_four_to_six() {
         (s.people_removed, s.passkeys_removed, s.identities_paused),
         (1, 1, 1)
     );
-    let paused: Option<String> = sqlx::query_scalar("SELECT paused_reason FROM identities")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let paused: Option<String> = sqlx::query_scalar(
+        "SELECT paused_reason FROM identities WHERE id <> 'i_00000000000000000000000000'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(paused.as_deref(), Some(kh_server::reset::PAUSE_REASON));
     for sql in [
         "SELECT count(*) FROM passkeys",

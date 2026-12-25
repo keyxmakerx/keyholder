@@ -70,8 +70,9 @@ impl StepUpAction for TokenIssue {
             let id = identity_id(ctx)?;
             let t = terms(&ctx.input)?;
             let name: Option<String> =
-                sqlx::query_scalar("SELECT name FROM identities WHERE id = ?")
+                sqlx::query_scalar("SELECT name FROM identities WHERE id = ? AND id <> ?")
                     .bind(id.to_string())
+                    .bind(kh_store::DELIVERIES_IDENTITY)
                     .fetch_optional(&mut *conn)
                     .await?;
             let name = name.ok_or(AppError::NotFound)?;

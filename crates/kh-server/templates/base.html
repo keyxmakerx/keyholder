@@ -12,7 +12,7 @@
 <script src="/static/js/webauthn.js" defer></script>
 <script src="/static/js/pages.js" defer></script>
 </head>
-<body data-page="{{ c.page }}">
+<body data-page="{{ c.page }}"{% if c.signed_in %} class="kh-signed-in"{% endif %}>
 <a class="kh-skip" href="#main">Skip to content</a>
 <header class="kh-bar">
   <div class="kh-bar__in">
@@ -21,28 +21,35 @@
       Keyholder
     </a>
     {% if c.signed_in %}
-    <nav class="kh-nav" aria-label="Main">
-      <a href="/"{% if c.page == "home" %} aria-current="page"{% endif %}>Now</a>
-      <a href="/requests"{% if c.page == "requests" || c.page == "request" || c.page == "run" %} aria-current="page"{% endif %}>Requests{% if c.waiting > 0 %} <span class="kh-count" aria-label="{{ c.waiting }} waiting">{{ c.waiting }}</span>{% endif %}</a>
-      <a href="/keys"{% if c.page == "keys" || c.page == "key-new" || c.page == "key-replace" %} aria-current="page"{% endif %}>Keys</a>
-      <a href="/identities"{% if c.page == "identities" || c.page == "identity" %} aria-current="page"{% endif %}>Identities</a>
-      <a href="/machines"{% if c.page == "machines" || c.page == "machine" || c.page == "machine-rules" %} aria-current="page"{% endif %}>Machines</a>
-      <a href="/settings"{% if c.page == "settings" %} aria-current="page"{% endif %}>Settings</a>
-    </nav>
     <button class="kh-halt" type="button" id="halt" aria-describedby="halt-hint"><span>Shut it all down</span></button>
     <p id="halt-hint" class="kh-visually-hidden">Hold for two seconds to take back every loan, pause every identity and seal the vault.</p>
-    <form method="post" action="/logout">
-      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-      <button type="submit" class="kh-btn kh-btn--quiet kh-btn--small">Log out</button>
-    </form>
     {% else %}
     <span class="kh-muted kh-small">{% block bar_note %}{% endblock %}</span>
     {% endif %}
   </div>
 </header>
+{% if c.signed_in %}
+<div class="kh-shell">
+<nav class="kh-menu" aria-label="Main">
+  <a href="/"{% if c.page == "home" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18"/></svg>Now</a>
+  <a href="/requests"{% if c.page == "requests" || c.page == "request" || c.page == "run" || c.page == "folder" || c.page == "changes" || c.page == "visit" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h5l1 3h4l1-3h5M4 13l3-8h10l3 8v6H4z"/></svg>Requests{% if c.waiting > 0 %} <span class="kh-count" aria-label="{{ c.waiting }} waiting">{{ c.waiting }}</span>{% endif %}</a>
+  <a href="/keys"{% if c.page == "keys" || c.page == "key-new" || c.page == "key-replace" || c.page == "key-destination" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9M11.3 12.3 20 3.6M16 7.6l3.2 3.2"/></svg>Keys</a>
+  <button type="button" popovertarget="menu-more"{% if c.page == "identities" || c.page == "identity" || c.page == "machines" || c.page == "machine" || c.page == "machine-rules" || c.page == "settings" %} data-here{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>More</button>
+  <div class="kh-menu__more" id="menu-more" popover>
+    <a href="/identities"{% if c.page == "identities" || c.page == "identity" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Identities</a>
+    <a href="/machines"{% if c.page == "machines" || c.page == "machine" || c.page == "machine-rules" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01"/></svg>Machines</a>
+    <a href="/settings"{% if c.page == "settings" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4"/></svg>Settings</a>
+    <form method="post" action="/logout">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <button type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h5M14 8l4 4-4 4M18 12H9"/></svg>Log out</button>
+    </form>
+  </div>
+</nav>
+{% endif %}
 <main id="main" class="kh-page{% block page_mod %}{% endblock %}">
 {% block content %}{% endblock %}
 <noscript><p class="kh-flag">Keyholder needs JavaScript for passkeys.</p></noscript>
 </main>
+{% if c.signed_in %}</div>{% endif %}
 </body>
 </html>

@@ -76,10 +76,11 @@ pub async fn reset_owner(
     kh_lend::root::end_root_requests(&mut tx, None, Actor::Recovery, "the owner was reset", ms)
         .await?;
     let identities_paused = sqlx::query(
-        "UPDATE identities SET paused_at = ?, paused_reason = ? WHERE paused_at IS NULL",
+        "UPDATE identities SET paused_at = ?, paused_reason = ? WHERE paused_at IS NULL AND id <> ?",
     )
     .bind(ms)
     .bind(PAUSE_REASON)
+    .bind(kh_store::DELIVERIES_IDENTITY)
     .execute(&mut *tx.conn())
     .await?
     .rows_affected();

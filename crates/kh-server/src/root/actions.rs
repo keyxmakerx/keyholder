@@ -1,9 +1,9 @@
-//! The step-ups for root, folders and visits on a machine. A machine's helper checks each of these signatures itself, so they are for owners
+//! The step-ups for root, folders, visits and deliveries on a machine. A machine's helper checks each of these signatures itself, so they are for owners
 //! only, always need the passkey's PIN or fingerprint, and name nothing in their terms that a helper can't know.
 
 use std::collections::BTreeMap;
 
-use kh_core::id::{FolderLoanId, HostId, RootRunId, SshVisitId};
+use kh_core::id::{DeliveryId, FolderLoanId, HostId, RootRunId, SshVisitId};
 use kh_lend::LendError;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -462,6 +462,75 @@ impl StepUpAction for SshApprove {
             let id = visit_id(ctx.subject.as_deref())?;
             lending(ctx)?
                 .visit_approve_in(tx, id, minutes(&ctx.input)?, ctx.person, proof_id)
+                .await
+                .map_err(root_error)?;
+            Ok(json!({ "request": id.to_string(), "state": "approved" }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            lending(ctx)?.root_decided();
+            Ok(reply)
+        })
+    }
+}
+
+/// Deliver one key's value to one service on a machine.
+#[derive(Debug)]
+pub struct DeliveryApprove;
+
+fn delivery_id(s: Option<&str>) -> AppResult<DeliveryId> {
+    s.and_then(|s| DeliveryId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+impl StepUpAction for DeliveryApprove {
+    fn name(&self) -> &'static str {
+        kh_core::root::delivery::DELIVERY_APPROVE_ACTION
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, subject: Option<String>, _: Value) -> AppResult<(Option<String>, Value)> {
+        Ok((
+            Some(delivery_id(subject.as_deref())?.to_string()),
+            json!({}),
+        ))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = delivery_id(ctx.subject.as_deref())?;
+            let (_, doc) = lending(ctx)?
+                .delivery_approvable(conn, id)
+                .await
+                .map_err(root_error)?;
+            Ok(vec![("delivery", doc.text())])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let id = delivery_id(ctx.subject.as_deref())?;
+            lending(ctx)?
+                .delivery_approve_in(tx, id, ctx.person, proof_id)
                 .await
                 .map_err(root_error)?;
             Ok(json!({ "request": id.to_string(), "state": "approved" }))

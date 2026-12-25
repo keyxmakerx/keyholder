@@ -441,10 +441,12 @@ pub async fn lower(
     let id = IdentityId::parse(&id).map_err(|_| AppError::NotFound)?;
     check_ceiling(&to)?;
     let mut tx = app.store.begin_write().await?;
-    let was: Option<String> = sqlx::query_scalar("SELECT ceiling FROM identities WHERE id = ?")
-        .bind(id.to_string())
-        .fetch_optional(tx.conn())
-        .await?;
+    let was: Option<String> =
+        sqlx::query_scalar("SELECT ceiling FROM identities WHERE id = ? AND id <> ?")
+            .bind(id.to_string())
+            .bind(kh_store::DELIVERIES_IDENTITY)
+            .fetch_optional(tx.conn())
+            .await?;
     let Some(was) = was else {
         tx.rollback().await?;
         return Err(AppError::NotFound);

@@ -359,7 +359,7 @@ async fn what_was_taken_away_after_the_copy_stays_away() {
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
     }
     assert_eq!(
-        w.count("SELECT count(*) FROM identities WHERE paused_at IS NULL")
+        w.count("SELECT count(*) FROM identities WHERE paused_at IS NULL AND id <> 'i_00000000000000000000000000'")
             .await,
         0
     );

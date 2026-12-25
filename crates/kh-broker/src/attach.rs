@@ -98,7 +98,7 @@ pub fn credential(attach: &Attach, kind: KeyKind, value: &str) -> Result<Credent
     })
 }
 
-fn login(value: &str) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
+pub(crate) fn login(value: &str) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
     let serde_json::Value::Object(mut m) = serde_json::from_str(value).ok()? else {
         return None;
     };

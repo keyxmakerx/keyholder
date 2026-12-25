@@ -1,7 +1,8 @@
 //! A stand-in for `kh-hostd` on one machine: it enrols with a code and speaks the host API.
 
 use anyhow::{Context as _, bail};
-use kh_core::id::{FolderLoanId, IdentityId, RootRunId, SshVisitId};
+use kh_core::id::{DeliveryId, FolderLoanId, IdentityId, KeyId, RootRunId, SshVisitId};
+use kh_core::root::delivery::{DELIVERY_VERSION, DeliveryDoc, ServiceFact, ServiceFile};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_core::root::policy::{ONE_OFF, Section};
 use kh_core::root::run::{FileFact, ProgramFact, RUN_VERSION, RunDoc, plan_one_off, plan_task};
@@ -192,6 +193,49 @@ impl Machine {
         })
     }
 
+    /// The document for the delivery that the rules call `name`, sealed to `seal_to`, as a helper would write it.
+    ///
+    /// # Errors
+    ///
+    /// The section doesn't have the account or the delivery.
+    pub fn delivery(
+        &self,
+        section: &Section,
+        account: &str,
+        name: &str,
+        seal_to: &[u8; 32],
+    ) -> anyhow::Result<DeliveryDoc> {
+        let grant = section.accounts.get(account).context("no such account")?;
+        let rule = section.deliveries.get(name).context("no such delivery")?;
+        let found = |path: &str| ServiceFile {
+            path: path.to_owned(),
+            owner: 0,
+            sha256: hex(&sha256(path.as_bytes())),
+        };
+        Ok(DeliveryDoc {
+            v: DELIVERY_VERSION,
+            id: DeliveryId::from_parts(u64::try_from(kh_now())?, random()).context("no id")?,
+            host: self.answer.host,
+            nonce: hex(&random::<32>()),
+            account: account.to_owned(),
+            uid: 1001,
+            identity: grant.identity,
+            serial: section.serial,
+            delivery: name.to_owned(),
+            rule: rule.clone(),
+            service: ServiceFact {
+                user: "www-data".to_owned(),
+                uid: 33,
+                groups: ["www-data".to_owned()].into(),
+                unit: vec![found("/etc/systemd/system/site.service")],
+                programs: vec![found("/usr/bin/site")],
+                ports: BTreeSet::new(),
+            },
+            encrypted: true,
+            seal_to: hex(seal_to),
+        })
+    }
+
     /// The document for a visit over SSH, as a helper would write it for `account` with the pinned key.
     ///
     /// # Errors
@@ -312,4 +356,15 @@ pub fn rules_with_ssh(identity: IdentityId, one_off: bool, key: &str) -> Value {
         "identity": identity.to_string(), "ssh": { "key": key, "max_minutes": 60 },
     });
     r
+}
+
+/// These rules, and `agent` may ask for the delivery `site-db`, which takes this key to `site.service`.
+#[must_use]
+pub fn with_delivery(mut rules: Value, key: KeyId) -> Value {
+    rules["accounts"]["agent"]["deliveries"] = json!(["site-db"]);
+    rules["deliveries"] = json!({ "site-db": {
+        "key": key, "key_name": "db-password", "service": "site.service",
+        "to": { "as": "credential", "name": "db_password" }, "restart": true,
+    } });
+    rules
 }
