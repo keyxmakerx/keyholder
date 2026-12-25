@@ -1,0 +1,172 @@
+# 0007: Delivering a secret to a service, not to the AI
+
+- Status: proposed
+- Date: 2026-12-25
+- Planned for 0.2.0-beta.4, after SSH access (decision 0006).
+
+## Context
+
+An AI that deploys an app often has to give the app a secret: a database password, an API key for a payment
+service. Today the owner copies it in by hand, or the AI would need the value, which the rule of this project forbids:
+no stored value is ever handed to an agent.
+
+A delivery puts one key's value in one place on one machine, where one service can read it and the AI's account
+can't. The AI can ask for it, the owner approves it with a passkey, and the root helper (decision 0003) does the work.
+
+## Decision in short
+
+- **Only deliveries that the owner listed in the machine's rules can be asked for**, and a new one waits for
+  `sudo kh-hostd policy accept` at the console, like every rule that allows more.
+- **The value goes from the vault to the helper**, through the broker, sealed to a key that only the helper holds.
+  Keyholder's server never handles it, and neither does a reverse proxy in between.
+- **The helper writes it where only the service can read it**, as a systemd credential by default.
+- **It is refused when the AI could reach the value anyway**: when the service runs as the AI's account, or the AI
+  can change what the service runs, how it is started, or where the value is kept.
+- **Every read of the delivered file by anyone but the service is recorded and alerts the owner.**
+- **Take back** removes the value from the machine. A rotated key is delivered again, with the owner's passkey.
+
+## Asking
+
+```sh
+kh deliver db-password --to site.service
+kh deliver list
+```
+
+The AI names a key it may ask for and a delivery from the machine's list. The answer is the place where the service
+finds it, never the value. `kh deliver` waits for the answer like `kh sudo`, with the same messages and exit codes.
+
+## The machine's list
+
+```json
+"deliveries": [{
+  "name": "site-db",
+  "key": "db-password",
+  "service": "site.service",
+  "as": "credential",
+  "credential": "db_password"
+}]
+```
+
+`as` is `credential` (the default) or `file`, with `path`, `owner` and `mode` (at most `0440`) for a service that
+can't read systemd credentials. A new entry, another key, another service, `file` instead of `credential`, or a wider
+mode is widening and waits for the console.
+
+## Where the value goes
+
+**As a systemd credential.** The helper writes the value to `/etc/keyholder/credstore/<name>`, root's, mode `0400`,
+in a folder that only root can enter. It adds a drop-in to the unit with `LoadCredential=<credential>:<that path>`,
+and reloads systemd. systemd gives the service its own copy under `$CREDENTIALS_DIRECTORY`, readable only by the
+service's user, on a file system that isn't swapped out, and never in the environment, where `/proc/<pid>/environ`,
+crash reports and child processes would see it. Where `systemd-creds` can encrypt with the machine's key or TPM, the
+helper uses `LoadCredentialEncrypted=` and stores only the encrypted form.
+
+**As a file**, only where the owner chose it: written through a handle opened with no links and no other mounts, as
+for folders, owned by root with the group or user named in the rule, mode `0400` or `0440`, and replaced by rename so
+that no half-written file is ever read.
+
+The helper restarts the service only when the rule says so. Otherwise it says that the service needs a restart.
+
+## Refused, whatever the list says
+
+The helper checks these when the request is made, again right before it writes, and every 30 seconds while the
+delivery stands. If one becomes true later, the value is removed and the owner is alerted.
+
+- The service runs as the AI's account, one of its subuid ranges, or a group the AI's account is in; or it has
+  `DynamicUser=` and could share a uid with it.
+- **The AI can change what the service does at start**: it can write the unit file or a drop-in, the program in
+  `ExecStart=` and the others, a folder on their paths, an `EnvironmentFile=`, the `WorkingDirectory=`, or a file
+  the unit names with `ReadWritePaths=` or the like. The helper reads the unit as systemd shows it
+  (`systemctl show`) and checks each path, as `kh sudo` checks programs.
+- The AI can write anywhere on the path to the credential store or to a `file` target, or the target is inside a
+  folder that is lent to an AI.
+- The service runs inside a container, or under another service manager, where the helper can't see who reads it.
+- The service is a user service (`systemctl --user`).
+- The AI's account has sudo, or a group that amounts to root. That is already refused by decision 0003.
+
+## What the owner sees and signs
+
+The helper writes a **delivery document**: version, host id, one-time number, identity, policy serial, the rule's name,
+the key's id and name, the service, the user and groups it runs as, its program and unit with their owners, where the
+value goes, whether the service restarts, and the warnings below. The step-up is `delivery.approve`, with the
+document in its terms. The helper builds the terms itself and checks the signature with the keys it stored, as for
+root runs.
+
+The card warns, in this order:
+
+1. **An AI that controls what the service does with its input can make it reveal the value.** For example, an app with
+   a debug page, or one that writes its settings to a log. A delivery fits a service that the AI deploys but doesn't
+   write. The card says so every time.
+2. The service listens on a port that the AI's account can reach. That is normal, and is why warning 1 matters.
+3. The service restarts when the value arrives.
+
+## How the value travels
+
+1. On approval, Keyholder mints a loan token for that one key, as for the broker, that can read once and lives at
+   most two minutes.
+2. The helper's network process asks the broker for the delivery, with the machine's `khh_` token and an X25519
+   public key that the helper made for this one delivery. That public key is in the signed document.
+3. The broker checks that the delivery is approved and not yet fetched, reads the value with the loan token, and
+   seals it to that public key (HPKE, X25519 with ChaCha20-Poly1305). It answers once.
+4. Only the helper's root process holds the private key. It opens the value, writes it, wipes its copies and forgets
+   the key.
+
+So the value is never in Keyholder's database, logs, events or answers, and a reverse proxy or a hacked Keyholder
+server sees only sealed bytes. The vault's audit log shows the read, and the audit match ties it to the approved
+delivery. A read that isn't tied to one raises the usual alarm.
+
+## While it stands
+
+- The helper puts an audit rule on the stored file, and on the `file` target, for reads by anyone but root and the
+  service's user. Such a read alerts the owner and shows on the reader's timeline.
+- The delivery shows on the machine's page and on Now, with **Take back**.
+- **Rotating the key** in Keyholder lists the deliveries of the old value. Each is delivered again when the owner
+  approves it, in one passkey step for all of them. The old value is removed.
+
+## Taking it back
+
+On **Take back**, a removed rule, a paused or removed identity, "Shut it all down", or a removed machine, the helper
+deletes the stored value and the drop-in, reloads systemd, and says that a running service still holds the value in
+memory until it restarts. Ending what a service already knows is not possible, so the page says to rotate the key
+when that matters.
+
+Deliveries stand until they are taken back: a service needs its secret for as long as it runs. They don't end with
+recording, because the AI gains nothing from a stored value it can't read. A read that recording would have seen is
+the one thing missed meanwhile, so the page shows that recording was off.
+
+## Keyholder's side
+
+| Thing | Names |
+| --- | --- |
+| Migrations | 0090-0099 |
+| Ids | `d_` |
+| Step-up | `delivery.approve`. Taking back needs no passkey |
+| Events | `delivery.requested`, `delivery.refused`, `delivery.approved`, `delivery.declined`, `delivery.fetched`, `delivery.written`, `delivery.read_by_other`, `delivery.removed`, `delivery.stuck` |
+| Broker | `POST /deliveries/{id}`, machine token only, answers once |
+
+No answer to an agent holds the value, its hash or its length. The no-leak suite gets a marker value delivered and
+checks every answer, log and database row, the broker's log and the helper's files other than the target.
+
+## What this doesn't stop
+
+- **A service that does what the AI tells it to.** See warning 1. This is the main limit, and the card says it.
+- **What the service does with the value**, such as sending it on, logging it, or keeping it in memory after Take back.
+- **Root on the machine**, or an approved root command, which can read it.
+- **Backups of the machine**, which hold the stored value. With `LoadCredentialEncrypted=` they hold only the
+  encrypted form.
+
+## Alternatives
+
+| Alternative | Why not |
+| --- | --- |
+| An environment variable in the unit | other processes of the same user, crash reports and children see it; systemd advises against it |
+| Keyholder's server sends the value | puts values in the one process that is meant never to hold them |
+| The machine reads the vault itself | gives every machine a path to the vault and a vault token |
+| The AI writes the file with a value it never sees, through a pipe | the AI can read any pipe it holds |
+| Fetch the value every time the service starts | needs the vault up for every restart, and a token on the machine that can read again |
+
+## Build order
+
+1. Policy rules, the delivery document and its checks in `kh-core`, migration 0090, Keyholder's request flow and the
+   broker's endpoint, with the sealing and the no-leak scenario.
+2. `kh-hostd`: the checks on the unit, writing credentials and files, the audit rule, take back, and `kh deliver`.
+3. The pages and the guide, then a run on a real machine with systemd.
