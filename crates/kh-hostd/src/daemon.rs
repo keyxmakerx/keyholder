@@ -9,6 +9,7 @@ use crate::recording::{Places, Recorder};
 use crate::records::Records;
 use crate::run::Runner;
 use crate::service::{Service, boot_secs, clear_inputs};
+use crate::ssh::visits::{Visits, With};
 use crate::trust::TrustFile;
 use kh_core::id::FolderLoanId;
 use kh_core::root::talk::SOCKET;
@@ -29,7 +30,7 @@ const TICK: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_secs(5);
 /// How long to wait before Keyholder is asked again for orders, once it didn't answer.
 const ASK_AGAIN: Duration = Duration::from_secs(15);
-/// How often the lent folders are looked after.
+/// How often the lent folders and the visits are looked after.
 const FOLDERS: Duration = Duration::from_secs(1);
 /// How many connections may be open at once, over all accounts.
 const MOST: usize = 64;
@@ -131,6 +132,12 @@ impl Place {
         crate::ssh::server::Server::installed(self.run.join("ssh"))
     }
 
+    /// Where the visits' files are.
+    #[must_use]
+    pub fn visits(&self) -> PathBuf {
+        self.state.join("visits")
+    }
+
     /// The record of what is done with the files in them.
     #[must_use]
     pub fn files(&self) -> Arc<Files> {
@@ -178,6 +185,14 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
     let keeper = Keeper::start(place.folders(), files.clone(), boot_secs)?;
     runner.clear()?;
     clear_inputs(Path::new("/run/kh-hostd/in"))?;
+    // The door of an earlier helper's visits, before anything that may take time.
+    let visits = Arc::new(Visits::start(
+        place.visits(),
+        &place.run.join("ssh"),
+        place.ssh().ok(),
+        runner.cgroups.clone(),
+        boot_secs,
+    )?);
     let records = place.records()?;
     records.recover()?;
     DirBuilder::new()
@@ -210,6 +225,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
             std::thread::sleep(FOLDERS);
         }
     })?;
+    look_after(&visits, &service)?;
     let ticker = service.clone();
     std::thread::Builder::new().spawn(move || {
         loop {
@@ -258,6 +274,37 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Looks after the visits over SSH, with a thread for each part so that none holds up another.
+fn look_after(visits: &Arc<Visits>, service: &Arc<Service<NetProcess>>) -> io::Result<()> {
+    let every = |rest: Duration, part: fn(&Visits, With<'_>)| {
+        let (visits, service) = (visits.clone(), service.clone());
+        std::thread::Builder::new().spawn(move || {
+            loop {
+                part(&visits, with(&service));
+                std::thread::sleep(rest);
+            }
+        })
+    };
+    every(FOLDERS, Visits::tick)?;
+    every(FOLDERS, Visits::chores)?;
+    every(FOLDERS, |v, w| {
+        // Nobody can be let in before the machine is added.
+        if !(matches!(w.trust.exists(), Ok(true)) && v.follow(w)) {
+            std::thread::sleep(ASK_AGAIN);
+        }
+    })?;
+    Ok(())
+}
+
+fn with(s: &Service<NetProcess>) -> With<'_> {
+    With {
+        net: &s.net,
+        trust: &s.trust,
+        recording: s.recording.as_ref(),
+        records: &s.records,
+    }
 }
 
 /// One open connection. Counted back even if its thread never began, or broke.

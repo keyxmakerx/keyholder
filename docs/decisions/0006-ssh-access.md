@@ -158,7 +158,8 @@ which has 8.9, and RHEL, Rocky and Alma 9 before 9.8, which have 8.7.
 
 ## Opening
 
-1. The account's checks and recording's `ready(account)` must say yes. What runs under the account is ended.
+1. The account's checks must say yes. What runs under the account is ended, and then recording's `ready(account)` must
+   say yes. That order, because recording starts a program under the account to see that it is recorded.
 2. The helper writes the visit to a root-only file: what was signed, and the end.
 3. It asks Keyholder once more. Nothing opens without its yes, so Keyholder knows of every visit.
 4. It writes the key file under another name and renames it, so that it is never half there:
@@ -191,6 +192,11 @@ closed and opened again, but a program that was ended can't.
 The helper counts by `CLOCK_BOOTTIME`, which nobody can set. The SSH server goes by the wall clock. Whichever comes
 first closes the door.
 
+Every 3 seconds the helper also ends what runs under a visiting account that has no visit, and removes a key file that
+belongs to no visit. It does this only for accounts that the rules name for SSH **and** that `kh-hostd ssh setup` has
+set up, so programs of an account that is in use aren't ended before the owner has set it up. Keyholder hears of it as
+`ssh.stray`, at most every 10 minutes for one account.
+
 **If the helper stops or crashes,** `kh-hostd ssh close` in `ExecStopPost` does steps 1 and 2. If even that doesn't run,
 the server refuses new logins from the end time on by itself, and the helper ends what is left when it starts again.
 **After a restart of the machine** `/run` is empty and every visit is over.
@@ -201,6 +207,8 @@ the server refuses new logins from the end time on by itself, and the helper end
   once, and the owner gets no card.
 - **Between asking and approving:** the owner's tap is kept for what is left of the 15 minutes. The helper opens only if
   it fetches the tap in that time, and otherwise nothing happens. The page says "waiting for the machine", not "open".
+- **While the tap waits,** a helper that starts again no longer knows the document it wrote, so the visit isn't opened
+  and the AI has to ask again.
 - **During a visit:** "Take back" can't reach it. The page says "not taken back yet", and until when at the latest. On
   its own the helper ends the visit after 5 minutes without Keyholder, or at the end time if that is sooner.
 

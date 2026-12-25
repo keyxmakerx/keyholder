@@ -262,8 +262,8 @@ says why. If the folder was moved or replaced, put it back at its path, and the 
 
 ### Someone can't log in over SSH after `kh-hostd ssh setup`
 
-`sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. No visit can be opened
-yet, so there is no need to run it now. It writes one file, for those accounts only, and puts the old settings back if
+`sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. Keyholder can't
+ask for a visit yet, so there is no need to run it now. It writes one file, for those accounts only, and puts the old settings back if
 anything changes for anyone else or the server stops answering. Nobody can log in to an account for visits outside a
 visit, and that is on purpose. To take it all away: `sudo kh-hostd ssh remove`. If that doesn't work, by hand:
 
@@ -273,6 +273,12 @@ sudo sshd -t && sudo systemctl reload ssh    # sshd on RHEL, Rocky, Alma, Fedora
 ```
 
 It needs OpenSSH 9.1 or newer. Ubuntu 22.04 has 8.9, and RHEL, Rocky and Alma 9 have 8.7 before their release 9.8.
+
+### A program of the AI's account ends by itself
+
+An account that is set up for visits is only for visits. Outside one, everything that runs under it is ended within a few
+seconds, also a cron job or a service. Use another account for those. `sudo kh-hostd ssh list` shows the open visits, and
+`sudo kh-hostd ssh end <id>` or `sudo kh-hostd ssh end all` ends them, also when Keyholder can't be reached.
 
 ### Nothing starts any more
 

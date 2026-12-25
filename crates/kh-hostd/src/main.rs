@@ -24,6 +24,9 @@ Run these as root, at this machine:
   kh-hostd activity show <folder id>    what changed in a lent folder; Keyholder shows the id with the folder
   kh-hostd ssh setup                    set the SSH server up for the accounts that an AI may visit
   kh-hostd ssh remove                   take that away again
+  kh-hostd ssh list
+  kh-hostd ssh end <id>|all             end a visit and all that runs in it, also without Keyholder
+  kh-hostd ssh close                    the same for all; the service does it when it stops
   kh-hostd recording resume             after records were lost, and you have looked
   kh-hostd doctor
   kh-hostd serve                        the service itself";
@@ -69,6 +72,9 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["folder", "close"] => c.folder_close(&place)?,
         ["activity", "show", loan] => c.activity_show(&place, loan)?,
         ["ssh", "setup"] => c.ssh_setup(&place)?,
+        ["ssh", "list"] => c.ssh_list(&place)?,
+        ["ssh", "end", which] => c.ssh_end(&place, which)?,
+        ["ssh", "close"] => c.ssh_close(&place)?,
         ["ssh", "remove"] => c.ssh_remove(&place)?,
         ["recording", "resume"] => c.recording_resume(&place)?,
         ["doctor"] => {

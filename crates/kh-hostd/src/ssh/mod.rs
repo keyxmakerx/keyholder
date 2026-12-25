@@ -1,9 +1,8 @@
 //! Letting an AI into an account over SSH: which accounts can be visited, and what the machine's own SSH server has to
 //! do for it. Decision 0006.
-//!
-//! Nothing opens a visit yet.
 
 pub mod server;
+pub mod visits;
 
 use crate::account::{self, AccountError};
 use crate::folders::check_ranges;
