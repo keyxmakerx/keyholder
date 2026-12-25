@@ -262,8 +262,8 @@ says why. If the folder was moved or replaced, put it back at its path, and the 
 
 ### Someone can't log in over SSH after `kh-hostd ssh setup`
 
-`sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. Keyholder can't
-ask for a visit yet, so there is no need to run it now. It writes one file, for those accounts only, and puts the old settings back if
+`sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. Keyholder has
+no page for approving a visit yet, so there is no need to run it now. It writes one file, for those accounts only, and puts the old settings back if
 anything changes for anyone else or the server stops answering. Nobody can log in to an account for visits outside a
 visit, and that is on purpose. To take it all away: `sudo kh-hostd ssh remove`. If that doesn't work, by hand:
 

@@ -53,6 +53,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/root/requests/{id}/start", post(start))
         .route("/v1/root/requests/{id}/result", post(result))
         .merge(super::folders::routes())
+        .merge(super::visits::routes())
 }
 
 pub(super) fn internal(e: AppError) -> ApiError {

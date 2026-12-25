@@ -33,6 +33,7 @@ mod takeback;
 pub mod tokens;
 mod vault;
 mod views;
+pub mod visit;
 
 pub use approve::{APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId, ValueSource};
 pub use audit::{AuditFinding, AuditReport, AuditWatch};
@@ -60,6 +61,10 @@ pub use vault::VaultBackend;
 pub use views::{
     CeilingView, LoanView, Named, NewKeyAsk, Paused, RequestView, RetryView, Revocation, Status,
     WhoAmI, refusal_message,
+};
+pub use visit::{
+    SSH_APPROVE_ACTION, Visit, VisitAsk, VisitReport, VisitState, VisitView, VisitWork,
+    refusal_words,
 };
 
 use kh_core::ceiling::{Ceiling, KeyFacts};

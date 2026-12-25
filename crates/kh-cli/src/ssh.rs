@@ -1,4 +1,4 @@
-//! `kh ssh`: getting into another machine for some time. So far only the AI's own key pair.
+//! `kh ssh key`: the AI's own key pair, for getting into other machines.
 //!
 //! The private key never leaves this machine. The system's OpenSSH makes it and later uses it, so `kh` never reads it.
 
@@ -12,6 +12,27 @@ use crate::Error;
 use crate::api::Api;
 use crate::config::config_dir;
 
+/// The folder that holds the pair. It is made if it isn't there.
+pub(crate) fn dir() -> Result<PathBuf, Error> {
+    let dir = config_dir().ok_or_else(|| {
+        Error::Config("no place for the key: HOME and XDG_CONFIG_HOME are not set".into())
+    })?;
+    make_private_dir(&dir).map_err(|e| Error::io(format!("cannot make {}", dir.display()), e))?;
+    Ok(dir)
+}
+
+/// The private key's file, if there is one and only this account can read it.
+pub(crate) fn pair(dir: &Path) -> Result<PathBuf, Error> {
+    let path = dir.join("ssh_ed25519");
+    if !path.exists() {
+        return Err(Error::Config(
+            "there is no key pair yet; run kh ssh key, and have the owner put the key in the machine's rules".into(),
+        ));
+    }
+    public_half(&path)?;
+    Ok(path)
+}
+
 /// Shows this AI's public key to Keyholder, and makes the pair first if there is none, or if `new` asks for another
 /// one. Returns the key as it is in the file here, whatever Keyholder answers.
 ///
@@ -19,10 +40,7 @@ use crate::config::config_dir;
 /// OpenSSH isn't installed, the file isn't safe or can't be written, or Keyholder refused. A pair that was there is
 /// still in use then.
 pub fn key(api: &Api, new: bool) -> Result<SshKey, Error> {
-    let dir = config_dir().ok_or_else(|| {
-        Error::Config("no place for the key: HOME and XDG_CONFIG_HOME are not set".into())
-    })?;
-    make_private_dir(&dir).map_err(|e| Error::io(format!("cannot make {}", dir.display()), e))?;
+    let dir = dir()?;
     let path = dir.join("ssh_ed25519");
     let there = path
         .try_exists()
@@ -49,7 +67,7 @@ pub fn key(api: &Api, new: bool) -> Result<SshKey, Error> {
     Ok(key)
 }
 
-fn make_private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
