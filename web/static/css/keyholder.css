@@ -273,12 +273,20 @@ h3.kh-eyebrow, legend.kh-eyebrow { font-size: var(--kh-t-md); }
   content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--kh-ink);
 }
 .kh-menu > a .kh-count { position: absolute; top: 4px; left: 54%; }
-.kh-menu__more[popover] {
-  position: fixed; inset: auto var(--kh-s3) calc(74px + env(safe-area-inset-bottom, 0px)) auto;
-  width: min(260px, calc(100vw - 24px)); margin: 0; padding: var(--kh-s2);
-  border: 1px solid var(--kh-line-firm); border-radius: var(--kh-r1);
-  max-height: calc(100dvh - 90px); overflow-y: auto;
-  background: var(--kh-surface); color: var(--kh-body);
+/* A browser too old for popover shows these pages in the bar, under the first ones. */
+.kh-menu__more { grid-column: 1 / -1; }
+@supports selector(:popover-open) {
+  .kh-menu__more[popover] {
+    position: fixed; inset: auto var(--kh-s3) calc(74px + env(safe-area-inset-bottom, 0px)) auto;
+    width: min(260px, calc(100vw - 24px)); margin: 0; padding: var(--kh-s2);
+    border: 1px solid var(--kh-line-firm); border-radius: var(--kh-r1);
+    max-height: calc(100dvh - 90px); overflow-y: auto;
+    background: var(--kh-surface); color: var(--kh-body);
+  }
+}
+@supports not selector(:popover-open) {
+  .kh-menu { position: static; }
+  .kh-menu > button { display: none; }
 }
 .kh-menu__more button { width: 100%; }
 /* What has the focus is never under the bar at the bottom. */
