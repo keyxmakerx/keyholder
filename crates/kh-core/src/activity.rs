@@ -114,7 +114,8 @@ impl Recording {
             Self::RingUnknown => "The Linux version there can't turn off io_uring.",
             Self::X32 => "The kernel there runs x32 programs, which can't be recorded.",
             Self::OldProcess => {
-                "An AI's account has a program running from before the recording began."
+                "An AI's account has a program running from before the recording began. “sudo kh-hostd doctor” there says \
+                 which, and how to end it."
             }
             Self::Probe => "A test program there left no record.",
             Self::Disk => "The records can't be written there.",
@@ -607,8 +608,8 @@ mod tests {
     #[test]
     fn a_line_reads_like_a_shells_and_holds_no_password() {
         assert_eq!(
-            ran(&["echo", "it's", "", "a b"]).line,
-            "echo 'it'\\''s' '' 'a b'"
+            ran(&["touch", "it's", "", "a b"]).line,
+            "touch 'it'\\''s' '' 'a b'"
         );
         assert_eq!(ran(&["mysql", "-phunter2"]).line, "mysql -p[redacted]");
         assert_eq!(ran(&["é", "a\u{202e}\"b"]).line, "é 'a\\u{202e}\"b'");

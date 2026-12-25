@@ -10,7 +10,7 @@ const PLAIN_P: &[&str] = &[
 
 /// Programs that start the program named behind them.
 const WRAPPERS: &[&str] = &[
-    "sudo", "doas", "env", "exec", "nohup", "time", "timeout", "nice",
+    "sudo", "doas", "env", "exec", "nohup", "time", "timeout", "nice", "busybox", "xargs", "stdbuf",
 ];
 
 /// The short flags of `ssh` that have a value.
@@ -22,6 +22,8 @@ enum Kind {
     Other,
     PlainP,
     Wrapper,
+    /// `echo` or `printf`.
+    Echo,
     Ssh,
     /// `docker` or `podman`: `-p` is a port, but a password after `login`.
     Docker,
@@ -80,6 +82,7 @@ impl Tool {
         let kind = match name {
             "ssh" => Kind::Ssh,
             "docker" | "podman" => Kind::Docker,
+            "echo" | "printf" => Kind::Echo,
             _ if PLAIN_P.contains(&name) => Kind::PlainP,
             _ if WRAPPERS.contains(&name) => Kind::Wrapper,
             _ => special(name).unwrap_or(Kind::Other),
@@ -96,7 +99,12 @@ impl Tool {
     }
 
     pub(super) fn plain_p(&self) -> bool {
-        !matches!(self.kind, Kind::Other | Kind::Wrapper)
+        !matches!(self.kind, Kind::Other | Kind::Wrapper | Kind::Echo)
+    }
+
+    /// Whether it only writes its arguments.
+    pub(super) fn echoes(&self) -> bool {
+        self.kind == Kind::Echo
     }
 
     /// The next word was the value of a flag that means the same for every program.

@@ -2,9 +2,9 @@
 //! things you can do from any page: take a loan back, and "Shut it all down".
 
 use askama::Template;
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
+use axum::{Form, Json};
 use kh_core::event::Actor;
 use kh_core::id::LoanId;
 use kh_core::model::ExposureTier;
@@ -12,6 +12,7 @@ use serde_json::json;
 
 use super::folders::{self, Lent};
 use super::query::{self, LoanRow, RequestRow};
+use super::removed::From;
 use super::root_query;
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
@@ -127,7 +128,7 @@ pub struct Out {
 }
 
 impl Out {
-    fn new(l: &LoanRow, now: i64) -> Self {
+    pub fn new(l: &LoanRow, now: i64) -> Self {
         let left_ms = (l.expires_ms - now).max(0);
         let total = (l.expires_ms - l.created_ms).max(1);
         let left_pct = (left_ms * 100 / total).clamp(0, 100);
@@ -387,6 +388,7 @@ pub async fn take_back(
     State(app): State<AppState>,
     s: Session,
     Path(id): Path<String>,
+    Form(from): Form<From>,
 ) -> AppResult<Response> {
     let person = require_person(&s)?;
     let loan = LoanId::parse(&id).map_err(|_| AppError::NotFound)?;
@@ -397,7 +399,7 @@ pub async fn take_back(
     if matches!(rev, kh_lend::Revocation::Queued) {
         tracing::warn!(loan = %loan, "take-back queued; the vault has not revoked the token yet");
     }
-    Ok(see_other("/"))
+    Ok(see_other(from.href()))
 }
 
 /// `POST /shutdown`, from the hold button in the bar. No passkey: stopping is always allowed.

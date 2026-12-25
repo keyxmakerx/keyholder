@@ -509,7 +509,7 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     assert_eq!(r.state(), Ok(()));
 
     // A program with odd arguments, and one that root runs for the account.
-    as_agent("cd /usr; /bin/echo 'two words' '\"q\"' \"$(printf 'a\\nb')\"");
+    as_agent("cd /usr; /bin/true 'two words' '\"q\"' \"$(printf 'a\\nb')\"");
     let l = recorded(&places.log, "a\nb");
     assert_eq!(l["args"][1], "two words");
     assert_eq!(l["args"][2], "\"q\"");
@@ -517,13 +517,16 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     let s = Command::new("/bin/sh")
         .args([
             "-c",
-            "echo 65534 > /proc/self/loginuid; /bin/echo for-the-account",
+            "echo 65534 > /proc/self/loginuid; /bin/true for-the-account",
         ])
         .status()
         .unwrap();
     assert!(s.success());
     let l = recorded(&places.log, "for-the-account");
     assert_eq!((&l["uid"], &l["auid"]), (&0.into(), &AGENT.1.into()));
+    // A password from a program of its own to one that reads it.
+    as_agent("/usr/bin/printf pw-in-a-pipe | sudo -S true; true");
+    recorded(&places.log, "pw-in-a-pipe");
     // The helper's own test isn't in the record.
     assert!(!lines(&places.log).iter().any(|l| l["args"][1] == "__probe"));
 
@@ -532,6 +535,9 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     let batch = r.unsent(host(1)).unwrap().unwrap();
     batch.check().unwrap();
     let row = |what: &str| batch.ran.iter().find(|r| r.line.contains(what)).unwrap();
+    let mut writers = batch.ran.iter().filter(|r| r.program.ends_with("/printf"));
+    assert!(writers.any(|r| r.line == "/usr/bin/printf [redacted]"));
+    assert!(!batch.ran.iter().any(|r| r.line.contains("pw-in-a-pipe")));
     let odd = row("two words");
     assert_eq!((odd.account.as_str(), odd.root), ("nobody", false));
     let root = row("for-the-account");
