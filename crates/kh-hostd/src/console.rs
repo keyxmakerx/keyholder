@@ -412,12 +412,15 @@ impl Console<'_> {
         for line in &look.lines {
             self.say(format!("  {line}"))?;
         }
-        for (account, ssh) in new
+        for (account, identity, ssh) in new
             .accounts
             .iter()
-            .filter_map(|(a, g)| Some((a, g.ssh.as_ref()?)))
+            .filter_map(|(a, g)| Some((a, g.identity, g.ssh.as_ref()?)))
         {
-            let old = (t.in_force().accounts.get(account)).and_then(|g| g.ssh.as_ref());
+            // The owner compared the old key as one AI's. For another AI, nothing was compared yet.
+            let old = (t.in_force().accounts.get(account))
+                .filter(|g| g.identity == identity)
+                .and_then(|g| g.ssh.as_ref());
             if old == Some(ssh) {
                 continue;
             }
@@ -426,7 +429,11 @@ impl Console<'_> {
             } else {
                 Vec::from_iter(ssh.from.iter().map(String::as_str)).join(", ")
             };
-            let print = ssh.key().map(|k| k.fingerprint()).unwrap_or_default();
+            let Some(print) = ssh.key().map(|k| k.fingerprint()) else {
+                return stop(format!(
+                    "the SSH key for {account} can't be read: nothing was accepted"
+                ));
+            };
             self.say(format!(
                 "\nAn AI may ask to log in as {account} over SSH, from {from}, for {} minutes at most.\n  Its key: {print}",
                 ssh.max_minutes
