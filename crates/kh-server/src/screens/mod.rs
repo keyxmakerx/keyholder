@@ -14,6 +14,7 @@ pub mod keys;
 pub mod machines;
 pub mod now;
 pub mod query;
+pub mod removed;
 pub mod requests;
 pub mod root_query;
 pub mod runs;

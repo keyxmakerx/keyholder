@@ -7,6 +7,7 @@ use time::Duration;
 use super::people;
 use super::stepup::{BoxFut, StepUpAction, StepUpCtx};
 use crate::events::{Actor, WriteTx, ev};
+use crate::screens::removed;
 use crate::util::clean_line;
 use crate::web::error::{AppError, AppResult};
 use crate::web::session;
@@ -167,6 +168,7 @@ impl StepUpAction for PasskeyRemove {
                     .bind(&id)
                     .fetch_optional(tx.conn())
                     .await?;
+            let (keys, folders) = removed::ids(tx.conn(), &ctx.person, Some(&id)).await?;
             if !people::delete_passkey(tx.conn(), &ctx.person, &id).await? {
                 return Err(AppError::NotFound);
             }
@@ -183,15 +185,22 @@ impl StepUpAction for PasskeyRemove {
                 "auth.passkey_removed",
                 Actor::Person(ctx.person),
                 Some(id),
-                json!({ "proof": proof_id, "sessions_ended": ended }),
+                json!({
+                    "proof": proof_id,
+                    "sessions_ended": ended,
+                    "loans_out": keys.len(),
+                    "folders_out": folders.len(),
+                }),
             ))
             .await?;
+            let out = keys.len() + folders.len();
+            // Settings lists what is still out.
             let next = if keep.is_some() {
                 "/settings"
             } else {
                 "/login"
             };
-            Ok(json!({ "next": next, "nickname": nickname }))
+            Ok(json!({ "next": next, "nickname": nickname, "out": out }))
         })
     }
 
@@ -203,12 +212,23 @@ impl StepUpAction for PasskeyRemove {
     ) -> BoxFut<'a, AppResult<Value>> {
         Box::pin(async move {
             // Someone holding one passkey could remove the owner's others.
-            let name = reply["nickname"].as_str().unwrap_or("A passkey");
+            let name = reply["nickname"].as_str().unwrap_or("without a name");
+            let out = match reply["out"].as_u64() {
+                None | Some(0) => String::new(),
+                Some(1) => {
+                    " One key or folder that it lent is still out: look at it under Settings."
+                        .into()
+                }
+                Some(n) => format!(
+                    " {n} keys or folders that it lent are still out: look at them under Settings."
+                ),
+            };
             crate::alerts::notify_soon(
                 &ctx.app,
                 "Keyholder: passkey removed",
                 format!(
-                    "The passkey {name} no longer works, and every other browser was logged out. If this was not you                      and you can't log in, stop Keyholder and run keyholder recover on its machine."
+                    "The passkey {name} no longer works, and every other browser was logged out.{out} If this was not \
+                     you and you can't log in, stop Keyholder and run keyholder recover on its machine."
                 ),
             );
             Ok(json!({ "next": reply["next"] }))

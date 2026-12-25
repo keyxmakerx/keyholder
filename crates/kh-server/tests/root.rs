@@ -761,8 +761,8 @@ async fn summaries_are_taken_once_and_in_order() {
         Ran::new(
             1_500,
             account,
-            "/bin/echo",
-            &["echo".into(), a.into()],
+            "/bin/ls",
+            &["ls".into(), a.into()],
             false,
             false,
         )
@@ -794,7 +794,7 @@ async fn summaries_are_taken_once_and_in_order() {
             .await
             .unwrap();
     assert_eq!(events.len(), 2);
-    assert!(events[0].contains(&one.record_sha256) && !events[0].contains("echo"));
+    assert!(events[0].contains(&one.record_sha256) && !events[0].contains("ls "));
     // The account's identity comes from the policy.
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT line, identity_id FROM activity_programs WHERE batch = 1 ORDER BY id",
@@ -805,8 +805,8 @@ async fn summaries_are_taken_once_and_in_order() {
     assert_eq!(
         rows,
         [
-            ("echo one".to_owned(), Some(w.bot.to_string())),
-            ("echo two".to_owned(), None)
+            ("ls one".to_owned(), Some(w.bot.to_string())),
+            ("ls two".to_owned(), None)
         ]
     );
     // An agent can't send any, and what is there can't be changed or removed early.
@@ -1542,12 +1542,40 @@ async fn the_folder_pages_follow_a_loan_and_the_rules_form_keeps_the_list() {
     at(&now, &format!("data-folder=\"{id}\""));
     post("report", json!({ "state": "closed", "why": "halted" })).await;
     at(&w.page(&card_at).await, "Closed for now, with ");
+    // A program from before the recording: the page says how to end it.
+    let terminate = "sudo loginctl terminate-user agent<";
+    assert!(!w.page(&card_at).await.contains(terminate));
+    m.report("old_process").await.unwrap().ok_json().unwrap();
+    at(&w.page(&card_at).await, terminate);
+    m.report("on").await.unwrap().ok_json().unwrap();
+
+    // The passkey that approved it is removed with another one. Then Settings lists the folder.
+    let listed = "id=\"removed-lent\"";
+    let phone = w.owner.add_passkey(&w.base, "Phone").await.unwrap();
+    assert!(!w.page("/settings").await.contains(listed));
+    w.owner.passkey = phone;
+    let old: String = sqlx::query_scalar("SELECT id FROM passkeys WHERE nickname <> 'Phone'")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let (_, r) = w
+        .owner
+        .step_up("passkey.remove", Some(&old), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(r.ok_json().unwrap(), json!({ "next": "/settings" }));
+    let settings = w.page("/settings").await;
+    at(&settings, listed);
+    at(&settings, &format!("data-folder=\"{id}\""));
+
     // Twice is as good as once.
-    for _ in 0..2 {
+    for (from, back) in [("", "/"), ("settings", "/settings#removed-lent")] {
         let to = format!("{card_at}/take-back");
-        let r = w.owner.browser.post_form(&to, &[]).await.unwrap();
-        assert_eq!(r.location(), "/");
+        let form = [("from", from)];
+        let r = w.owner.browser.post_form(&to, &form).await;
+        assert_eq!(r.unwrap().location(), back);
     }
+    assert!(!w.page("/settings").await.contains("take-back\""));
     let card = w.page(&card_at).await;
     at(&card, "Being taken back.");
     assert!(!card.contains("take-back\""));

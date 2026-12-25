@@ -21,6 +21,47 @@
     <p>Remove each one you lost or don't recognize.</p>
   </div>
   {% endif %}
+  {% if !still_out.is_empty() %}
+  <div class="kh-panel kh-panel--needs kh-stack" id="removed-lent">
+    <h3 class="kh-h3">Lent with a passkey that you removed</h3>
+    <p>These are still out. If someone else may have had that passkey, take back what you didn't approve yourself.</p>
+    <ul class="kh-tags">
+      {% for o in still_out.keys %}
+      <li class="kh-keytag" data-loan="{{ o.id }}">
+        <div class="kh-keytag__body">
+          <span class="kh-keytag__key">{{ o.key }}</span>
+          <span class="kh-keytag__who">{{ o.who }} · {{ o.left_words }}</span>
+          <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ o.why }}”</span>
+        </div>
+        <div class="kh-keytag__foot">
+          <form method="post" action="/loans/{{ o.id }}/take-back">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="from" value="settings">
+            <button class="kh-btn kh-btn--small" type="submit">Take back<span class="kh-visually-hidden"> {{ o.key }} from {{ o.who }}</span></button>
+          </form>
+        </div>
+      </li>
+      {% endfor %}
+      {% for f in still_out.folders %}
+      <li class="kh-keytag" data-folder="{{ f.id }}">
+        <div class="kh-keytag__body">
+          <a class="kh-keytag__key" href="/folders/{{ f.id }}">{{ f.path }}</a>
+          <span class="kh-keytag__who">{{ f.who }} on {{ f.machine }} · {{ f.access }}</span>
+          <span class="kh-keytag__who">{{ f.state }}</span>
+          <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ f.why }}”</span>
+        </div>
+        {% if f.take_back %}
+        <div class="kh-keytag__foot">
+          <form method="post" action="/folders/{{ f.id }}/take-back">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="from" value="settings">
+            <button class="kh-btn kh-btn--small" type="submit">Take back<span class="kh-visually-hidden"> {{ f.path }} from {{ f.who }}</span></button>
+          </form>
+        </div>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
   <div class="kh-table-wrap">
     <table class="kh-table" id="passkeys">
       <thead><tr><th scope="col">Name</th><th scope="col">Added</th><th scope="col">Last used</th><th scope="col">PIN at setup</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
