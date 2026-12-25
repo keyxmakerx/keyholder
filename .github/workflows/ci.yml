@@ -54,6 +54,20 @@ jobs:
       - run: scripts/test-root.sh alpine
       - run: scripts/check-no-testkit.sh
 
+  ssh:
+    name: SSH visit (the runner's own sshd, systemd)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: dpkg -s openssh-server >/dev/null || (sudo apt-get update && sudo apt-get install -y openssh-server)
+      # Ubuntu may start it at the first connection only.
+      - run: sudo systemctl start ssh.service && systemctl status --no-pager ssh.service
+      - run: scripts/test-ssh-systemd.sh
+      - if: failure()
+        run: sudo journalctl --no-pager -n 200 -u ssh.service
+
   e2e:
     name: browser test (virtual authenticator)
     runs-on: ubuntu-24.04
