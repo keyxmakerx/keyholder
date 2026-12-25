@@ -287,6 +287,11 @@ impl Unit {
         self.all(name).first().map_or("", String::as_str)
     }
 
+    /// The service's cgroup, or nothing if it doesn't run.
+    pub(super) fn group(&self) -> &str {
+        self.one("ControlGroup")
+    }
+
     /// Who the service runs as. An AI's account, and a group that one is in, are refused.
     pub(super) fn runs_as(&self, ais: &[Ai]) -> Result<RunsAs, Refusal> {
         let service = &self.name;

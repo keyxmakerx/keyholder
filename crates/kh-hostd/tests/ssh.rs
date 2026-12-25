@@ -209,6 +209,15 @@ impl World {
         let names: BTreeSet<String> = accounts.iter().map(|a| a.name.clone()).collect();
         self.server.setup(&names).map_err(|e| e.to_string())
     }
+
+    /// Lets one account go, or all of them.
+    fn let_go(&self, one: Option<&Account>) -> Result<(), String> {
+        let names = match one {
+            Some(a) => [a.name.clone()].into(),
+            None => self.server.accounts().unwrap(),
+        };
+        self.server.release(&names).map_err(|e| e.to_string())
+    }
 }
 
 impl Drop for World {
@@ -336,7 +345,7 @@ fn the_owner_can_log_in_throughout() {
     assert!(gets_in(&w, &visitor));
     let e = w.setup(&[&visitor]).unwrap_err();
     assert!(e.contains("has a visit now"), "{e}");
-    w.server.remove().unwrap_err();
+    w.let_go(None).unwrap_err();
     fs::remove_file(&line).unwrap();
     assert!(!gets_in(&w, &visitor));
 
@@ -344,7 +353,7 @@ fn the_owner_can_log_in_throughout() {
     w.conf("50-mine.conf", "NoSuchSetting yes\n");
     let e = w.setup(&[&visitor]).unwrap_err();
     assert!(e.contains("doesn't take its settings"), "{e}");
-    w.server.remove().unwrap_err();
+    w.let_go(None).unwrap_err();
     assert_eq!(w.ours(), before);
 
     // One that comes before ours wins, so a visit would not be what was promised.
@@ -371,10 +380,10 @@ fn the_owner_can_log_in_throughout() {
     assert_eq!(doors, [format!("allowusers {}", sam.name)]);
     w.conf("00-first.conf", "");
 
-    // And away again. The key that the account had before counts again.
-    w.setup(&[&second]).unwrap();
+    // And away again, one at a time. The key that the account had before counts again.
+    w.let_go(Some(&visitor)).unwrap();
     assert!(gets_in(&w, &visitor) && !gets_in(&w, &second));
-    w.server.remove().unwrap();
+    w.let_go(None).unwrap();
     assert_eq!(w.ours(), None);
     assert!(gets_in(&w, &second));
     // Nothing of the lock's trial is left.
@@ -382,6 +391,71 @@ fn the_owner_can_log_in_throughout() {
     assert_eq!(left.len(), 1);
     assert_eq!(fs::read_dir(&w.server.keys).unwrap().count(), 0);
     owner.end(20);
+}
+
+/// An AI can leave a key of its own in the account that it visits.
+#[test]
+fn a_key_left_behind_opens_nothing_until_the_owner_lets_the_account_go() {
+    if !root() {
+        return;
+    }
+    let w = World::new(INCLUDE);
+    let keys = safe_dir();
+    let (visitor, second) = (
+        Account::new("v", keys.path()),
+        Account::new("v", keys.path()),
+    );
+    let known: BTreeSet<String> = [visitor.name.clone(), second.name.clone()].into();
+    w.setup(&[&visitor, &second]).unwrap();
+    // The rules don't name it any more.
+    w.setup(&[&second]).unwrap();
+    assert_eq!(w.server.accounts().unwrap(), known);
+    assert!(!gets_in(&w, &visitor));
+
+    let release = |which: Option<&Account>, says: &str| {
+        let mut to = Vec::new();
+        let mut c = Console {
+            from: &mut says.as_bytes(),
+            to: &mut to,
+        };
+        let which = which.map(|a| a.name.as_str());
+        let r = c.ssh_release(&w.server, which).map_err(|e| e.to_string());
+        (r, String::from_utf8(to).unwrap())
+    };
+    // Whoever says no sees the key, and nothing changes.
+    let (r, seen) = release(Some(&visitor), "no\n");
+    r.unwrap_err();
+    let key = visitor.public();
+    assert!(seen.contains(key.trim()), "{seen}");
+    assert_eq!(w.server.accounts().unwrap(), known);
+    assert!(!gets_in(&w, &visitor));
+
+    // Something in the list's place that only root can read isn't shown, and nothing waits for it.
+    let list = Path::new("/home")
+        .join(&second.name)
+        .join(".ssh/authorized_keys");
+    fs::remove_file(&list).unwrap();
+    std::os::unix::fs::symlink("/etc/shadow", &list).unwrap();
+    let (r, seen) = release(None, "yes\nno\n");
+    let left = r.unwrap_err();
+    let (first, other) = if visitor.name < second.name {
+        (&visitor, &second)
+    } else {
+        (&second, &visitor)
+    };
+    assert!(left.contains(&other.name) && !left.contains(&first.name));
+    assert!(
+        seen.contains("Look at it yourself") && !seen.contains("root:"),
+        "{seen}"
+    );
+    assert_eq!(w.server.accounts().unwrap(), [other.name.clone()].into());
+    assert_eq!(gets_in(&w, &visitor), first.name == visitor.name);
+
+    release(None, "yes\n").0.unwrap();
+    assert_eq!(w.ours(), None);
+    let (r, seen) = release(None, "");
+    r.unwrap();
+    assert!(seen.contains("no settings"), "{seen}");
 }
 
 #[test]
@@ -1085,7 +1159,7 @@ fn nothing_opens_without_all_that_it_takes() {
     run("usermod", &["-p", "$y$j9T$abc$def", &m.visitor.name]);
     refused("account_not_ready");
     run("usermod", &["-L", &m.visitor.name]);
-    m.w.server.remove().unwrap();
+    m.w.let_go(None).unwrap();
     refused("server_not_ready");
 }
 
@@ -1151,7 +1225,7 @@ fn nothing_runs_under_the_account_outside_a_visit() {
     m.round();
 
     // An account that the SSH server isn't set up for is in use, for all the helper knows.
-    m.w.server.remove().unwrap();
+    m.w.let_go(None).unwrap();
     let mut program = Machine::program(&m.visitor);
     later(60);
     m.round();
@@ -1219,7 +1293,7 @@ fn a_visit_on_the_machines_own_server() {
     m.round();
     assert_eq!(m.strays(), 0);
 
-    m.w.server.remove().unwrap();
+    m.w.let_go(None).unwrap();
     assert!(!m.w.server.file.exists());
     assert!(gets_in(&m.w, &m.visitor));
     // It is the same process as at the beginning.

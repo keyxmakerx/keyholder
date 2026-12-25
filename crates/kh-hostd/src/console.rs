@@ -17,6 +17,7 @@ use crate::records;
 use crate::run::Runner;
 use crate::service::{Net, refresh};
 use crate::ssh;
+use crate::ssh::server::Server;
 use crate::trust::Trust;
 use crate::wire::{Call, Connect, Reply};
 use kh_core::activity::NO_TEXT;
@@ -32,7 +33,7 @@ use std::fs;
 use std::io::{self, BufRead, Read as _, Write};
 use std::net::IpAddr;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Why a command stopped, in words for the owner.
@@ -731,7 +732,8 @@ impl Console<'_> {
         Ok(())
     }
 
-    /// Sets the machine's SSH server up for the accounts that the rules let an AI visit, and no others.
+    /// Sets the machine's SSH server up for the accounts that the rules let an AI visit. One that they no longer do
+    /// stays shut.
     ///
     /// # Errors
     ///
@@ -775,6 +777,13 @@ impl Console<'_> {
              {} and has the server read its settings again. Open sessions go on.",
             server.file.display()
         ))?;
+        for a in known.iter().filter(|a| !accounts.contains_key(*a)) {
+            self.say(format!(
+                "The rules no longer let an AI visit {}. Nobody gets in to it over SSH until you let it go: \
+                 sudo kh-hostd ssh release {0}",
+                shown(a)
+            ))?;
+        }
         if !self.yes("Go on?")? {
             return stop("nothing was changed");
         }
@@ -783,25 +792,92 @@ impl Console<'_> {
         Ok(())
     }
 
-    /// Takes those settings away again.
+    /// Takes those settings away again, for one account or for all.
     ///
     /// # Errors
     ///
     /// Why not. The server is as before then, unless it says otherwise.
-    pub fn ssh_remove(&mut self, place: &Place) -> Done {
-        let server = place.ssh()?;
-        let accounts = server.accounts()?;
-        if accounts.is_empty() && !server.file.try_exists()? {
+    pub fn ssh_release(&mut self, server: &Server, which: Option<&str>) -> Done {
+        let known = server.accounts()?;
+        if known.is_empty() && !server.file.try_exists()? {
             self.say("The SSH server has no settings from Keyholder.")?;
             return Ok(());
         }
-        server.remove()?;
+        let wanted = match which {
+            None => known.clone(),
+            Some(a) if known.contains(a) => BTreeSet::from([a.to_owned()]),
+            Some(a) => {
+                return stop(format!(
+                    "the SSH server has no settings from Keyholder for {}",
+                    shown(a)
+                ));
+            }
+        };
+        let mut go = BTreeSet::new();
+        for a in &wanted {
+            let was = self.show_keys(server, a)?;
+            if self.yes(&format!("Let {} go?", shown(a)))? {
+                // Something of the AI's may still run.
+                if texts(&server.own_keys(a)?) != was {
+                    return stop(format!(
+                        "the keys of {} have just changed. Nothing was changed here. Look again",
+                        shown(a)
+                    ));
+                }
+                go.insert(a.clone());
+            }
+        }
+        if go.is_empty() && !wanted.is_empty() {
+            return stop("nothing was changed");
+        }
+        server.release(&go)?;
+        let list = |all: BTreeSet<&String>| all.into_iter().map(|a| shown(a)).collect::<Vec<_>>();
         self.say(format!(
-            "Done. No AI can visit an account here now. The SSH server treats these like any other account again, so \
-             their own authorized_keys count: {}",
-            Vec::from_iter(accounts).join(", ")
+            "Done. No AI can visit these here now, and the SSH server treats them like any other account: {}",
+            list(go.iter().collect()).join(", ")
         ))?;
-        Ok(())
+        let left = list(wanted.difference(&go).collect());
+        if left.is_empty() {
+            return Ok(());
+        }
+        stop(format!(
+            "nobody gets in to these over SSH, as before: {}",
+            left.join(", ")
+        ))
+    }
+
+    /// Shows who gets in to an account once it is let go, and returns that.
+    fn show_keys(&mut self, server: &Server, account: &str) -> Result<Vec<String>, Stopped> {
+        let files = server.own_keys(account)?;
+        let account = shown(account);
+        self.say(format!(
+            "Now nobody gets in to {account} over SSH without a visit. Once you let it go, its own keys count again. An \
+             AI that visited it may have left one."
+        ))?;
+        let mut none = true;
+        for (path, text) in &files {
+            let at = shown(&path.to_string_lossy());
+            match text {
+                Err(e) => {
+                    none = false;
+                    self.say(format!("  {at}: {e}. Look at it yourself first"))?;
+                }
+                Ok(t) => {
+                    let lines = t.lines().map(str::trim);
+                    for l in lines.filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                        none = false;
+                        self.say(format!("  {at}: {}", shown(l)))?;
+                    }
+                }
+            }
+        }
+        self.say(if none {
+            "It has no keys now. Programs that an AI set up to start by themselves, such as a cron job, don't show here."
+        } else {
+            "These get in then. If you don't know one, answer no and delete it first. Programs that an AI set up to \
+             start by themselves, such as a cron job, don't show here."
+        })?;
+        Ok(texts(&files))
     }
 
     /// Shows the visits that are open now.
@@ -1039,6 +1115,12 @@ impl Console<'_> {
     }
 }
 
+/// The files of keys, to compare them.
+fn texts(files: &[(PathBuf, io::Result<String>)]) -> Vec<String> {
+    let one = |(p, t): &(PathBuf, io::Result<String>)| format!("{} {t:?}", p.display());
+    files.iter().map(one).collect()
+}
+
 /// The accounts that the rules in force let an AI visit, with the addresses it may come from.
 fn visited(t: &Trust) -> BTreeMap<String, Vec<IpAddr>> {
     let one = |(a, g): (&String, &Grant)| {
@@ -1100,8 +1182,8 @@ fn look_at_ssh(place: &Place, t: &Trust) -> Vec<String> {
     let left = known.iter().filter(|a| !accounts.contains_key(*a));
     all.extend(left.map(|a| {
         format!(
-            "the rules no longer let an AI visit {}, and nobody can log in to it: kh-hostd ssh setup, or ssh remove if \
-             none is left",
+            "the rules no longer let an AI visit {}, and nobody gets in to it over SSH until you let it go: \
+             kh-hostd ssh release {0}",
             shown(a)
         )
     }));

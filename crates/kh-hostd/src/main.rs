@@ -23,7 +23,8 @@ Run these as root, at this machine:
   kh-hostd folder close                 the same until the service runs again; the service does it when it stops
   kh-hostd activity show <folder id>    what changed in a lent folder; Keyholder shows the id with the folder
   kh-hostd ssh setup                    set the SSH server up for the accounts that an AI may visit
-  kh-hostd ssh remove                   take that away again
+  kh-hostd ssh release <account>        let an account go that an AI may no longer visit, after a look at its keys
+  kh-hostd ssh remove                   the same for all of them
   kh-hostd ssh list
   kh-hostd ssh end <id>|all             end a visit and all that runs in it, also without Keyholder
   kh-hostd ssh close                    the same for all; the service does it when it stops
@@ -75,7 +76,8 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["ssh", "list"] => c.ssh_list(&place)?,
         ["ssh", "end", which] => c.ssh_end(&place, which)?,
         ["ssh", "close"] => c.ssh_close(&place)?,
-        ["ssh", "remove"] => c.ssh_remove(&place)?,
+        ["ssh", "release", account] => c.ssh_release(&place.ssh()?, Some(account))?,
+        ["ssh", "remove"] => c.ssh_release(&place.ssh()?, None)?,
         ["recording", "resume"] => c.recording_resume(&place)?,
         ["doctor"] => {
             if !c.doctor(&place)? {

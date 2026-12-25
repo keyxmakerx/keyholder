@@ -19,7 +19,7 @@ const TOOL_DIRS: &[&str] = &[
     "/run/wrappers/bin",
 ];
 /// The most that is read of what a tool prints.
-pub(crate) const MOST_READ: usize = 64 * 1024;
+pub(crate) const MOST_READ: usize = 1024 * 1024;
 /// How long one tool may take.
 const TOOL_TIME: Duration = Duration::from_secs(10);
 

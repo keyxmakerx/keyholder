@@ -143,7 +143,11 @@ The owner must never be locked out by this. So:
 - Then it connects to the server and waits for its greeting. If none comes, it puts the old file back and reloads again,
   or starts the server if the reload ended it.
 - Last, it tries the lock for real, with a key made for this: refused without a line, let in with one, refused again.
-- `kh-hostd ssh remove` takes the file away, with the same checks.
+- **An account that the rules no longer name stays in the file, and so stays shut.** During a visit an AI can write to
+  the account's own `authorized_keys`, which would count from then on. `kh-hostd ssh release <account>` shows the keys
+  that would get in, asks, and takes the account out of the file, with the same checks. `kh-hostd ssh remove` does that
+  for all accounts, one question each, and takes the file away once none is left. If an account isn't let go when the
+  helper is removed from the machine, the file stays, and nobody gets in to that account.
 
 ### Before each visit
 

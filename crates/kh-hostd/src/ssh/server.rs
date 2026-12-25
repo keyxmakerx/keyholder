@@ -5,6 +5,7 @@
 use super::{Trouble, trouble, utc};
 use crate::account::{ask, tool};
 use kh_core::root::policy::is_account;
+use rustix::fs::{Mode, OFlags};
 use rustix::process::{Pid, Signal, kill_process};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, Permissions};
@@ -34,6 +35,8 @@ const OTHER_SERVERS: [&str; 5] = [
     "tinysshd",
 ];
 
+/// The longest file of keys that is shown.
+const KEYS_AT_MOST: u64 = 64 * 1024;
 /// The folder beside the key lines that is there while the lock is tried.
 const TRY: &str = "ssh-try";
 /// How long that takes at most.
@@ -109,6 +112,21 @@ fn named(text: &str) -> BTreeSet<String> {
         .filter_map(|l| l.strip_prefix("Match User "))
         .map(str::to_owned)
         .collect()
+}
+
+/// Reads a file that the account can put anything in place of.
+fn read_keys(path: &Path) -> io::Result<String> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let f = fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::other("it is no plain file"));
+    }
+    let mut text = Vec::new();
+    f.take(KEYS_AT_MOST + 1).read_to_end(&mut text)?;
+    if text.len() as u64 > KEYS_AT_MOST {
+        return Err(io::Error::other("it is very long"));
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// The first line that only one of the two has.
@@ -513,7 +531,9 @@ impl Server {
         })
     }
 
-    /// Sets the server up for visits to these accounts and no others, and tries the lock with a key made for this.
+    /// Sets the server up for visits to these accounts, and tries the lock with a key made for this. One that it was set
+    /// up for before stays in the file, and so stays shut: an AI may have left a key of its own there. Only
+    /// [`Server::release`] lets it go.
     ///
     /// # Errors
     ///
@@ -534,20 +554,64 @@ impl Server {
         let hello = self.hello(FIRST_ANSWER)?;
         check_version(&hello.line)?;
         let key = TryKey::new(&self.keys)?;
-        self.change(Some(accounts), &hello, |h| {
+        let mut all = self.accounts()?;
+        all.extend(accounts.iter().cloned());
+        self.change(Some(&all), &hello, |h| {
             accounts.iter().try_for_each(|a| self.try_lock(a, h, &key))
         })
     }
 
-    /// Takes the file away. The accounts are then like any other.
+    /// Takes these accounts out of the file, or all of it away if none is left. They are then like any other, so what
+    /// is in [`Server::own_keys`] gets in.
     ///
     /// # Errors
     ///
     /// Why not. Everything is as before then, unless it says otherwise.
-    pub fn remove(&self) -> Result<(), Trouble> {
+    pub fn release(&self, accounts: &BTreeSet<String>) -> Result<(), Trouble> {
         self.no_visit()?;
         let hello = self.hello(FIRST_ANSWER)?;
-        self.change(None, &hello, |_| Ok(()))
+        let mut left = self.accounts()?;
+        left.retain(|a| !accounts.contains(a));
+        self.change((!left.is_empty()).then_some(&left), &hello, |_| Ok(()))
+    }
+
+    /// The files of keys that count for an account once it is like any other, and what is in them. An account that is
+    /// gone has none.
+    ///
+    /// # Errors
+    ///
+    /// The server's settings or the accounts can't be read.
+    pub fn own_keys(&self, account: &str) -> Result<Vec<(PathBuf, io::Result<String>)>, Trouble> {
+        let passwd = fs::read_to_string("/etc/passwd")?;
+        let Some(user) = passwd.lines().find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() == 7 && f[0] == account).then_some(f)
+        }) else {
+            return Ok(Vec::new());
+        };
+        let (uid, home) = (user[2], Path::new(user[5]));
+        let lists = self.general("authorizedkeysfile")?;
+        let names = lists.iter().flat_map(|l| l.split_whitespace());
+        Ok(names
+            .filter(|n| *n != "none")
+            .map(|n| {
+                let mut path = String::new();
+                let mut rest = n.chars();
+                while let Some(c) = rest.next() {
+                    match (c, if c == '%' { rest.next() } else { None }) {
+                        ('%', Some('h')) => path += user[5],
+                        ('%', Some('u')) => path += account,
+                        ('%', Some('U')) => path += uid,
+                        ('%', _) => path.push('%'),
+                        _ => path.push(c),
+                    }
+                }
+                let path = home.join(path);
+                let text = read_keys(&path);
+                (path, text)
+            })
+            .filter(|(_, text)| !matches!(text, Err(e) if e.kind() == ErrorKind::NotFound))
+            .collect())
     }
 
     /// Writes the one line that lets a key in, so that it is never half there.

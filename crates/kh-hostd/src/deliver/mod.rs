@@ -3,6 +3,7 @@
 //! Nothing here writes anything. A delivery is refused when an AI could reach the value anyway, and when that can't be
 //! told.
 
+mod shared;
 pub mod unit;
 
 use crate::account::{self, gid_of, group_names, tool, uid_of};
@@ -11,6 +12,7 @@ use crate::folders::survey::{Refusal, check_file_system};
 use crate::paths::{Who, could_change};
 use kh_core::root::delivery::{DeliveryRule, Reader, ServiceFact, Target};
 use rustix::fs::{Mode, OFlags};
+use shared::Alone;
 use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
@@ -268,6 +270,18 @@ impl Systemd {
                 (false, Some(id))
             }
         };
+        // A credential is for the service's user, whatever its groups are.
+        let (reads, reads_name) = match (&rule.to, reader) {
+            (Target::File { reader, .. }, Some(id)) => (id, reader.name()),
+            _ => (ReaderId::User(who.uid), who.user.as_str()),
+        };
+        let alone = Alone {
+            service: &rule.service,
+            group: unit.group(),
+            reader: reads,
+            name: reads_name,
+        };
+        alone.check(self, &self.cgroups)?;
         let mut ports = live.ports;
         ports.extend(unit.socket_ports(self)?);
         Ok(Found {
