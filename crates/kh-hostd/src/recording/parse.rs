@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 pub const KEY_COMMAND: &str = "kh-cmd";
 /// How the key of the rules for a lent folder begins. The loan's id follows.
 pub const KEY_FILE: &str = "kh-file:";
+/// The key of the rules for tries to open a file that were refused.
+pub const KEY_TRY: &str = "kh-try";
 /// The key of the rules for `io_uring`.
 pub const KEY_RING: &str = "kh-ring";
 
@@ -70,6 +72,9 @@ pub struct Event {
     /// The files.
     #[serde(skip)]
     pub items: Vec<Item>,
+    /// The process's handle of the folder that the name of a refused try begins at, if it isn't `cwd`.
+    #[serde(skip)]
+    pub from: Option<i32>,
 }
 
 /// What a system call does with a file that it neither makes nor removes.
@@ -104,8 +109,10 @@ pub enum Role {
 pub struct Item {
     /// Its name as the program gave it, or as much of it as the kernel says.
     pub name: Vec<u8>,
-    /// Its number in its file system.
+    /// Its number in its file system. 0 if the kernel didn't get as far as the file.
     pub inode: u64,
+    /// The file system, as major and minor number.
+    pub dev: (u32, u32),
     /// Whether it is a folder.
     pub folder: bool,
     /// What was done with the name.
@@ -282,12 +289,13 @@ impl Open {
     fn syscall(&mut self, body: &[u8]) {
         let e = &mut self.event;
         let hex = |v: &[u8]| u64::from_str_radix(std::str::from_utf8(v).ok()?, 16).ok();
-        let (mut arch, mut call, mut a1, mut a2) = (0, 0, 0, 0);
+        let (mut arch, mut call, mut a0, mut a1, mut a2) = (0, 0, 0, 0, 0);
         for (name, v) in pairs(body) {
             let number = || std::str::from_utf8(v).ok()?.parse().ok();
             match name {
                 "arch" => arch = hex(v).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
                 "syscall" => call = number().unwrap_or(0),
+                "a0" => a0 = hex(v).unwrap_or(0),
                 "a1" => a1 = hex(v).unwrap_or(0),
                 "a2" => a2 = hex(v).unwrap_or(0),
                 "pid" => e.pid = number().unwrap_or(0),
@@ -301,16 +309,24 @@ impl Open {
             }
         }
         e.use_ = use_of(arch, call, a1, a2);
+        let at = call == ANY_OPENAT2 || NUMBERS.iter().any(|n| (n.arch, n.openat) == (arch, call));
+        if at && e.key == KEY_TRY {
+            // A handle is 32 bits, whatever else the register holds. The number below stands for `cwd`.
+            const HERE: i32 = -100;
+            let low = u32::try_from(a0 & u64::from(u32::MAX)).unwrap_or(0);
+            e.from = Some(low.cast_signed()).filter(|n| *n != HERE);
+        }
     }
 
     fn item(&mut self, body: &[u8]) {
         let e = &mut self.event;
-        if !e.key.starts_with(KEY_FILE) {
+        if !e.key.starts_with(KEY_FILE) && e.key != KEY_TRY {
             return;
         }
         let mut i = Item {
             name: Vec::new(),
             inode: 0,
+            dev: (0, 0),
             folder: false,
             role: Role::Normal,
         };
@@ -319,6 +335,12 @@ impl Open {
             match name {
                 "name" => i.name = path_bytes(v, &mut e.cut),
                 "inode" => i.inode = word.parse().unwrap_or(0),
+                "dev" => {
+                    let part = |t| u32::from_str_radix(t, 16).unwrap_or(0);
+                    i.dev = word
+                        .split_once(':')
+                        .map_or((0, 0), |(a, b)| (part(a), part(b)));
+                }
                 "mode" => {
                     let mode = u32::from_str_radix(word, 8).unwrap_or(0);
                     i.folder = mode & 0o170_000 == 0o040_000;
@@ -382,7 +404,7 @@ impl Assembler {
             o.event.serial = serial;
             o.event.at = at;
             o.syscall(body);
-            if ![KEY_COMMAND, KEY_RING].contains(&o.event.key.as_str())
+            if ![KEY_COMMAND, KEY_RING, KEY_TRY].contains(&o.event.key.as_str())
                 && !o.event.key.starts_with(KEY_FILE)
             {
                 return None;

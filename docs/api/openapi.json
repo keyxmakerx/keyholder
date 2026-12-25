@@ -330,6 +330,14 @@
                   "maxLength": 300,
                   "type": "string"
                 },
+                "refused": {
+                  "description": "Only if opening it was tried and refused. `action` is then what the program wanted, and `left_out` is a file that the loan leaves out.",
+                  "enum": [
+                    "no_access",
+                    "left_out"
+                  ],
+                  "type": "string"
+                },
                 "root": {
                   "type": "boolean"
                 },

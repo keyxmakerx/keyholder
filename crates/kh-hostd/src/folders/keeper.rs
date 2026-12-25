@@ -21,11 +21,11 @@ use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, FolderError, listed};
 use kh_core::root::talk::LentFolder;
 use rustix::fs::{FlockOperation, OFlags, flock};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
@@ -50,6 +50,10 @@ pub trait Watch: std::fmt::Debug + Send + Sync {
     ///
     /// It can't be recorded, so the folder must not open.
     fn watch(&self, loan: &FolderDoc, top: &OwnedFd) -> io::Result<()>;
+
+    /// Says where the account finds the folder, and the numbers of the files and folders in it that the loan leaves out.
+    /// It comes after `watch`, before and after each opening.
+    fn leaves_out(&self, loan: FolderLoanId, place: &Path, inodes: HashSet<u64>);
 
     /// Takes a last look, after the access is gone and before files change hands. For one loan, this and the others are
     /// never called at once. It may come without the folder having opened since the last `watch`.
@@ -618,6 +622,8 @@ impl Keeper {
             group: seen.gid,
         };
         let place = loan.place.clone();
+        let closed = before.iter().filter(|b| b.closed).map(|b| b.seen.inode);
+        self.watch.leaves_out(w.id, &place, closed.collect());
         let undo = self
             .folders
             .open(loan, top, before, &w.names)
@@ -625,6 +631,8 @@ impl Keeper {
                 // Only an empty folder that nothing is mounted on goes.
                 let _ = fs::remove_dir(&place);
             })?;
+        // Something may have come in since.
+        self.watch.leaves_out(w.id, &place, undo.left_out());
         let now = (self.clock)();
         let until = now + u64::from(minutes) * 60;
         let mut h = Held {
@@ -874,7 +882,7 @@ impl Keeper {
             Job::Watch => h
                 .load(&self.folders, id)
                 .and_then(|u| self.watch.watch(&u.loan.doc, &u.top)),
-            Job::Open => h.reopen(&self.folders, id),
+            Job::Open => h.reopen(&self.folders, &*self.watch, id),
         };
         match (job, r) {
             (Job::End(_), Ok(())) => {
@@ -999,15 +1007,18 @@ impl Held {
         }
     }
 
-    fn reopen(&mut self, folders: &Folders, id: FolderLoanId) -> io::Result<()> {
+    fn reopen(&mut self, folders: &Folders, watch: &dyn Watch, id: FolderLoanId) -> io::Result<()> {
         let more = self.more.clone();
         let undo = self.load(folders, id)?;
         let names = Names {
             more,
             included: undo.loan.doc.included.clone(),
         };
+        watch.leaves_out(id, &undo.loan.place, undo.left_out());
         undo.reopen(&names)
-            .map_err(|e| io::Error::other(e.to_string()))
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        watch.leaves_out(id, &undo.loan.place, undo.left_out());
+        Ok(())
     }
 
     fn close(&mut self, folders: &Folders, id: FolderLoanId) -> io::Result<()> {
