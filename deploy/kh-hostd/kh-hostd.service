@@ -6,7 +6,9 @@ After=network-online.target auditd.service
 
 [Service]
 ExecStart=/usr/local/sbin/kh-hostd serve
-# However it stopped, no folder stays open without it. The next start opens those that still have time.
+# However it stopped, no visit goes on without it. A visit never opens again. If this fails, the next line still runs.
+ExecStopPost=-/usr/local/sbin/kh-hostd ssh close
+# And no folder stays open without it. The next start opens those that still have time.
 ExecStopPost=/usr/local/sbin/kh-hostd folder close
 Restart=always
 RestartSec=5

@@ -4,7 +4,7 @@
 use crate::records::Report;
 use crate::trust::Signed;
 use kh_core::activity::{Answer, Batch, Recording};
-use kh_core::id::{FolderLoanId, RootRunId};
+use kh_core::id::{FolderLoanId, RootRunId, SshVisitId};
 use kh_proof::enrol::TrustedKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -164,6 +164,97 @@ pub enum Call {
         /// What.
         report: FolderReport,
     },
+    /// Ask what to do about visits over SSH, waiting up to 25 seconds for something new.
+    SshWork,
+    /// Pass on the document for a visit that an AI asks for.
+    SshVisit {
+        /// The visit.
+        id: SshVisitId,
+        /// The document's exact text.
+        visit: String,
+    },
+    /// Say that a visit was refused here.
+    SshRefused {
+        /// The visit.
+        id: SshVisitId,
+        /// The rule.
+        rule: String,
+    },
+    /// Record that a visit is about to open.
+    SshStart {
+        /// The visit.
+        id: SshVisitId,
+    },
+    /// Report what became of a visit.
+    SshReport {
+        /// The visit.
+        id: SshVisitId,
+        /// What.
+        report: SshReport,
+    },
+    /// Report that programs ran under an account for visits while it had none.
+    SshStray {
+        /// The account.
+        account: String,
+        /// How many were ended.
+        programs_ended: u32,
+    },
+}
+
+/// What Keyholder wants done about one visit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "order", rename_all = "snake_case")]
+pub enum SshWork {
+    /// An AI asks for it. The machine writes the document that the owner sees.
+    Look {
+        /// The visit.
+        id: SshVisitId,
+        /// The account.
+        account: String,
+        /// How long the AI asks for.
+        minutes: u32,
+    },
+    /// The owner approved it.
+    Open {
+        /// The visit.
+        id: SshVisitId,
+        /// For how long.
+        minutes: u32,
+        /// The owner's signature.
+        proof: Signed,
+    },
+    /// It is open, and goes on.
+    Keep {
+        /// The visit.
+        id: SshVisitId,
+    },
+    /// It has to end. So has any that isn't named at all.
+    End {
+        /// The visit.
+        id: SshVisitId,
+    },
+}
+
+/// What became of a visit, in the form that Keyholder takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SshReport {
+    /// The AI can log in.
+    Opened {
+        /// The SSH server's public host keys.
+        host_keys: Vec<String>,
+        /// Its port.
+        port: u16,
+    },
+    /// Nobody new gets in, but something can't be ended yet.
+    Stuck,
+    /// It is over, or never opened.
+    Ended {
+        /// Why.
+        why: String,
+        /// How many programs were ended.
+        programs_ended: u32,
+    },
 }
 
 /// What this machine did with a folder, in the form that Keyholder takes.
@@ -260,6 +351,11 @@ pub enum Reply {
         minutes: Option<u32>,
         /// The owner's signature, once approved.
         proof: Option<Signed>,
+    },
+    /// What to do about visits.
+    SshWork {
+        /// Every visit to this machine that isn't over.
+        work: Vec<SshWork>,
     },
     /// What the owner signed for the recording.
     Orders {

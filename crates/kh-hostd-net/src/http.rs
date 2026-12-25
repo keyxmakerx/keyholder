@@ -4,7 +4,7 @@ use crate::ca;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kh_hostd::trust::Signed;
-use kh_hostd::wire::{Call, Connect, NewPolicy, Order, Reply, Vouched};
+use kh_hostd::wire::{Call, Connect, NewPolicy, Order, Reply, SshWork, Vouched};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::{redirect, retry};
 use serde::Deserialize;
@@ -59,6 +59,11 @@ struct Policy {
 #[derive(Deserialize)]
 struct Orders {
     orders: Vec<Order>,
+}
+
+#[derive(Deserialize)]
+struct Work {
+    work: Vec<SshWork>,
 }
 
 #[derive(Deserialize)]
@@ -325,6 +330,31 @@ impl Keyholder {
             Call::FolderReport { id, report } => {
                 let body = serde_json::to_value(&report).map_err(|_| Failed::Unreachable)?;
                 answer(self.post(&format!("folders/{id}/report"), &body)).map(done)
+            }
+            Call::SshWork => answer(
+                self.get(&format!("ssh/work?wait={WAIT_SECS}"))
+                    .timeout(Duration::from_secs(WAIT_SECS) + CALL_TIME),
+            )
+            .map(|w: Work| Reply::SshWork { work: w.work }),
+            Call::SshVisit { id, visit } => {
+                answer(self.post(&format!("ssh/{id}/visit"), &json!({ "visit": visit }))).map(done)
+            }
+            Call::SshRefused { id, rule } => {
+                answer(self.post(&format!("ssh/{id}/refusal"), &json!({ "rule": rule }))).map(done)
+            }
+            Call::SshStart { id } => {
+                answer(self.post(&format!("ssh/{id}/start"), &json!({}))).map(done)
+            }
+            Call::SshReport { id, report } => {
+                let body = serde_json::to_value(&report).map_err(|_| Failed::Unreachable)?;
+                answer(self.post(&format!("ssh/{id}/report"), &body)).map(done)
+            }
+            Call::SshStray {
+                account,
+                programs_ended,
+            } => {
+                let body = json!({ "account": account, "programs_ended": programs_ended });
+                answer(self.post("ssh/strays", &body)).map(done)
             }
         }
     }

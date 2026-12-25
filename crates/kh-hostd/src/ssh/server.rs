@@ -34,6 +34,11 @@ const OTHER_SERVERS: [&str; 5] = [
     "tinysshd",
 ];
 
+/// The folder beside the key lines that is there while the lock is tried.
+const TRY: &str = "ssh-try";
+/// How long that takes at most.
+const TRY_AT_MOST: Duration = Duration::from_secs(5 * 60);
+
 /// How the server is told to read its settings again.
 #[derive(Debug, Clone)]
 pub enum Manager {
@@ -86,6 +91,16 @@ fn check_version(line: &str) -> Result<(), Trouble> {
          Rocky and Alma 9 have 8.7 before their release 9.8. Update the system, then try again",
         OLDEST.0, OLDEST.1
     ))
+}
+
+/// A public host key without its comment, if it is one of the usual kinds.
+fn host_key(text: &str) -> Option<String> {
+    let mut words = text.split_whitespace();
+    let (kind, key) = (words.next()?, words.next()?);
+    let known = kind == "ssh-ed25519" || kind == "ssh-rsa" || kind.starts_with("ecdsa-sha2-nistp");
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-');
+    let short = kind.len() < 32 && key.len() < 2048;
+    (known && short && kind.bytes().chain(key.bytes()).all(plain)).then(|| format!("{kind} {key}"))
 }
 
 /// The accounts that a file of ours names.
@@ -536,18 +551,62 @@ impl Server {
     }
 
     /// Writes the one line that lets a key in, so that it is never half there.
-    fn open(&self, account: &str, line: &str) -> io::Result<()> {
+    pub(crate) fn open(&self, account: &str, line: &str) -> io::Result<()> {
         let new = self.keys.join(".new");
         fs::write(&new, format!("{line}\n"))?;
         fs::set_permissions(&new, Permissions::from_mode(0o644))?;
         fs::rename(new, self.keys.join(account))
     }
 
-    fn close(&self, account: &str) -> io::Result<()> {
+    pub(crate) fn close(&self, account: &str) -> io::Result<()> {
         match fs::remove_file(self.keys.join(account)) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
+    }
+
+    /// Whether the lock is being tried now, so that programs under the accounts are nobody's stray. A trial that was
+    /// broken off counts for some minutes only.
+    pub(crate) fn is_tried(&self) -> bool {
+        fs::metadata(self.keys.with_file_name(TRY))
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|e| e < TRY_AT_MOST))
+    }
+
+    /// The server's settings that are the same for everyone, each with its value.
+    fn general(&self, name: &str) -> Result<Vec<String>, Trouble> {
+        let text = self.effective(ANYONE_ELSE, Ipv4Addr::LOCALHOST.into())?;
+        let of = |l: &str| Some(l.strip_prefix(name)?.strip_prefix(' ')?.to_owned());
+        Ok(text.lines().filter_map(of).collect())
+    }
+
+    /// The server's public host keys, each as its kind and the key, so that an AI needn't trust whoever answers.
+    ///
+    /// # Errors
+    ///
+    /// None can be read.
+    pub fn host_keys(&self) -> Result<Vec<String>, Trouble> {
+        let one = |private: &String| {
+            let text = fs::read_to_string(format!("{private}.pub")).ok()?;
+            host_key(&text)
+        };
+        let all: Vec<String> = self.general("hostkey")?.iter().filter_map(one).collect();
+        if all.is_empty() {
+            return trouble("the public host keys of the SSH server can't be read");
+        }
+        Ok(all)
+    }
+
+    /// The first port that the server listens on.
+    ///
+    /// # Errors
+    ///
+    /// There is none.
+    pub fn port(&self) -> Result<u16, Trouble> {
+        let all = self.general("port")?;
+        all.iter()
+            .find_map(|p| p.parse().ok())
+            .ok_or_else(|| Trouble("the SSH server has no port".into()))
     }
 
     /// Refused without a line, let in with one, and refused again.
@@ -691,7 +750,7 @@ impl TryKey {
         };
         // The server reads the key lines with the account's rights.
         DirBuilder::new().recursive(true).mode(0o755).create(keys)?;
-        let dir = keys.with_file_name("ssh-try");
+        let dir = keys.with_file_name(TRY);
         match fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -787,6 +846,24 @@ mod tests {
                         .unwrap()
                 )
             );
+        }
+    }
+
+    #[test]
+    fn host_keys_are_passed_on_without_anything_else() {
+        assert_eq!(
+            host_key("ssh-ed25519 AAAAC3Nz+/= root@web\n").as_deref(),
+            Some("ssh-ed25519 AAAAC3Nz+/=")
+        );
+        assert!(host_key("ecdsa-sha2-nistp256 AAAA").is_some());
+        for bad in [
+            "",
+            "ssh-ed25519",
+            "ssh-dss AAAA",
+            "@cert-authority * ssh-rsa AAAA",
+            "ssh-rsa AA\"A",
+        ] {
+            assert_eq!(host_key(bad), None, "{bad}");
         }
     }
 

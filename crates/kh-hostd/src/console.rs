@@ -726,6 +726,73 @@ impl Console<'_> {
         Ok(())
     }
 
+    /// Shows the visits that are open now.
+    ///
+    /// # Errors
+    ///
+    /// They can't be read.
+    pub fn ssh_list(&mut self, place: &Place) -> Done {
+        let all = ssh::visits::all(&place.visits())?;
+        if all.is_empty() {
+            self.say("No visit is open.")?;
+        }
+        for (id, d) in all {
+            self.say(format!("{id}  to {}", shown(&d.account)))?;
+        }
+        Ok(())
+    }
+
+    /// Ends one visit, or all of them, without Keyholder.
+    ///
+    /// # Errors
+    ///
+    /// Something is left.
+    pub fn ssh_end(&mut self, place: &Place, which: &str) -> Done {
+        let at = place.visits();
+        // While the service runs, only it touches the visits. Without it none may stay open, whichever was named.
+        if let Some(_lock) = place.folders().lock()? {
+            return self.ssh_closed(place, "console");
+        }
+        let all = ssh::visits::all(&at)?;
+        let ids: Vec<_> = if which == "all" {
+            all.iter().map(|(id, _)| *id).collect()
+        } else {
+            vec![ssh::visits::find(&all, which)?]
+        };
+        for id in &ids {
+            ssh::visits::ask_to_end(&at, *id)?;
+        }
+        for _ in 0..END_TIME.as_secs() {
+            let left = ssh::visits::all(&at)?;
+            if !left.iter().any(|(id, _)| ids.contains(id)) {
+                self.say("Ended. Everything that ran under the account was ended too.")?;
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        stop("it isn't ended wholly yet. The service goes on: see journalctl -u kh-hostd")
+    }
+
+    /// Ends every visit after the service stopped.
+    ///
+    /// # Errors
+    ///
+    /// Something is left.
+    pub fn ssh_close(&mut self, place: &Place) -> Done {
+        let Some(_lock) = place.folders().lock()? else {
+            return stop("the service runs, and looks after the visits itself");
+        };
+        self.ssh_closed(place, "helper_stopped")
+    }
+
+    fn ssh_closed(&mut self, place: &Place, why: &str) -> Done {
+        // No test of the helper's runs without it, so nothing under the accounts is spared.
+        let nowhere = Path::new("/nonexistent");
+        ssh::visits::close(&place.visits(), &place.run.join("ssh"), nowhere, why)?;
+        self.say("No visit is open.")?;
+        Ok(())
+    }
+
     /// Lets recording start again after records were lost.
     ///
     /// # Errors
@@ -841,6 +908,12 @@ impl Console<'_> {
         }
         for line in look_at_ssh(place, &t) {
             bad(self, line)?;
+        }
+        for (id, d) in ssh::visits::all(&place.visits())? {
+            self.say(format!(
+                "note     the visit {id} to {} is open",
+                shown(&d.account)
+            ))?;
         }
         match records.low_disk() {
             Ok(false) => self.say("ok       disk space")?,

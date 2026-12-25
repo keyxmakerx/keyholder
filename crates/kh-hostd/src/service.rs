@@ -41,7 +41,7 @@ use std::time::Duration;
 pub const RUN_TTL: Duration = Duration::from_secs(15 * 60);
 /// How much longer to wait for Keyholder to end a request in time by itself, so that its record says so. Nothing starts
 /// after [`RUN_TTL`], whatever it answers.
-const EXPIRY_GRACE: Duration = Duration::from_secs(30);
+pub(crate) const EXPIRY_GRACE: Duration = Duration::from_secs(30);
 /// How long an agent may take to send its request.
 const ASK_TIME: Duration = Duration::from_secs(5);
 /// How many summaries of what was recorded are sent in one go.
@@ -342,7 +342,7 @@ pub fn refresh(
 }
 
 /// How things stand here.
-fn status(
+pub(crate) fn status(
     accepted_serial: u64,
     records: &Records,
     recording: Option<Recording>,

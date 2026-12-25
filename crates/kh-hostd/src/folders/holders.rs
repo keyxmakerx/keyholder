@@ -408,7 +408,7 @@ pub fn end_holders(
         eprintln!(
             "kh-hostd: it took too long to find who was still in a folder, so every program of uid {account} was ended"
         );
-        end_all(uids, ended).map(|()| true)
+        end_all(uids, ended, None).map(|()| true)
     });
     done?;
     let n = locked(ended).len();
@@ -456,8 +456,31 @@ fn end_found(
     Ok(false)
 }
 
+/// Ends every program of the account but those in the cgroup `spare`, where the helper's own tests run, and waits until
+/// they are gone. Returns how many there were.
+///
+/// # Errors
+///
+/// The processes can't be looked at, or they don't end.
+pub fn end_account(uids: &Uids, spare: &Path) -> io::Result<u32> {
+    let ended = Mutex::new(BTreeSet::new());
+    end_all(uids, &ended, Some(spare))?;
+    let n = locked(&ended).len();
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Whether a process is in this cgroup or one right inside it. Only root can put one there.
+fn is_in(pid: i32, group: &Path) -> bool {
+    let has = |dir: &Path| {
+        fs::read_to_string(dir.join("cgroup.procs"))
+            .is_ok_and(|t| t.lines().any(|l| l.parse() == Ok(pid)))
+    };
+    let inside = fs::read_dir(group).into_iter().flatten().flatten();
+    has(group) || inside.into_iter().any(|e| has(&e.path()))
+}
+
 /// Ends all of the account's processes, and waits until they are gone.
-fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>) -> io::Result<()> {
+fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>, spare: Option<&Path>) -> io::Result<()> {
     let until = Instant::now() + GONE_TIME;
     loop {
         let mut left = false;
@@ -465,6 +488,7 @@ fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>) -> io::Result<()> {
             // Each at once, so that one that starts others has no time to.
             if let Some((pid, held)) = process(&e?.file_name(), uids)
                 && !is_gone(&held)
+                && !spare.is_some_and(|s| is_in(pid, s))
             {
                 let _ = pidfd_send_signal(&held, Signal::KILL);
                 locked(ended).insert(pid);
@@ -477,7 +501,7 @@ fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>) -> io::Result<()> {
         if Instant::now() > until {
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
-                "programs that may still get at the folder don't end",
+                "programs of the account don't end",
             ));
         }
         thread::sleep(Duration::from_millis(5));
