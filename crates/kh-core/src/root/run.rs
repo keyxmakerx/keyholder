@@ -526,6 +526,7 @@ pub(crate) mod tests {
                     one_off: true,
                     folders: BTreeMap::new(),
                     ssh: None,
+                    deliveries: BTreeSet::new(),
                 },
             ),
             (
@@ -536,6 +537,7 @@ pub(crate) mod tests {
                     one_off: false,
                     folders: BTreeMap::new(),
                     ssh: None,
+                    deliveries: BTreeSet::new(),
                 },
             ),
         ]);

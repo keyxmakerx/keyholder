@@ -1,4 +1,4 @@
-<fieldset class="kh-rule" data-row="grant" data-tasks="{{ g.tasks }}">
+<fieldset class="kh-rule" data-row="grant" data-tasks="{{ g.tasks }}"{% if !g.deliveries.is_empty() %} data-deliveries="{{ g.deliveries }}" data-deliveries-identity="{{ g.identity }}"{% endif %}>
   <div class="kh-form-grid">
     <label class="kh-field"><span class="kh-legend">Account on the machine</span><input data-f="account" type="text" class="kh-mono" maxlength="32" autocapitalize="off" spellcheck="false" value="{{ g.account }}" placeholder="agent"></label>
     <label class="kh-field"><span class="kh-legend">Belongs to</span><select data-f="identity">
