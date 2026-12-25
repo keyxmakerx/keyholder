@@ -39,6 +39,8 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-24.04
+    # A test that hangs shows itself then, and not after GitHub's six hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

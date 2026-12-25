@@ -16,16 +16,19 @@ bins=$(cargo test --locked $target -p kh-hostd -p kh-noleak --test root --test s
 	--no-run --message-format=json |
 	jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable')
 [ "$(echo "$bins" | wc -l)" -eq 7 ]
+# A program that the tests run. The container has no compiler.
+cc -static -o target/hop crates/kh-hostd/tests/hop.c
 for bin in $bins; do
 	# One tests the kernel, which is the same one, and the others OpenSSH's server and systemd. The container has the tools for
 	# none of them.
 	case "$target,$bin" in ?*,*/recording-* | ?*,*/ssh-* | ?*,*/deliver-*) continue ;; esac
 	if [ -z "$target" ]; then
-		sudo env KH_TEST_ROOT=1 "$bin"
+		sudo env KH_TEST_ROOT=1 KH_TEST_HOP="$PWD/target/hop" "$bin"
 	else
 		# The tests know their programs by the path they were built at. The container's own disk is an overlay, from which
 		# no folder is lent, so /srv gets a real one.
 		docker run --rm --privileged --cgroupns=host --pid host --network host -e KH_TEST_ROOT=1 \
+			-e KH_TEST_HOP="$PWD/target/hop" \
 			-v /srv -v "$PWD/target:$PWD/target:ro" -v /sys/fs/cgroup:/sys/fs/cgroup \
 			alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 "$bin"
 	fi

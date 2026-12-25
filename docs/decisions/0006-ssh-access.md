@@ -188,8 +188,8 @@ ends, and isn't opened again, when recording stops or when Keyholder can't be re
 closed and opened again, but a program that was ended can't.
 
 1. **Remove the key file.** From here on nobody new gets in. This is all the revocation there is, and it works at once.
-2. **End every process of the account**, with the same code that ends them for folders: look, end, look again, until
-   nothing is left. This ends the SSH sessions too, since the server runs a process under the account for each. A login
+2. **End every process of the account**, with the same code that ends them for folders: all at one stroke, then look
+   again, until nothing is left. This ends the SSH sessions too, since the server runs a process under the account for each. A login
    that had passed the key check just before step 1 shows up in one of the next looks.
 3. Tell Keyholder, with the reason. If something can't be ended, such as a process stuck in the kernel, the visit
    stays on the owner's page as `ssh.stuck`, and the helper goes on trying.

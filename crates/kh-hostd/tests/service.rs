@@ -38,7 +38,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tempfile::TempDir;
 
 /// How the stand-in Keyholder behaves.
@@ -343,6 +343,10 @@ struct World {
     service: Arc<Service<Arc<Fake>>>,
     gate: Arc<Gate>,
     _cgroups: Cgroups,
+    /// Where the agent runs, as in a login. The helper never freezes the cgroup that it is in itself.
+    login: Cgroups,
+    /// All of these tests use the same account, and the end of a loan can end every program of it.
+    _alone: MutexGuard<'static, ()>,
 }
 
 /// The owner of the folder. No such account has to be there.
@@ -368,6 +372,8 @@ fn folders(dir: &TempDir) -> Folders {
 
 impl World {
     fn new(text: &str) -> Self {
+        static ONE: Mutex<()> = Mutex::new(());
+        let alone = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = safe_dir();
         let sams = sams_folder();
         let program = PathBuf::from(script(dir.path(), "job", text));
@@ -448,6 +454,8 @@ impl World {
             service,
             gate,
             _cgroups: cgroups,
+            login: Cgroups::new(),
+            _alone: alone,
         }
     }
 
@@ -496,6 +504,7 @@ impl World {
             .env("KH_TEST_ASK", serde_json::to_string(ask).unwrap())
             .stdout(Stdio::piped());
         let child = c.spawn().unwrap();
+        fs::write(self.login.0.join("cgroup.procs"), child.id().to_string()).unwrap();
         let (s, _) = l.accept().unwrap();
         self.service.serve(s);
         let out = child.wait_with_output().unwrap();
@@ -604,6 +613,7 @@ fn an_approved_run_tells_the_agent_only_its_exit_code() {
     );
     assert_eq!(w.service.records.open_run().unwrap(), None);
 
+    drop(w);
     // A file goes in as the helper's own copy, and is gone afterwards.
     let w = World::new("#!/bin/sh\nstat -c '%u %a' \"$1\"; cat \"$1\"\n");
     let say = w.ask(&task("show", &[], &[("conf", "a=1\n")]));
@@ -887,6 +897,8 @@ impl World {
             service,
             gate,
             _cgroups,
+            login,
+            _alone,
         } = self;
         let Service {
             net: way,
@@ -920,6 +932,8 @@ impl World {
             service,
             gate,
             _cgroups,
+            login,
+            _alone,
         }
     }
 

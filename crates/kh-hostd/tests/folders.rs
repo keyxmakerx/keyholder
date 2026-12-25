@@ -13,7 +13,7 @@ use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::acl::Rights;
-use kh_hostd::folders::holders::{Uids, end_holders, only};
+use kh_hostd::folders::holders::{Uids, end_account, end_holders, only};
 use kh_hostd::folders::keeper::{Keeper, Watch};
 use kh_hostd::folders::reach::{Files, Look};
 use kh_hostd::folders::survey::{Found, Refusal, check_not_run, reachable, survey};
@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -44,6 +45,8 @@ struct World {
     folder: PathBuf,
     folders: Folders,
     ai: u32,
+    /// Where the account's programs run, as in a login. The helper never freezes the cgroup that it is in itself.
+    login: Cgroups,
 }
 
 fn write(p: &Path, text: &str, mode: u32) {
@@ -108,6 +111,7 @@ impl World {
             folder,
             folders,
             ai: NEXT.fetch_add(1, Ordering::Relaxed),
+            login: Cgroups::new(),
         }
     }
 
@@ -217,6 +221,9 @@ impl World {
             .env("OUT", self.dir.path().join("out"))
             .output()
             .unwrap();
+        if !o.status.success() {
+            eprintln!("{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+        }
         o.status
             .success()
             .then(|| String::from_utf8(o.stdout).unwrap())
@@ -242,6 +249,7 @@ impl World {
             .spawn()
             .unwrap();
         std::thread::sleep(Duration::from_millis(300));
+        fs::write(self.login.0.join("cgroup.procs"), c.id().to_string()).unwrap();
         c
     }
 }
@@ -759,6 +767,222 @@ fn a_look_that_takes_too_long_ends_all_of_the_account() {
     others.wait().unwrap();
 }
 
+/// Programs that never keep their number, as tests/hop.c starts them, and what they say.
+fn hop(dir: &Path, args: &[&str]) -> (Child, Receiver<String>) {
+    // Built before where there is no compiler: see scripts/test-root.sh.
+    let at = std::env::var_os("KH_TEST_HOP").map_or_else(|| dir.join("hop"), PathBuf::from);
+    if !at.exists() {
+        let from = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hop.c");
+        let made = Command::new("cc").arg("-o").arg(&at).arg(from).status();
+        assert!(made.unwrap().success());
+    }
+    let mut c = Command::new(at)
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (say, said) = channel();
+    let out = BufReader::new(c.stdout.take().unwrap());
+    std::thread::spawn(move || {
+        out.lines()
+            .map_while(Result::ok)
+            .try_for_each(|l| say.send(l))
+    });
+    assert_eq!(said.recv_timeout(Duration::from_secs(5)).unwrap(), "up");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(said.try_recv().is_err());
+    (c, said)
+}
+
+fn is_gone(c: &mut Child, said: &Receiver<String>) {
+    let words = said.recv_timeout(Duration::from_secs(5));
+    assert_eq!(words.as_deref(), Ok("gone"));
+    c.wait().unwrap();
+}
+
+#[test]
+fn a_program_that_never_keeps_its_number_ends_with_the_account() {
+    if !root() {
+        return;
+    }
+    let (w, other) = (World::new(), World::new());
+    let mut others = other.start("true");
+    let uids = Uids::of("agent", w.ai).unwrap();
+    for count in ["1", "2", "8", "64", "-8"] {
+        for _ in 0..5 {
+            let (mut c, said) = hop(w.dir.path(), &[&w.ai.to_string(), count]);
+            let n = end_account(&uids, Path::new("/nonexistent")).unwrap();
+            assert!(n >= 1, "{count}: {n}");
+            is_gone(&mut c, &said);
+        }
+    }
+    assert_eq!(
+        end_account(&uids, Path::new("/nonexistent")).unwrap(),
+        0,
+        "nobody is there any more"
+    );
+    assert!(others.try_wait().unwrap().is_none());
+    others.kill().unwrap();
+    others.wait().unwrap();
+}
+
+/// A cgroup that can limit how many threads there are, if this machine has any.
+fn thread_limit() -> Option<Cgroups> {
+    let name = format!("kh-test-threads-{}", std::process::id());
+    [cgroup_mount(), "/sys/fs/cgroup/pids".into()]
+        .into_iter()
+        .find_map(|m| {
+            let c = Cgroups(m.join(&name));
+            fs::create_dir(&c.0).ok()?;
+            c.0.join("pids.max").exists().then_some(c)
+        })
+}
+
+/// Not a test of its own: the next one starts it, since the limit counts for the whole process.
+#[test]
+#[ignore = "started by another test"]
+fn a_helper_that_gets_no_threads() {
+    let Some(ai) = std::env::var_os("KH_TEST_AI") else {
+        return;
+    };
+    let uids = Uids::of("agent", ai.to_str().unwrap().parse().unwrap()).unwrap();
+    let limit = thread_limit().unwrap();
+    let set = |name: &str, v: &str| fs::write(limit.0.join(name), v).unwrap();
+    set("cgroup.procs", &std::process::id().to_string());
+    let (go, gone) = channel::<Duration>();
+    let max = limit.0.join("pids.max");
+    let later = std::thread::spawn(move || {
+        for after in gone {
+            std::thread::sleep(after);
+            fs::write(&max, "max").unwrap();
+        }
+    });
+    let hold = || {
+        let now = fs::read_to_string(limit.0.join("pids.current")).unwrap();
+        set("pids.max", now.trim());
+        assert!(std::thread::Builder::new().spawn(|| ()).is_err());
+    };
+    // There is room again before it gives up.
+    hold();
+    go.send(Duration::from_secs(1)).unwrap();
+    let began = Instant::now();
+    end_account(&uids, Path::new("/nonexistent")).unwrap();
+    assert!(began.elapsed() >= Duration::from_millis(900));
+    // There is none, and it says so rather than that all is well.
+    hold();
+    let began = Instant::now();
+    let e = end_account(&uids, Path::new("/nonexistent")).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::WouldBlock, "{e}");
+    assert!(began.elapsed() >= Duration::from_secs(5));
+    go.send(Duration::ZERO).unwrap();
+    drop(go);
+    later.join().unwrap();
+    // A cgroup goes only when nobody is in it.
+    let up = limit.0.parent().unwrap().join("cgroup.procs");
+    fs::write(up, std::process::id().to_string()).unwrap();
+    println!("\nDONE");
+}
+
+#[test]
+fn an_account_ends_also_when_there_is_no_thread_for_it_at_first() {
+    if !root() {
+        return;
+    }
+    if thread_limit().is_none() {
+        assert!(
+            !Path::new("/run/systemd/system").exists(),
+            "systemd has a limit"
+        );
+        return;
+    }
+    let w = World::new();
+    let (mut c, said) = hop(w.dir.path(), &[&w.ai.to_string(), "2"]);
+    let o = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_helper_that_gets_no_threads"])
+        .args(["--ignored", "--nocapture"])
+        .env("KH_TEST_AI", w.ai.to_string())
+        .output()
+        .unwrap();
+    // It never stops by itself, so it may not outlive a failure here.
+    let left = end_account(&Uids::of("agent", w.ai).unwrap(), Path::new("/nonexistent"));
+    let all = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && all.contains("DONE"), "{o:?}");
+    assert_eq!(left.unwrap(), 0);
+    is_gone(&mut c, &said);
+}
+
+/// In a cgroup of its own, which the helper freezes, and in the helper's, which it never does.
+#[test]
+fn a_program_that_never_keeps_its_number_ends_with_the_loan() {
+    if !root() {
+        return;
+    }
+    for own in [false, true] {
+        for count in ["1", "8"] {
+            let w = World::new();
+            let mut u = w.open(false);
+            let cgroup = Cgroups::new();
+            let place = w.folders.places.join("agent/site");
+            let procs = cgroup.0.join("cgroup.procs");
+            let uid = w.ai.to_string();
+            let mut args = vec![&uid[..], count, place.to_str().unwrap()];
+            if own {
+                args.push(procs.to_str().unwrap());
+            }
+            let (mut c, said) = hop(w.dir.path(), &args);
+            end(&mut u);
+            write(&w.folder.join("late.txt"), "made after the end", 0o644);
+            is_gone(&mut c, &said);
+        }
+    }
+}
+
+/// The account's uids in a container of its own are no way out either.
+#[test]
+fn a_program_in_the_accounts_own_container_ends_with_the_account() {
+    if !root() || Command::new("python3").arg("-V").output().is_err() {
+        return;
+    }
+    let w = World::new();
+    // What newuidmap does for a container without root. Some machines let only listed programs make one, such as Ubuntu
+    // 24.04, so it keeps root's powers until it has it. What counts is the account that it is made as.
+    let script = r#"
+import ctypes, os, sys, time
+def powers():
+    head, sets = (ctypes.c_uint32 * 2)(0x20080522, 0), (ctypes.c_uint32 * 6)()
+    libc = ctypes.CDLL(None)
+    assert libc.capget(head, sets) == 0
+    sets[0], sets[3] = sets[1], sets[4]
+    assert libc.capset(head, sets) == 0
+ai = int(sys.argv[1])
+(r, w), (r2, w2) = os.pipe(), os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.setgroups([]); os.setresgid(ai, ai, ai); os.setresuid(ai, ai, 0)
+    powers(); os.unshare(os.CLONE_NEWUSER); os.write(w, b'x'); os.read(r2, 1)
+    os.setresgid(1, 1, 1); os.setresuid(1, 1, 1)
+    print('up', flush=True); time.sleep(60)
+os.read(r, 1)
+for kind in 'ug':
+    open(f'/proc/{pid}/{kind}id_map', 'w').write(f'0 {ai} 1\n1 {ai + 1000000} 1000\n')
+os.write(w2, b'x')
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) != -9)
+"#;
+    let mut c = Command::new("python3")
+        .args(["-c", script, &w.ai.to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut up = String::new();
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    out.read_line(&mut up).unwrap();
+    assert_eq!(up, "up\n");
+    // Not one of the listed uids, so only the owner of the container's user namespace gets at it.
+    let uids = Uids::of("agent", w.ai).unwrap();
+    end_account(&uids, Path::new("/nonexistent")).unwrap();
+    assert!(c.wait().unwrap().success());
+}
+
 /// Folders that came in after the files were listed, seen from inside.
 #[test]
 fn a_folder_that_is_not_on_the_list_is_inside_too() {
@@ -862,7 +1086,7 @@ fn a_very_deep_folder_of_the_ai_is_taken_back_too() {
     let w = World::new();
     let mut u = w.open(true);
     // Deeper than a path can be long, and than a process usually has handles.
-    w.ai("cd $P; i=0; while [ $i -lt 1500 ]; do mkdir dddddd && cd -P dddddd 2>/dev/null || exit 1; i=$((i+1)); done")
+    w.ai("cd $P; i=0; while [ $i -lt 1500 ]; do mkdir dddddd && cd -P dddddd || exit 1; i=$((i+1)); done")
         .unwrap();
     let done = end(&mut u);
     assert_eq!(done.handed_over, 1500);
@@ -993,7 +1217,7 @@ fn programs_are_frozen_while_it_looks_and_go_on_afterwards() {
     assert!(!frozen());
     let list = w.folders.freezer().list;
     assert!(!list.exists());
-    // With someone else's program beside it, nothing is frozen, and the file is found all the same.
+    // With someone else's program beside it, nothing is frozen. So nobody can say who is inside, and all of them end.
     let mut other = Command::new("sleep").arg("60").spawn().unwrap();
     fs::write(group.0.join("cgroup.procs"), other.id().to_string()).unwrap();
     let mut u = w.open(true);
@@ -1001,8 +1225,9 @@ fn programs_are_frozen_while_it_looks_and_go_on_afterwards() {
     fs::write(group.0.join("cgroup.procs"), again.id().to_string()).unwrap();
     let uids = Uids::of("agent", w.ai).unwrap();
     assert!(!only(&group.0, &uids));
-    assert_eq!(end(&mut u).programs_ended, 1);
+    assert_eq!(end(&mut u).programs_ended, 2);
     again.wait().unwrap();
+    assert!(other.try_wait().unwrap().is_none());
     other.kill().unwrap();
     other.wait().unwrap();
     assert!(only(&group.0, &uids));

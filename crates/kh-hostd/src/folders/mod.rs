@@ -8,6 +8,7 @@ pub mod holders;
 pub mod keeper;
 pub mod reach;
 pub mod survey;
+pub mod sweep;
 pub mod walk;
 
 use crate::records::{Approval, gone_is_fine, open as open_own, replace, sync_dir};

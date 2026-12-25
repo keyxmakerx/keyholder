@@ -64,6 +64,9 @@ async fn at_console(
 struct Agent {
     kh: PathBuf,
     socket: PathBuf,
+    /// The cgroup that its programs are in, as in a login. When a loan ends, the helper ends every program of an account that
+    /// shares a cgroup with the helper, which here is this test.
+    login: Cgroups,
 }
 
 impl Agent {
@@ -87,8 +90,12 @@ impl Agent {
             .current_dir("/")
             .uid(NOBODY)
             .gid(NOBODY)
-            .stdin(Stdio::null());
-        tokio::task::spawn_blocking(move || c.output().unwrap())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = c.spawn().unwrap();
+        fs::write(self.login.0.join("cgroup.procs"), child.id().to_string()).unwrap();
+        tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
     }
 }
 
@@ -275,6 +282,7 @@ fn machine(dir: &Path) -> (Place, Agent) {
     let agent = Agent {
         kh: dir.join("kh"),
         socket: place.socket.clone(),
+        login: Cgroups::new(),
     };
     (place, agent)
 }
