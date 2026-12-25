@@ -207,6 +207,11 @@ A value stays until you press **Take back**, on the Now page or the machine's, o
 that runs keeps what it has read until it restarts, so change the key as well if that matters. If anything but
 the service reads the stored value, you get an alert. That needs the recording to work, and the page says when it didn't.
 
+**When you change the key**, with **Replace value** in Keyholder, a page shows every service that has the old value. Each
+machine looks at its service again and says what it found. One tap of your passkey then delivers the new value to all that
+are ready, and it takes the old one's place. A machine that was off can be asked again from the same page. The AI has no
+part in it.
+
 Without Keyholder, `sudo kh-hostd delivery list` shows what is here, and `sudo kh-hostd delivery end <id>` removes it.
 
 ## What is recorded

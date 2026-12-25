@@ -9,7 +9,10 @@ use kh_core::desk::{Delivery, Secret};
 use kh_core::event::Actor;
 use kh_core::id::{DeliveryId, HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, UseId};
 use kh_core::model::{LoanEnd, Terms};
-use kh_core::root::delivery::{DELIVERY_APPROVE_ACTION, DeliveryDoc, DeliveryError};
+use kh_core::root::delivery::{
+    DELIVERY_APPROVE_ACTION, DELIVERY_RENEW_ACTION, DeliveryDoc, DeliveryError, MAX_RENEWED,
+    renewal_list,
+};
 use kh_core::root::policy::is_account;
 use kh_core::root::shown::shown;
 use kh_core::text::{AiText, TextField};
@@ -18,6 +21,7 @@ use kh_store::{DELIVERIES_IDENTITY, WriteTx, rows};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::backend::Expose as _;
@@ -40,16 +44,22 @@ const LOOK_AGAIN: Duration = Duration::from_secs(3);
 /// The reason on the rows that the read needs. The agent's own reason stays with its request.
 const READ_REASON: &str = "a delivery to a service, which the owner approved";
 
-/// What a helper sends when an agent asks for a delivery.
+/// The reason on a delivery that the owner wants again. No AI wrote it.
+const RENEW_REASON: &str =
+    "The key's value was changed, and its owner wants the new one delivered.";
+
+/// What a helper sends when an agent asks for a delivery, or when the owner wants one again.
 #[derive(Debug, Clone)]
 pub struct DeliveryAsk {
     /// The delivery document, byte for byte as the helper wrote it.
     pub delivery_doc: String,
-    /// Why, in the agent's words.
+    /// Why, in the agent's words. Not used for one that the owner wants again.
     pub reason: String,
+    /// The delivery that this one takes the place of, if the owner asked for that.
+    pub renews: Option<DeliveryId>,
 }
 
-/// What a helper sends when it refused an agent itself.
+/// What a helper sends when it refused one itself.
 #[derive(Debug, Clone)]
 pub struct DeliveryRefusal {
     /// The delivery's id.
@@ -62,6 +72,8 @@ pub struct DeliveryRefusal {
     pub reason: String,
     /// The rule it broke, such as `agent_can_change_service`.
     pub rule: String,
+    /// The delivery that it would have taken the place of, if the owner asked for that.
+    pub renews: Option<DeliveryId>,
 }
 
 /// Where a value stands on the machine.
@@ -133,6 +145,8 @@ pub struct DeliveryView {
     pub failed_why: Option<String>,
     /// What came of it, once the machine fetched it.
     pub standing: Option<Standing>,
+    /// The delivery that it takes the place of. The owner asked for this one, not the AI.
+    pub renews: Option<DeliveryId>,
 }
 
 /// What a machine has to do about a request or a delivery now.
@@ -144,6 +158,8 @@ pub enum DeliveryOrder {
     Fetch,
     /// Nothing: it stands.
     Keep,
+    /// Leave it, and write a document for a new one in its place.
+    Renew,
     /// Remove it, or forget the request.
     Remove,
 }
@@ -156,6 +172,7 @@ impl DeliveryOrder {
             Self::Wait => "wait",
             Self::Fetch => "fetch",
             Self::Keep => "keep",
+            Self::Renew => "renew",
             Self::Remove => "remove",
         }
     }
@@ -184,7 +201,7 @@ pub enum DeliveryReport {
 }
 
 const SELECT: &str = "SELECT r.id, r.host_id, r.identity_id, r.account, r.delivery, r.delivery_doc, r.reason, r.state,
-        r.created_at, r.decided_by, r.proof_id, r.failed_why,
+        r.created_at, r.decided_by, r.proof_id, r.failed_why, r.renews,
         d.state AS standing, d.written_at, d.recalled_at, d.stuck_at, d.removed_why
    FROM delivery_requests r LEFT JOIN deliveries d ON d.request_id = r.id";
 /// Neither decided against nor over.
@@ -224,6 +241,10 @@ fn view(r: &SqliteRow) -> Result<DeliveryView, LendError> {
         proof_id: r.try_get("proof_id")?,
         failed_why: r.try_get("failed_why")?,
         standing,
+        renews: r
+            .try_get::<Option<String>, _>("renews")?
+            .map(|id| DeliveryId::parse(&id).map_err(|_| corrupt("delivery id")))
+            .transpose()?,
     })
 }
 
@@ -262,6 +283,49 @@ pub async fn live_deliveries(
     .fetch_all(conn)
     .await?;
     rows.iter().map(view).collect()
+}
+
+/// What is delivered of a key and stands, but from before its value was changed last. The oldest first, and only as many as
+/// one signature can approve.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn outdated_deliveries(
+    conn: &mut SqliteConnection,
+    key: KeyId,
+) -> Result<Vec<DeliveryView>, LendError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{SELECT} JOIN keys k ON k.id = json_extract(r.delivery_doc, '$.rule.key')
+                  JOIN hosts h ON h.id = r.host_id
+          WHERE k.id = ?1 AND d.state = 'written' AND d.recalled_at IS NULL AND d.fetched_at <= k.rotated_at
+            AND h.removed_at IS NULL
+          ORDER BY r.created_at, r.id LIMIT ?2"
+    )))
+    .bind(key.to_string())
+    .bind(i64::try_from(MAX_RENEWED).unwrap_or(0))
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(view).collect()
+}
+
+/// The deliveries on this machine that the owner wants again, and that it hasn't asked for since.
+async fn to_renew(
+    conn: &mut SqliteConnection,
+    host: HostId,
+    now: i64,
+) -> Result<Vec<String>, LendError> {
+    let ids = sqlx::query_scalar(
+        "SELECT d.request_id FROM deliveries d JOIN delivery_requests r ON r.id = d.request_id
+          WHERE r.host_id = ?1 AND d.state = 'written' AND d.recalled_at IS NULL AND d.renew_at > ?2
+            AND NOT EXISTS (SELECT 1 FROM delivery_requests n WHERE n.renews = r.id AND n.created_at >= d.renew_at)",
+    )
+    // A machine that was off that long doesn't come up with it when nobody expects it any more.
+    .bind(host.to_string())
+    .bind(now - ROOT_TTL_MS)
+    .fetch_all(conn)
+    .await?;
+    Ok(ids)
 }
 
 /// Makes sure that one that isn't over ends: what waits is given up, what was approved is never fetched, and the machine
@@ -370,6 +434,13 @@ struct NewDelivery<'a> {
     reason: AiText,
     /// The rule it broke and the words for the agent.
     refused: Option<(String, String)>,
+    renews: Option<DeliveryId>,
+}
+
+/// The reason to keep with a request.
+fn reason(text: &str, renews: Option<DeliveryId>) -> Result<AiText, LendError> {
+    let text = if renews.is_some() { RENEW_REASON } else { text };
+    Ok(AiText::new(TextField::Reason, text)?)
 }
 
 impl<B: Backend> Lender<B> {
@@ -393,7 +464,7 @@ impl<B: Backend> Lender<B> {
                 "the delivery document is for another machine",
             ));
         }
-        let reason = AiText::new(TextField::Reason, &ask.reason)?;
+        let reason = reason(&ask.reason, ask.renews)?;
         let mut tx = self.store().begin_write().await?;
         let section = newest_section(tx.conn(), host).await?;
         let verdict = if doc.serial == section.serial {
@@ -433,6 +504,7 @@ impl<B: Backend> Lender<B> {
             delivery_doc: Some(&ask.delivery_doc),
             reason,
             refused,
+            renews: ask.renews,
         };
         self.store_delivery(tx, row).await
     }
@@ -455,7 +527,7 @@ impl<B: Backend> Lender<B> {
         if delivery.is_empty() || !is_account(&r.account) {
             return Err(LendError::BadInput("the account or name is not valid"));
         }
-        let reason = AiText::new(TextField::Reason, &r.reason)?;
+        let reason = reason(&r.reason, r.renews)?;
         let mut tx = self.store().begin_write().await?;
         let identity = newest_section(tx.conn(), host)
             .await?
@@ -472,6 +544,7 @@ impl<B: Backend> Lender<B> {
             delivery_doc: None,
             reason,
             refused: Some((r.rule, "the machine's helper refused this".into())),
+            renews: r.renews,
         };
         self.store_delivery(tx, row).await
     }
@@ -507,7 +580,19 @@ impl<B: Backend> Lender<B> {
         if delivery_request(tx.conn(), row.id).await?.is_some() {
             return Err(LendError::BadInput("that delivery was already asked for"));
         }
-        let flood = flooded(tx.conn(), row.identity, who.brake_from, self.config(), now).await?;
+        let host = row.host;
+        if let Some(old) = row.renews
+            && !to_renew(tx.conn(), host, now)
+                .await?
+                .contains(&old.to_string())
+        {
+            return Err(LendError::BadInput(
+                "nobody asked for that delivery to be made again",
+            ));
+        }
+        // The owner asked for it, so it says nothing about the AI.
+        let flood = row.renews.is_none()
+            && flooded(tx.conn(), row.identity, who.brake_from, self.config(), now).await?;
         let refused = row.refused.or_else(|| {
             flood.then(|| {
                 (
@@ -520,8 +605,8 @@ impl<B: Backend> Lender<B> {
         sqlx::query(
             "INSERT INTO delivery_requests
                (id, host_id, identity_id, account, delivery, delivery_doc, reason, state, created_at, decided_at,
-                refusal_rule)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                refusal_rule, renews)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id.to_string())
         .bind(row.host.to_string())
@@ -534,6 +619,7 @@ impl<B: Backend> Lender<B> {
         .bind(now)
         .bind(rule.map(|_| now))
         .bind(rule)
+        .bind(row.renews.map(|id| id.to_string()))
         .execute(tx.conn())
         .await?;
         let kind = if rule.is_some() {
@@ -541,7 +627,11 @@ impl<B: Backend> Lender<B> {
         } else {
             "delivery.requested"
         };
-        let mut ev = event(kind, Actor::Identity(row.identity))
+        let by = match row.renews {
+            Some(_) => Actor::System,
+            None => Actor::Identity(row.identity),
+        };
+        let mut ev = event(kind, by)
             .subject(row.id)
             .with("host", row.host.to_string())
             .with("account", row.account)
@@ -551,6 +641,9 @@ impl<B: Backend> Lender<B> {
         }
         if let Some(r) = rule {
             ev = ev.with("rule", r);
+        }
+        if let Some(old) = row.renews {
+            ev = ev.with("renews", old.to_string());
         }
         tx.append_event(ev).await?;
         if flood {
@@ -635,8 +728,8 @@ impl<B: Backend> Lender<B> {
         }
     }
 
-    /// Every delivery on this machine that the machine fetched and hasn't removed, and whether to remove it. Waits up to
-    /// `wait`, 30 seconds at most, until there is one to remove. One that isn't in the answer is over.
+    /// Every delivery on this machine that the machine fetched and hasn't removed, and what to do with it. Waits up to
+    /// `wait`, 30 seconds at most, until there is one to remove or to make again. One that isn't in the answer is over.
     ///
     /// # Errors
     ///
@@ -653,12 +746,15 @@ impl<B: Backend> Lender<B> {
             notified.as_mut().enable();
             let mut conn = self.store().pool().acquire().await?;
             let live = live_deliveries(&mut conn, None, Some(host)).await?;
+            let again = to_renew(&mut conn, host, self.now()).await?;
             drop(conn);
             let work: Vec<_> = live
                 .iter()
                 .filter_map(|r| {
                     let order = if r.standing.as_ref()?.recalled {
                         DeliveryOrder::Remove
+                    } else if again.contains(&r.id.to_string()) {
+                        DeliveryOrder::Renew
                     } else {
                         DeliveryOrder::Keep
                     };
@@ -708,7 +804,9 @@ impl<B: Backend> Lender<B> {
         )
         .await?;
         let who = identity_row(tx.conn(), r.identity).await?;
-        if decline_brake(tx.conn(), r.identity, who.brake_from, self.config()).await? {
+        if r.renews.is_none()
+            && decline_brake(tx.conn(), r.identity, who.brake_from, self.config()).await?
+        {
             let why = crate::DECLINE_PAUSE;
             pause_identity_in(&mut tx, r.identity, Actor::System, why, now).await?;
         }
@@ -770,6 +868,138 @@ impl<B: Backend> Lender<B> {
         Ok((r, doc))
     }
 
+    /// A person wants the new value of a key delivered wherever the old one is. The machines hear of it on their waiting
+    /// call, look at the service again and write a new document each, which waits for a signature. Returns how many were
+    /// asked for. Needs no step-up, since nothing is delivered yet.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::Halted`].
+    pub async fn delivery_renew_ask(&self, key: KeyId, by: PersonId) -> Result<usize, LendError> {
+        let now = self.now();
+        let mut tx = self.store().begin_write().await?;
+        not_stopped(tx.conn()).await?;
+        let mut asked = 0;
+        for r in outdated_deliveries(tx.conn(), key).await? {
+            // One that waits for an answer, or is on its way, would only be refused as asked for already.
+            let done = sqlx::query(
+                "UPDATE deliveries SET renew_at = max(?2, written_at) WHERE request_id = ?1
+                    AND NOT EXISTS (SELECT 1 FROM delivery_requests n
+                                     WHERE n.renews = ?1 AND n.created_at > ?3 AND (n.state = 'pending'
+                                        OR (n.state = 'approved' AND n.failed_at IS NULL)))",
+            )
+            .bind(r.id.to_string())
+            .bind(now)
+            .bind(now - ROOT_TTL_MS)
+            .execute(tx.conn())
+            .await?;
+            if done.rows_affected() > 0 {
+                asked += 1;
+                tx.append_event(
+                    event("delivery.renew_asked", Actor::Person(by))
+                        .subject(r.id)
+                        .with("key", key.to_string()),
+                )
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        self.inner.decided.notify_waiters();
+        Ok(asked)
+    }
+
+    /// What a person is about to approve with one signature: the documents of these requests, which are all for the new
+    /// value of this key. Any that can't be approved now stops all of them, since the person saw them together.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lender::delivery_approvable`], and [`LendError::NotFound`] for one that isn't such a request.
+    pub async fn delivery_renewable(
+        &self,
+        conn: &mut SqliteConnection,
+        key: KeyId,
+        ids: &BTreeSet<DeliveryId>,
+    ) -> Result<Vec<(DeliveryView, DeliveryDoc)>, LendError> {
+        if ids.is_empty() || ids.len() > MAX_RENEWED {
+            return Err(LendError::NotFound);
+        }
+        let mut all = Vec::new();
+        for id in ids {
+            let (r, doc) = self.delivery_approvable(conn, *id).await?;
+            if r.renews.is_none() || doc.rule.key != key {
+                return Err(LendError::NotFound);
+            }
+            all.push((r, doc));
+        }
+        Ok(all)
+    }
+
+    /// Approves these deliveries of a key's new value inside the step-up's transaction. Call [`Lender::root_decided`] once
+    /// it is committed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lender::delivery_renewable`], and [`LendError::TermsChanged`] if the proof is not for exactly these.
+    pub async fn delivery_renew_in(
+        &self,
+        tx: &mut WriteTx,
+        key: KeyId,
+        ids: &BTreeSet<DeliveryId>,
+        by: PersonId,
+        proof_id: &str,
+    ) -> Result<(), LendError> {
+        let all = self.delivery_renewable(tx.conn(), key, ids).await?;
+        let texts: Vec<String> = all.iter().map(|(_, d)| d.text()).collect();
+        let list = renewal_list(texts.iter().map(String::as_str));
+        let proven: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM step_up_proofs p, json_each(p.terms_text) t
+              WHERE p.id = ? AND p.action = ? AND p.subject = ? AND p.person_id = ?
+                AND json_extract(t.value, '$[0]') = 'deliveries' AND json_extract(t.value, '$[1]') = ?)",
+        )
+        .bind(proof_id)
+        .bind(DELIVERY_RENEW_ACTION)
+        .bind(key.to_string())
+        .bind(by.to_string())
+        .bind(&list)
+        .fetch_one(tx.conn())
+        .await?;
+        if !proven {
+            return Err(LendError::TermsChanged);
+        }
+        for (n, (r, _)) in all.iter().enumerate() {
+            // Each request has a proof of its own. After the first they are copies, which verify like it.
+            let own = if n == 0 {
+                proof_id.to_owned()
+            } else {
+                format!("{proof_id}-{n}")
+            };
+            if n > 0 {
+                sqlx::query(
+                    "INSERT INTO step_up_proofs
+                       (id, person_id, passkey_id, credential_json, action, subject, terms_text, terms_hash, nonce,
+                        assertion_json, assertion_hash, user_verified, uv_required, created_at)
+                     SELECT ?1, person_id, passkey_id, credential_json, action, subject, terms_text, terms_hash, nonce,
+                            assertion_json, assertion_hash, user_verified, uv_required, created_at
+                       FROM step_up_proofs WHERE id = ?2",
+                )
+                .bind(&own)
+                .bind(proof_id)
+                .execute(tx.conn())
+                .await?;
+            }
+            decide(tx, r.id, "approved", Some(by), Some(&own), self.now()).await?;
+            tx.append_event(
+                event("delivery.approved", Actor::Person(by))
+                    .subject(r.id)
+                    .with("identity", r.identity.to_string())
+                    .with("key", key.to_string())
+                    .with("proof", own.as_str()),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Approves a delivery inside the step-up's transaction. Call [`Lender::root_decided`] once it is committed.
     ///
     /// # Errors
@@ -783,6 +1013,10 @@ impl<B: Backend> Lender<B> {
         proof_id: &str,
     ) -> Result<(), LendError> {
         let (r, doc) = self.delivery_approvable(tx.conn(), id).await?;
+        if r.renews.is_some() {
+            // Its card is the one for all of them.
+            return Err(LendError::NotFound);
+        }
         let proven: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM step_up_proofs WHERE id = ? AND action = ? AND subject = ? AND person_id = ?)",
         )
@@ -1002,8 +1236,30 @@ impl<B: Backend> Lender<B> {
                 .await?;
         }
         tx.append_event(news).await?;
+        // The machine has read what it will read, so the key isn't out any more and its value can be changed.
+        let read: Option<String> = match report {
+            DeliveryReport::Written { .. } | DeliveryReport::Removed { .. } => {
+                sqlx::query_scalar(
+                    "SELECT l.id FROM loans l JOIN requests q ON q.id = l.request_id
+                      WHERE q.delivery_id = ? AND l.state <> 'ended'",
+                )
+                .bind(id.to_string())
+                .fetch_optional(tx.conn())
+                .await?
+            }
+            _ => None,
+        };
+        let read = read
+            .map(|id| LoanId::parse(&id).map_err(|_| corrupt("loan id")))
+            .transpose()?;
+        if let Some(loan) = read {
+            end_in(&mut tx, loan, LoanEnd::Returned, Actor::System, now).await?;
+        }
         tx.commit().await?;
         self.inner.decided.notify_waiters();
+        if read.is_some() {
+            self.drain_revocations().await?;
+        }
         Ok(matches!(report, DeliveryReport::ReadByOther { .. }))
     }
 

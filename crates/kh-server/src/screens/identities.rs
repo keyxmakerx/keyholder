@@ -405,8 +405,12 @@ pub async fn show(
         i: IdentityView::new(&row, now, app.cfg.utc_offset_minutes),
         refused,
         visits: super::visits::Open::all(pool, now, |r| r.identity_id == row.id).await?,
-        deliveries: super::deliveries::Standing::all(pool, now, |r| r.identity_id == row.id)
-            .await?,
+        deliveries: super::deliveries::Standing::all(
+            pool,
+            (now, app.cfg.utc_offset_minutes),
+            |r| r.identity_id == row.id,
+        )
+        .await?,
         max_open: c.max_open_loans,
         dur_value: if dur_hours {
             secs / 3600

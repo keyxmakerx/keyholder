@@ -688,12 +688,16 @@
             "type": "string"
           },
           "reason": {
-            "$ref": "#/components/schemas/Reason"
+            "$ref": "#/components/schemas/Reason",
+            "description": "The agent's. Required, unless `renews` is there. Then it isn't used."
+          },
+          "renews": {
+            "$ref": "#/components/schemas/DeliveryId",
+            "description": "The delivery that this one takes the place of, after `renew` was the order for it. No agent asks for it, and it\ndoesn't count towards the brakes.\n"
           }
         },
         "required": [
-          "delivery",
-          "reason"
+          "delivery"
         ],
         "type": "object"
       },
@@ -718,6 +722,10 @@
           "reason": {
             "$ref": "#/components/schemas/Reason"
           },
+          "renews": {
+            "$ref": "#/components/schemas/DeliveryId",
+            "description": "The delivery that it would have taken the place of, after `renew` was the order for it."
+          },
           "rule": {
             "pattern": "^[a-z0-9_]{1,64}$",
             "type": "string"
@@ -727,7 +735,6 @@
           "id",
           "account",
           "delivery",
-          "reason",
           "rule"
         ],
         "type": "object"
@@ -774,8 +781,10 @@
                   "$ref": "#/components/schemas/DeliveryId"
                 },
                 "order": {
+                  "description": "`renew`: the key's value was changed and the owner wants the new one there. Look at the service again and\npass on a new document, as for an agent's request but with `renews`. The old value stays until the new\none is written.\n",
                   "enum": [
                     "keep",
+                    "renew",
                     "remove"
                   ],
                   "type": "string"
@@ -3192,7 +3201,7 @@
     },
     "/api/v1/root/deliveries/work": {
       "get": {
-        "description": "The answer names every delivery that this machine fetched and hasn't removed. One that stands there and isn't\nnamed has to go too. The call is held open while there is only `keep` to say.\n",
+        "description": "The answer names every delivery that this machine fetched and hasn't removed. One that stands there and isn't\nnamed has to go too. The call is held open while there is only `keep` to say. `renew` is said for 15 minutes at most,\nand until the machine has passed on a new document or a refusal.\n",
         "operationId": "deliveryWork",
         "parameters": [
           {
@@ -3279,7 +3288,7 @@
         ]
       },
       "get": {
-        "description": "Once approved, the answer carries the owner's signature. The helper builds the signed terms from its own\ndelivery document and never from this answer. Then it fetches the value from the broker, with\n`POST /deliveries/{id}` there, sealed to the key in the document. That works once.\n",
+        "description": "Once approved, the answer carries the owner's signature. The helper builds the signed terms from its own\ndelivery document and never from this answer. For a delivery with `renews`, the owner signs one list with the\nSHA-256 of every document that they approve at once. Then it fetches the value from the broker, with\n`POST /deliveries/{id}` there, sealed to the key in the document. That works once.\n",
         "operationId": "getDelivery",
         "parameters": [
           {

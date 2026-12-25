@@ -7,7 +7,9 @@ use crate::folders::walk::Pin;
 use crate::program::{hash, hex};
 use crate::records::{self, Approval};
 use kh_core::id::{FolderLoanId, HostId};
-use kh_core::root::delivery::{DELIVERY_APPROVE_ACTION, DeliveryDoc, DeliveryError};
+use kh_core::root::delivery::{
+    DELIVERY_APPROVE_ACTION, DELIVERY_RENEW_ACTION, DeliveryDoc, DeliveryError, is_renewed,
+};
 use kh_core::root::folder::{FolderDoc, FolderError};
 use kh_core::root::ssh::SSH_APPROVE_ACTION;
 use kh_core::root::{PolicyError, RunDoc, RunError, Section, VisitDoc, VisitError};
@@ -83,6 +85,16 @@ pub struct Signed {
     pub nonce: String,
     /// The browser's answer.
     pub assertion: String,
+}
+
+impl Signed {
+    /// What the terms say under this name, if they are in the known form. It counts for nothing until terms that are made
+    /// here with it pass the check of the signature.
+    #[must_use]
+    pub fn term(&self, name: &str) -> Option<String> {
+        let all: Vec<(String, String)> = serde_json::from_str(&self.terms).ok()?;
+        all.into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
 }
 
 /// How far the time in a signature may be from this machine's.
@@ -350,6 +362,39 @@ impl Trust {
     ///
     /// Returns why nothing may be delivered.
     pub fn check_delivery(&self, doc: &DeliveryDoc, a: &Approval) -> Result<(), TrustError> {
+        let terms = |t: Terms| t.with("delivery", doc.text());
+        self.check_delivery_terms(doc, a, DELIVERY_APPROVE_ACTION, terms)
+    }
+
+    /// The same for one that the owner wants again after its key changed. One signature covers several of them, so it is over
+    /// `list`, which has to name this document.
+    ///
+    /// # Errors
+    ///
+    /// Returns why nothing may be delivered.
+    pub fn check_renewed(
+        &self,
+        doc: &DeliveryDoc,
+        a: &Approval,
+        list: &str,
+    ) -> Result<(), TrustError> {
+        if !is_renewed(list, &doc.text()) {
+            return Err(TrustError::Form);
+        }
+        let terms = |t: Terms| {
+            t.with("key", doc.rule.key.to_string())
+                .with("deliveries", list)
+        };
+        self.check_delivery_terms(doc, a, DELIVERY_RENEW_ACTION, terms)
+    }
+
+    fn check_delivery_terms(
+        &self,
+        doc: &DeliveryDoc,
+        a: &Approval,
+        action: &'static str,
+        terms: impl FnOnce(Terms) -> Terms,
+    ) -> Result<(), TrustError> {
         if doc.host != self.host {
             return Err(TrustError::Form);
         }
@@ -362,9 +407,7 @@ impl Trust {
             .iter()
             .find(|k| k.id == a.passkey)
             .ok_or(TrustError::UnknownKey)?;
-        let terms = Terms::new(DELIVERY_APPROVE_ACTION)
-            .with("person", key.person.to_string())
-            .with("delivery", doc.text());
+        let terms = terms(Terms::new(action).with("person", key.person.to_string()));
         self.signer(&a.passkey, &terms.text(), &a.nonce, &a.assertion)?;
         Ok(())
     }

@@ -21,7 +21,7 @@ pub async fn proofs_table(store: &kh_store::Store) {
             credential_json TEXT NOT NULL, action TEXT NOT NULL, subject TEXT,
             terms_text TEXT NOT NULL, terms_hash BLOB NOT NULL, nonce BLOB NOT NULL,
             assertion_json TEXT NOT NULL, assertion_hash BLOB NOT NULL,
-            user_verified INTEGER NOT NULL, created_at TEXT NOT NULL)",
+            user_verified INTEGER NOT NULL, uv_required INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)",
     )
     .execute(store.pool())
     .await

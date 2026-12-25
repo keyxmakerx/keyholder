@@ -10,7 +10,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{Cgroups, Key, ORIGIN, cgroup_mount, copy, host, root, safe_dir, script};
 use kh_core::activity::Batch;
-use kh_core::id::{FolderLoanId, HostId, IdentityId, KeyId, RootRunId};
+use kh_core::id::{DeliveryId, FolderLoanId, HostId, IdentityId, KeyId, RootRunId};
+use kh_core::root::delivery::renewal_list;
 use kh_core::root::folder::FolderDoc;
 use kh_core::root::talk::{
     Ask, LentFolder, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send,
@@ -19,7 +20,7 @@ use kh_core::root::{DeliveryDoc, DeliveryRule, RunDoc, Section, SshRule};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::deliver::Systemd;
-use kh_hostd::deliver::keeper::Deliveries;
+use kh_hostd::deliver::keeper::{self, Deliveries};
 use kh_hostd::folders::Folders;
 use kh_hostd::folders::keeper::{Keeper, Watch};
 use kh_hostd::folders::walk::{Pin, open_real};
@@ -94,6 +95,8 @@ struct Fake {
     results: Mutex<Vec<Report>>,
     folder: Mutex<Option<String>>,
     delivery: Mutex<Option<String>>,
+    /// The delivery that it takes the place of.
+    renews: Mutex<Option<DeliveryId>>,
     /// What to do about the folder.
     order: Mutex<&'static str>,
     told: Mutex<Vec<FolderReport>>,
@@ -219,7 +222,10 @@ impl Net for Fake {
                 self.told.lock().unwrap().push(report);
                 Reply::Done
             }
-            Call::DeliveryAsk { delivery, .. } => {
+            Call::DeliveryAsk {
+                delivery, renews, ..
+            } => {
+                *self.renews.lock().unwrap() = renews;
                 *self.delivery.lock().unwrap() = Some(delivery);
                 Reply::Delivery {
                     state: "pending".to_owned(),
@@ -233,9 +239,16 @@ impl Net for Fake {
                 let signed = if mood == Mood::Forges {
                     doc.replace("site.service", "evil.service")
                 } else {
-                    doc
+                    doc.clone()
                 };
-                let t = key.terms("delivery.approve").with("delivery", signed);
+                let t = if self.renews.lock().unwrap().is_some() {
+                    let rule = DeliveryDoc::parse(&doc).unwrap().rule;
+                    key.terms("delivery.renew")
+                        .with("key", rule.key.to_string())
+                        .with("deliveries", renewal_list([signed.as_str(), "another's"]))
+                } else {
+                    key.terms("delivery.approve").with("delivery", signed)
+                };
                 let (state, order) = match mood {
                     Mood::Declines => ("declined", "remove"),
                     _ => ("approved", "fetch"),
@@ -542,6 +555,7 @@ impl World {
             results: Mutex::default(),
             folder: Mutex::default(),
             delivery: Mutex::default(),
+            renews: Mutex::default(),
             order: Mutex::new("lend"),
             told: Mutex::default(),
             orders: Mutex::default(),
@@ -1161,6 +1175,40 @@ fn a_delivery_ends_as_the_owner_and_the_broker_have_it() {
     assert!(!serde_json::to_string(&said).unwrap().contains("the value"));
     let list = w.ask(&about(What::DeliveryList));
     assert!(matches!(&list, Say::Deliveries { deliveries } if deliveries[0] == **delivery));
+
+    // The owner wants it again, after the key changed. Whatever goes wrong, the old value stays.
+    let stands = || keeper::all(&state(&w.dir).join("deliveries")).unwrap();
+    for (mood, fetches) in [
+        (Mood::Forges, false),
+        (Mood::JustSaysSo, false),
+        (Mood::Declines, false),
+        (Mood::Alone, false),
+        (Mood::Moves, false),
+        (Mood::RefusesStart, true),
+        (Mood::Mixes, true),
+    ] {
+        w.mood(mood);
+        fs::write(&kept, b"the old value").unwrap();
+        w.service.deliver_again(*id);
+        assert_eq!(w.called("delivery_fetch"), fetches, "{mood:?}");
+        assert_eq!(fs::read(&kept).unwrap(), b"the old value");
+        assert!(matches!(&stands()[..], [(one, _)] if one == id));
+    }
+    w.mood(Mood::Honest);
+    let held = w.service.deliveries.renewing(*id).unwrap();
+    w.service.deliver_again(*id);
+    assert!(!w.called("delivery_ask"), "it is on its way already");
+    drop(held);
+    w.service.deliver_again(*id);
+    assert_eq!(*w.net.renews.lock().unwrap(), Some(*id));
+    assert_eq!(fs::read(&kept).unwrap(), b"the value");
+    let now = stands();
+    assert!(matches!(&now[..], [(one, _)] if one != id));
+    assert!(why("replaced"));
+    // The one that it replaced can't be made again.
+    w.mood(Mood::Honest);
+    w.service.deliver_again(*id);
+    assert!(!w.called("delivery_ask"));
 
     // With no service running, the console removes it itself.
     let mut place = w.place();

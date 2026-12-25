@@ -40,7 +40,7 @@ pub struct DeliveryRow {
     delivery_doc: Option<String>,
     /// What the key is called now. `None` once it is gone.
     key_now: Option<String>,
-    state: String,
+    pub(super) state: String,
     refusal_rule: Option<String>,
     pub reason: String,
     pub created_at: i64,
@@ -58,12 +58,19 @@ pub struct DeliveryRow {
     /// When something other than the service read the value last, and its uid.
     read_at: Option<i64>,
     read_by: Option<i64>,
-    /// Whether recording stopped there at some time since the value arrived.
-    unseen: bool,
+    /// When recording was off there since the value arrived, the latest first: a JSON list of when it began and ended.
+    unseen: Option<String>,
+    /// The delivery that this one takes the place of. The owner asked for this one, not the AI.
+    pub(super) renews: Option<String>,
+    /// When the owner last asked for the key's new value in this one's place.
+    pub(super) renew_at: Option<i64>,
 }
 
+/// How many times without recording are listed one by one.
+const MOST_TIMES: usize = 3;
+
 const COLS: &str = "r.id, r.identity_id, i.name AS identity, h.name AS machine, r.host_id,
-     h.removed_at IS NOT NULL AS machine_removed, hr.state AS recording, hr.since AS recording_since, hr.reported_at AS recording_said, r.account,
+     r.renews, d.renew_at, h.removed_at IS NOT NULL AS machine_removed, hr.state AS recording, hr.since AS recording_since, hr.reported_at AS recording_said, r.account,
      r.delivery, r.delivery_doc, k.name AS key_now, r.state, r.refusal_rule, r.reason, r.created_at, r.decided_at,
      r.failed_at, r.failed_why, d.state AS standing, d.written_at, d.recalled_at, d.stuck_at, d.removed_at,
      d.removed_why,
@@ -73,7 +80,9 @@ const COLS: &str = "r.id, r.identity_id, i.name AS identity, h.name AS machine, 
        WHERE e.subject = r.id AND e.kind = 'delivery.read_by_other' ORDER BY e.seq DESC LIMIT 1) AS read_at,
      (SELECT json_extract(e.data, '$.uid') FROM events e
        WHERE e.subject = r.id AND e.kind = 'delivery.read_by_other' ORDER BY e.seq DESC LIMIT 1) AS read_by,
-     EXISTS (SELECT 1 FROM events e WHERE e.subject = r.host_id AND e.kind = 'activity.stopped'
+     (SELECT json_group_array(json_array(max(coalesce(json_extract(e.data, '$.stopped_since'), d.written_at), d.written_at),
+         e.at_ms) ORDER BY e.seq DESC)
+        FROM events e WHERE e.subject = r.host_id AND e.kind = 'activity.resumed'
        AND e.at_ms BETWEEN d.written_at AND coalesce(d.removed_at, 9223372036854775807)) AS unseen
      FROM delivery_requests r
      JOIN identities i ON i.id = r.identity_id
@@ -82,7 +91,11 @@ const COLS: &str = "r.id, r.identity_id, i.name AS identity, h.name AS machine, 
      LEFT JOIN deliveries d ON d.request_id = r.id
      LEFT JOIN keys k ON k.id = json_extract(r.delivery_doc, '$.rule.key') AND k.deleted_at IS NULL";
 
-async fn rows(pool: &SqlitePool, rest: &'static str, bind: &str) -> AppResult<Vec<DeliveryRow>> {
+pub(super) async fn rows(
+    pool: &SqlitePool,
+    rest: &'static str,
+    bind: &str,
+) -> AppResult<Vec<DeliveryRow>> {
     Ok(
         sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {COLS} {rest}")))
             .bind(bind)
@@ -91,9 +104,9 @@ async fn rows(pool: &SqlitePool, rest: &'static str, bind: &str) -> AppResult<Ve
     )
 }
 
-/// Requests waiting for a person, oldest first.
+/// What AIs asked for and waits for a person, oldest first.
 pub async fn pending(pool: &SqlitePool) -> AppResult<Vec<DeliveryRow>> {
-    let rest = "WHERE r.state = ? ORDER BY r.created_at LIMIT 100";
+    let rest = "WHERE r.state = ? AND r.renews IS NULL ORDER BY r.created_at LIMIT 100";
     rows(pool, rest, "pending").await
 }
 
@@ -127,7 +140,7 @@ pub async fn decided(pool: &SqlitePool, since_ms: i64) -> AppResult<Vec<Delivery
     rows(pool, rest, &since_ms.to_string()).await
 }
 
-/// What one identity asked for between two moments, newest first, on one machine or all.
+/// What one identity itself asked for between two moments, newest first, on one machine or all.
 pub async fn asked(
     pool: &SqlitePool,
     identity: &str,
@@ -136,7 +149,7 @@ pub async fn asked(
     most: i64,
 ) -> AppResult<Vec<DeliveryRow>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLS} WHERE r.identity_id = ?1 AND r.created_at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR r.host_id = ?4)
+        "SELECT {COLS} WHERE r.identity_id = ?1 AND r.renews IS NULL AND r.created_at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR r.host_id = ?4)
           ORDER BY r.created_at DESC LIMIT ?5"
     )))
     .bind(identity)
@@ -150,7 +163,7 @@ pub async fn asked(
 
 impl DeliveryRow {
     /// The document. A request that the helper refused has none.
-    fn doc(&self) -> AppResult<Option<DeliveryDoc>> {
+    pub(super) fn doc(&self) -> AppResult<Option<DeliveryDoc>> {
         self.delivery_doc
             .as_deref()
             .map(DeliveryDoc::parse)
@@ -164,6 +177,20 @@ impl DeliveryRow {
             Ok(Some(d)) => format!("{} for {}", shown(&d.rule.key_name), shown(&d.rule.service)),
             _ => format!("the delivery {}", shown(&self.delivery)),
         }
+    }
+
+    /// Whether the value is there, and nobody asked for it back.
+    pub(super) fn stands(&self) -> bool {
+        self.standing.as_deref() == Some("written") && self.recalled_at.is_none()
+    }
+
+    /// Whether it waits for an answer, or for the machine to write it.
+    pub(super) fn is_open(&self, now: i64) -> bool {
+        let written = self.standing.as_deref().is_some_and(|s| s != "fetched");
+        matches!(self.state.as_str(), "pending" | "approved")
+            && !written
+            && self.failed_at.is_none()
+            && now - self.created_at <= kh_lend::ROOT_TTL_MS
     }
 
     fn is_out(&self) -> bool {
@@ -189,7 +216,7 @@ impl DeliveryRow {
     }
 
     /// What the owner should know about reads of the value.
-    fn reads(&self, now: i64) -> Option<String> {
+    fn reads(&self, now: i64, offset: i32) -> Option<String> {
         if let (Some(at), Some(uid)) = (self.read_at, self.read_by) {
             let first = if self.can_end(now) {
                 "Take it back, change"
@@ -211,8 +238,36 @@ impl DeliveryRow {
                  You wouldn't hear if something else read the value.".into(),
             );
         }
-        self.unseen.then(|| {
-            "Recording was off there for a time since it arrived. A read of the value then wasn't seen.".into()
+        self.unwatched(offset)
+    }
+
+    /// When reads weren't watched since the value arrived.
+    fn unwatched(&self, offset: i32) -> Option<String> {
+        let all: Vec<(i64, i64)> = serde_json::from_str(self.unseen.as_deref()?).ok()?;
+        let at = |ms| format!("{} {}", fmt::date(ms, offset), fmt::clock(ms, offset));
+        let times: Vec<String> = all
+            .iter()
+            .take(MOST_TIMES)
+            .map(|(from, until)| format!("from {} to {}", at(*from), at(*until)))
+            .collect();
+        let more = match all.len() - times.len() {
+            _ if times.is_empty() => return None,
+            0 => String::new(),
+            1 => ", and once before".into(),
+            n => format!(", and {n} times before"),
+        };
+        Some(format!(
+            "Reads weren't watched {}{more}, because recording was off there. You wouldn't have heard if something else read \
+             the value then.",
+            times.join(", ")
+        ))
+    }
+
+    /// What the owner should know before a value goes to a machine that doesn't record.
+    pub(super) fn not_recorded(&self, now: i64) -> Option<String> {
+        (!self.recorded(now)).then(|| {
+            "Recording is stopped on that machine now, or it doesn't answer. Until it works again, you won't hear if something \
+             other than the service reads the value.".into()
         })
     }
 }
@@ -224,6 +279,7 @@ impl Ask {
             href: format!("/deliveries/{}", r.id),
             who: r.identity.clone(),
             what: r.what(),
+            verb: "asks for",
             line: format!(
                 "Delivery on {}, not to the AI · waiting {}",
                 r.machine,
@@ -238,7 +294,10 @@ impl Decided {
     pub fn for_delivery(r: &DeliveryRow, now: i64) -> Self {
         Self {
             href: format!("/deliveries/{}", r.id),
-            who: r.identity.clone(),
+            who: match r.renews {
+                Some(_) => "You, after a change".into(),
+                None => r.identity.clone(),
+            },
             what: format!("{} on {}", r.what(), r.machine),
             state: how(r, now),
             when: fmt::ago(r.decided_at.unwrap_or(r.created_at), now),
@@ -357,7 +416,8 @@ pub struct Standing {
     /// Who asked for it. It doesn't have it.
     pub who: String,
     pub state: String,
-    pub why: String,
+    /// The AI's claim, unless the owner asked for it.
+    pub why: Option<String>,
     pub note: Option<String>,
     /// The owner has to look at the machine.
     pub needs: bool,
@@ -366,15 +426,15 @@ pub struct Standing {
 }
 
 impl Standing {
-    fn new(r: &DeliveryRow, now: i64) -> Self {
+    fn new(r: &DeliveryRow, now: i64, offset: i32) -> Self {
         Self {
             id: r.id.clone(),
             what: r.what(),
             machine: r.machine.clone(),
             who: r.identity.clone(),
             state: how(r, now),
-            why: r.reason.clone(),
-            note: r.reads(now),
+            why: r.renews.is_none().then(|| r.reason.clone()),
+            note: r.reads(now, offset),
             needs: r.stuck_at.is_some() || r.read_at.is_some(),
             take_back: r.can_end(now),
         }
@@ -383,14 +443,14 @@ impl Standing {
     /// The ones that `which` picks.
     pub async fn all(
         pool: &SqlitePool,
-        now: i64,
+        (now, offset): (i64, i32),
         which: impl Fn(&DeliveryRow) -> bool,
     ) -> AppResult<Vec<Self>> {
         let all = standing(pool).await?;
         Ok(all
             .iter()
             .filter(|r| which(r))
-            .map(|r| Self::new(r, now))
+            .map(|r| Self::new(r, now, offset))
             .collect())
     }
 }
@@ -419,12 +479,13 @@ struct CardPage {
     warnings: Vec<String>,
     facts: Vec<Fact>,
     details: Vec<Fact>,
-    reason: String,
+    /// The AI's claim, unless the owner asked for it.
+    reason: Option<String>,
     /// Why it can't be approved now.
     blocked: Option<String>,
 }
 
-fn warnings(d: &DeliveryDoc) -> Vec<String> {
+pub(super) fn warnings(d: &DeliveryDoc) -> Vec<String> {
     let service = shown(&d.rule.service);
     // In the order of decision 0007.
     d.warnings()
@@ -456,7 +517,7 @@ fn files(files: &[ServiceFile]) -> String {
     files.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
-fn facts(r: &DeliveryRow, d: &DeliveryDoc) -> Vec<Fact> {
+pub(super) fn facts(r: &DeliveryRow, d: &DeliveryDoc) -> Vec<Fact> {
     let fact = |dt, dd: String, muted: Option<String>| Fact { dt, dd, muted };
     let key = shown(&d.rule.key_name);
     let renamed = match &r.key_now {
@@ -513,7 +574,7 @@ fn facts(r: &DeliveryRow, d: &DeliveryDoc) -> Vec<Fact> {
     ]
 }
 
-fn details(d: &DeliveryDoc) -> Vec<Fact> {
+pub(super) fn details(d: &DeliveryDoc) -> Vec<Fact> {
     let ids = [
         ("Rule", format!("{}, version {}", d.delivery, d.serial)),
         ("Request", d.id.to_string()),
@@ -577,6 +638,10 @@ pub async fn card(
         .ok_or(AppError::NotFound)?;
     let now = fmt::now_ms();
     let doc = r.doc()?;
+    if let (Some(_), "pending", Some(d)) = (&r.renews, r.state.as_str(), &doc) {
+        // One signature answers it with the others.
+        return Ok(see_other(&format!("/keys/{}/deliveries", d.rule.key)));
+    }
     let pending = r.state == "pending";
     let blocked = if pending {
         let mut conn = pool.acquire().await?;
@@ -605,14 +670,17 @@ pub async fn card(
         ));
     }
     let mut notes = doc.as_ref().map(|d| after(&r, d)).unwrap_or_default();
-    let mut read = r.reads(now);
+    let mut read = r.reads(now, app.cfg.utc_offset_minutes);
     if r.read_at.is_none() {
         notes.extend(read.take());
     }
     page(&CardPage {
         c: chrome(
             &app,
-            format!("{} asks for a delivery", r.identity),
+            match r.renews {
+                Some(_) => "A new value delivered".into(),
+                None => format!("{} asks for a delivery", r.identity),
+            },
             "delivery",
             &s,
         )
@@ -638,7 +706,7 @@ pub async fn card(
         read,
         take_back: r.can_end(now),
         warnings: match &doc {
-            Some(d) if pending => warnings(d),
+            Some(d) if pending => warnings(d).into_iter().chain(r.not_recorded(now)).collect(),
             _ => Vec::new(),
         },
         facts: doc.as_ref().map(|d| facts(&r, d)).unwrap_or_default(),
@@ -647,7 +715,7 @@ pub async fn card(
         pending,
         who: r.identity,
         machine: r.machine,
-        reason: r.reason,
+        reason: r.renews.is_none().then_some(r.reason),
     })
 }
 
@@ -663,7 +731,17 @@ pub async fn decline(
         .delivery_decline(id, person)
         .await
         .map_err(app_error)?;
-    Ok(see_other("/requests"))
+    let key: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(delivery_doc, '$.rule.key') FROM delivery_requests
+          WHERE id = ? AND renews IS NOT NULL",
+    )
+    .bind(id.to_string())
+    .fetch_optional(app.store.pool())
+    .await?;
+    Ok(see_other(&match key {
+        Some(k) => format!("/keys/{k}/deliveries"),
+        None => "/requests".into(),
+    }))
 }
 
 /// `POST /deliveries/{id}/take-back`, a plain form. No passkey: taking access away is always allowed.

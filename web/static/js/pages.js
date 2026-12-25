@@ -443,9 +443,9 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         busy(btn, true);
         try {
-          await stepUp("key.replace_value", form.dataset.key, {}, { value, box: "replace-terms", list: "replace-terms-list" });
+          const r = await stepUp("key.replace_value", form.dataset.key, {}, { value, box: "replace-terms", list: "replace-terms-list" });
           for (const id of ["r-value", "r-pass"]) if ($(id)) $(id).value = "";
-          window.location.assign("/keys");
+          window.location.assign(r.next || "/keys");
         } catch (e) {
           KH.showError(e);
         } finally {
@@ -583,6 +583,29 @@ document.addEventListener("DOMContentLoaded", () => {
         busy(btn, false);
       }
     });
+  }
+
+  // A changed key's new value for its services: one signature for every machine that is ready. While a machine hasn't
+  // answered, the page looks again, but not under a passkey's prompt.
+  if (page === "key-deliveries") {
+    const btn = $("approve-again");
+    let again = null;
+    if ($("asking")) again = setTimeout(() => window.location.reload(), 4000);
+    if (btn) {
+      btn.addEventListener("click", async () => {
+        clearTimeout(again);
+        KH.clearError();
+        busy(btn, true);
+        try {
+          const input = { deliveries: btn.dataset.deliveries.split(" ") };
+          await stepUp("delivery.renew", btn.dataset.key, input, { box: "again-terms", list: "again-terms-list" });
+          window.location.reload();
+        } catch (e) {
+          KH.showError(e);
+          busy(btn, false);
+        }
+      });
+    }
   }
 
   // A button that asks for one signature, without any choices.
