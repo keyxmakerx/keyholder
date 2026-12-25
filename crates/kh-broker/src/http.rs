@@ -1,4 +1,5 @@
-//! The broker's one route, `/broker/{loan}/{host}/{path}`.
+//! The broker's routes: `/broker/{loan}/{host}/{path}` for agents, and `/deliveries/{id}` for machines, which
+//! `deliver` answers.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -26,7 +27,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::attach::credential;
-use crate::desk::Desk;
+use crate::deliver::deliver;
+use crate::desk::{Desk, DeskError};
 use crate::forward::{self, Forwarder};
 use crate::scrub::{Forms, Scrubber};
 
@@ -42,7 +44,7 @@ const MAX_ANSWER: u64 = 1024 * 1024 * 1024;
 const MAX_TIME: Duration = Duration::from_secs(60 * 60);
 
 /// Says that an answer is the broker's own and did not come from the service.
-const FROM_BROKER: HeaderName = HeaderName::from_static("x-keyholder-broker");
+pub(crate) const FROM_BROKER: HeaderName = HeaderName::from_static("x-keyholder-broker");
 
 /// Everything a request needs.
 #[derive(Debug)]
@@ -98,7 +100,7 @@ impl Broker {
     }
 
     /// A place among the requests carried at once, or `None` if the broker or the loan is full.
-    fn place(&self, loan: &str) -> Option<Place> {
+    pub(crate) fn place(&self, loan: &str) -> Option<Place> {
         let all = Arc::clone(&self.running).try_acquire_owned().ok()?;
         let mut loans = self.loans.lock().unwrap_or_else(PoisonError::into_inner);
         let n = loans.entry(loan.to_owned()).or_default();
@@ -115,7 +117,7 @@ impl Broker {
 }
 
 /// One request's place, given up when it is dropped.
-struct Place {
+pub(crate) struct Place {
     _all: OwnedSemaphorePermit,
     loans: Arc<Mutex<HashMap<String, usize>>>,
     loan: String,
@@ -141,9 +143,9 @@ pub fn router(broker: Arc<Broker>) -> Router {
         .with_state(broker)
 }
 
-struct Fail(StatusCode, String, String);
+pub(crate) struct Fail(StatusCode, String, String);
 
-fn fail(status: StatusCode, code: &str, message: &str) -> Fail {
+pub(crate) fn fail(status: StatusCode, code: &str, message: &str) -> Fail {
     Fail(status, code.to_owned(), message.to_owned())
 }
 
@@ -152,7 +154,12 @@ async fn handle(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Result<Response, Infallible> {
-    let mut resp = match carry(&b, peer, req).await {
+    let answer = if req.uri().path().starts_with("/deliveries/") {
+        deliver(&b, peer, &req.into_parts().0).await
+    } else {
+        carry(&b, peer, req).await
+    };
+    let mut resp = match answer {
         Ok(r) => r,
         Err(Fail(status, code, message)) => {
             let body = serde_json::json!({ "error": { "code": code, "message": message } });
@@ -226,8 +233,26 @@ fn stated_length(h: &HeaderMap) -> Option<u64> {
     h.get(header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
 }
 
-async fn carry(b: &Arc<Broker>, peer: SocketAddr, req: Request) -> Result<Response, Fail> {
-    let headers = req.headers();
+/// The server said no, or nothing that fits.
+pub(crate) fn refusal(answer: Result<Answer, DeskError>) -> Fail {
+    if let Ok(Answer::Refused(r)) = answer {
+        return Fail(
+            StatusCode::from_u16(r.status).unwrap_or(StatusCode::FORBIDDEN),
+            r.code,
+            r.message,
+        );
+    }
+    let problem = answer.err().map(|e| e.to_string());
+    tracing::error!(problem, "the Keyholder server did not answer");
+    fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "server_unavailable",
+        "the Keyholder server did not answer; nothing was sent",
+    )
+}
+
+/// What every request must pass, whatever it asks for.
+pub(crate) fn guard(b: &Broker, headers: &HeaderMap) -> Result<(), Fail> {
     if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(b.host_header.as_str()) {
         return Err(fail(
             StatusCode::MISDIRECTED_REQUEST,
@@ -252,6 +277,30 @@ async fn carry(b: &Arc<Broker>, peer: SocketAddr, req: Request) -> Result<Respon
             "the broker does not answer browsers",
         ));
     }
+    Ok(())
+}
+
+/// The forwarding headers, for the server.
+pub(crate) fn forwarded(headers: &HeaderMap) -> Result<Vec<(String, String)>, Fail> {
+    // One that is not text is refused, not left out: the server would then take the address of a
+    // proxy for the agent's own.
+    ["forwarded", "x-forwarded-for", "x-real-ip"]
+        .iter()
+        .flat_map(|name| headers.get_all(*name).iter().map(move |v| (*name, v)))
+        .map(|(name, v)| Ok((name.to_owned(), v.to_str()?.to_owned())))
+        .collect::<Result<Vec<_>, header::ToStrError>>()
+        .map_err(|_| {
+            fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "a forwarding header is not plain text",
+            )
+        })
+}
+
+async fn carry(b: &Arc<Broker>, peer: SocketAddr, req: Request) -> Result<Response, Fail> {
+    let headers = req.headers();
+    guard(b, headers)?;
     let raw_path = req.uri().path().to_owned();
     let query = req.uri().query().map(str::to_owned);
     let (loan, host, path) = split(&raw_path).ok_or_else(|| {
@@ -284,20 +333,7 @@ async fn carry(b: &Arc<Broker>, peer: SocketAddr, req: Request) -> Result<Respon
         ));
     };
 
-    // One that is not text is refused, not left out: the server would then take the address of a
-    // proxy for the agent's own.
-    let forwarded = ["forwarded", "x-forwarded-for", "x-real-ip"]
-        .iter()
-        .flat_map(|name| headers.get_all(*name).iter().map(move |v| (*name, v)))
-        .map(|(name, v)| Ok((name.to_owned(), v.to_str()?.to_owned())))
-        .collect::<Result<Vec<_>, header::ToStrError>>()
-        .map_err(|_| {
-            fail(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "a forwarding header is not plain text",
-            )
-        })?;
+    let forwarded = forwarded(headers)?;
     let began = Instant::now();
     let answer = b
         .desk
@@ -314,22 +350,7 @@ async fn carry(b: &Arc<Broker>, peer: SocketAddr, req: Request) -> Result<Respon
         .await;
     let grant = match answer {
         Ok(Answer::Go(g)) => *g,
-        Ok(Answer::Refused(r)) => {
-            return Err(Fail(
-                StatusCode::from_u16(r.status).unwrap_or(StatusCode::FORBIDDEN),
-                r.code,
-                r.message,
-            ));
-        }
-        other => {
-            let problem = other.err().map(|e| e.to_string());
-            tracing::error!(problem, "the Keyholder server did not answer");
-            return Err(fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "server_unavailable",
-                "the Keyholder server did not answer; nothing was sent",
-            ));
-        }
+        other => return Err(refusal(other)),
     };
     let mut report = Report::new(b.desk.clone(), grant.use_id, place);
     let (host, path) = (host.to_owned(), path.to_owned());

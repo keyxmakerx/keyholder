@@ -21,6 +21,7 @@ kh-core = { version = "0.2.0-beta.3", path = "../kh-core" }
 kh-hostd = { version = "0.2.0-beta.3", path = "../kh-hostd" }
 kh-lend = { version = "0.2.0-beta.3", path = "../kh-lend" }
 kh-proof = { version = "0.2.0-beta.3", path = "../kh-proof" }
+kh-seal = { version = "0.2.0-beta.3", path = "../kh-seal" }
 kh-server = { version = "0.2.0-beta.3", path = "../kh-server" }
 kh-store = { version = "0.2.0-beta.3", path = "../kh-store" }
 kh-vault = { version = "0.2.0-beta.3", path = "../kh-vault" }

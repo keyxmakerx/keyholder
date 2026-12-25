@@ -9,22 +9,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kh_core::broker::Destination;
+use kh_core::desk::Delivery;
 use kh_core::desk::{Finish, Grant};
 use kh_core::event::Actor;
 use kh_core::id::{
-    FolderLoanId, HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId, SshVisitId,
-    UseId,
+    DeliveryId, FolderLoanId, HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId,
+    SshVisitId, UseId,
 };
+use kh_core::root::delivery::DeliveryDoc;
 use kh_core::root::folder::FolderDoc;
 use kh_core::root::run::RunDoc;
 use kh_core::root::ssh::SshKey;
 use kh_core::root::ssh::VisitDoc;
 use kh_lend::{
     AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk, Caller,
-    DrainReport, FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt,
-    IdentityKey, KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView,
-    RetryInvitation, Revocation, RootAsk, RootRefusal, RootResult, RootView, ShutdownReport,
-    Status, VisitAsk, VisitReport, VisitView, VisitWork, WhoAmI,
+    DeliveryAsk, DeliveryOrder, DeliveryRefusal, DeliveryReport, DeliveryView, DrainReport,
+    FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt, IdentityKey, KeyRequest,
+    LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
+    RootAsk, RootRefusal, RootResult, RootView, ShutdownReport, Status, VisitAsk, VisitReport,
+    VisitView, VisitWork, WhoAmI,
 };
 use kh_store::WriteTx;
 use kh_vault::auditlog::{Batch, Cursor};
@@ -252,6 +255,47 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
         tx: &'a mut WriteTx,
         id: SshVisitId,
         minutes: u32,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()>;
+    /// Takes a machine's request for a delivery.
+    fn delivery_ask(&self, host: HostId, ask: DeliveryAsk) -> R<'_, DeliveryView>;
+    /// Records a delivery that the machine refused itself.
+    fn delivery_refused(&self, host: HostId, refusal: DeliveryRefusal) -> R<'_, DeliveryView>;
+    /// Waits until a delivery is decided.
+    fn delivery_wait(
+        &self,
+        host: HostId,
+        id: DeliveryId,
+        wait: Duration,
+    ) -> R<'_, (DeliveryView, DeliveryOrder)>;
+    /// The deliveries that stand on a machine, once there is one to remove or the time is over.
+    fn delivery_work(
+        &self,
+        host: HostId,
+        wait: Duration,
+    ) -> R<'_, Vec<(DeliveryId, DeliveryOrder)>>;
+    /// The agent gave up waiting.
+    fn delivery_cancel(&self, host: HostId, id: DeliveryId) -> R<'_, ()>;
+    /// What the broker needs for the one fetch of a delivery.
+    fn delivery_fetch(&self, host: HostId, id: DeliveryId) -> R<'_, Delivery>;
+    /// Records what a machine did with a delivery. Whether the owner should hear of it.
+    fn delivery_report(&self, host: HostId, id: DeliveryId, report: DeliveryReport) -> R<'_, bool>;
+    /// A person declines a delivery.
+    fn delivery_decline(&self, id: DeliveryId, by: PersonId) -> R<'_, ()>;
+    /// A person wants a delivered value gone from the machine.
+    fn delivery_take_back(&self, id: DeliveryId, by: PersonId) -> R<'_, ()>;
+    /// The delivery that a passkey is about to approve, if it can be.
+    fn delivery_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: DeliveryId,
+    ) -> R<'a, (DeliveryView, DeliveryDoc)>;
+    /// The approval of a delivery, inside the step-up's finish transaction.
+    fn delivery_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: DeliveryId,
         by: PersonId,
         proof_id: &'a str,
     ) -> R<'a, ()>;
@@ -552,6 +596,58 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
         Box::pin(Lender::visit_approve_in(
             self, tx, id, minutes, by, proof_id,
         ))
+    }
+    fn delivery_ask(&self, host: HostId, ask: DeliveryAsk) -> R<'_, DeliveryView> {
+        Box::pin(Lender::delivery_ask(self, host, ask))
+    }
+    fn delivery_refused(&self, host: HostId, refusal: DeliveryRefusal) -> R<'_, DeliveryView> {
+        Box::pin(Lender::delivery_refused(self, host, refusal))
+    }
+    fn delivery_wait(
+        &self,
+        host: HostId,
+        id: DeliveryId,
+        wait: Duration,
+    ) -> R<'_, (DeliveryView, DeliveryOrder)> {
+        Box::pin(Lender::delivery_wait(self, host, id, wait))
+    }
+    fn delivery_work(
+        &self,
+        host: HostId,
+        wait: Duration,
+    ) -> R<'_, Vec<(DeliveryId, DeliveryOrder)>> {
+        Box::pin(Lender::delivery_work(self, host, wait))
+    }
+    fn delivery_cancel(&self, host: HostId, id: DeliveryId) -> R<'_, ()> {
+        Box::pin(Lender::delivery_cancel(self, host, id))
+    }
+    fn delivery_fetch(&self, host: HostId, id: DeliveryId) -> R<'_, Delivery> {
+        Box::pin(Lender::delivery_fetch(self, host, id))
+    }
+    fn delivery_report(&self, host: HostId, id: DeliveryId, report: DeliveryReport) -> R<'_, bool> {
+        Box::pin(Lender::delivery_report(self, host, id, report))
+    }
+    fn delivery_decline(&self, id: DeliveryId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::delivery_decline(self, id, by))
+    }
+    fn delivery_take_back(&self, id: DeliveryId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::delivery_take_back(self, id, by))
+    }
+    fn delivery_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: DeliveryId,
+    ) -> R<'a, (DeliveryView, DeliveryDoc)> {
+        Box::pin(Lender::delivery_approvable(self, conn, id))
+    }
+    fn delivery_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: DeliveryId,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()> {
+        Box::pin(Lender::delivery_approve_in(self, tx, id, by, proof_id))
     }
     fn sweep(&self) -> R<'_, DrainReport> {
         Box::pin(Lender::sweep(self))

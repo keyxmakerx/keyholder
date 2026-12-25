@@ -7,6 +7,7 @@
 use kh_core::ceiling::Ceiling;
 use kh_core::model::{ExposureTier, KeyKind};
 use kh_lend::TokenFacts;
+use kh_store::DELIVERIES_IDENTITY;
 use sqlx::{Row, SqlitePool};
 
 use crate::web::error::AppResult;
@@ -87,6 +88,7 @@ pub async fn decided_requests(pool: &SqlitePool, since_ms: i64) -> AppResult<Vec
            JOIN identities i ON i.id = r.identity_id
            LEFT JOIN keys k ON k.id = r.key_id
           WHERE r.state IN ('approved', 'declined', 'cancelled', 'expired') AND r.created_at >= ?
+            AND r.delivery_id IS NULL
           ORDER BY coalesce(r.decided_at, r.created_at) DESC LIMIT 100"
     )))
     .bind(since_ms)
@@ -162,7 +164,7 @@ pub async fn open_loans(pool: &SqlitePool) -> AppResult<Vec<LoanRow>> {
            JOIN requests r ON r.id = l.request_id
            LEFT JOIN loan_reports rp ON rp.loan_id = l.id
            LEFT JOIN retry_invitations ri ON ri.loan_id = l.id
-          WHERE l.state <> 'ended'
+          WHERE l.state <> 'ended' AND r.delivery_id IS NULL
           ORDER BY l.expires_at ASC LIMIT 200"
     )))
     .fetch_all(pool)
@@ -179,7 +181,7 @@ pub async fn ended_loans(pool: &SqlitePool, since_ms: i64) -> AppResult<Vec<Loan
            JOIN requests r ON r.id = l.request_id
            LEFT JOIN loan_reports rp ON rp.loan_id = l.id
            LEFT JOIN retry_invitations ri ON ri.loan_id = l.id
-          WHERE l.state = 'ended' AND l.ended_at >= ?
+          WHERE l.state = 'ended' AND l.ended_at >= ? AND r.delivery_id IS NULL
           ORDER BY l.ended_at DESC LIMIT 50"
     )))
     .bind(since_ms)
@@ -204,8 +206,10 @@ pub async fn recent_uses(pool: &SqlitePool, limit: i64) -> AppResult<Vec<UseRow>
            JOIN loans l ON l.id = u.loan_id
            JOIN identities i ON i.id = l.identity_id
            JOIN keys k ON k.id = l.key_id
+          WHERE l.identity_id <> ?
           ORDER BY u.at DESC LIMIT ?",
     )
+    .bind(DELIVERIES_IDENTITY)
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -286,7 +290,7 @@ pub async fn request_card(pool: &SqlitePool, id: &str) -> AppResult<Option<Reque
            JOIN identities i ON i.id = r.identity_id
            LEFT JOIN keys k ON k.id = r.key_id
            LEFT JOIN folders f ON f.id = k.folder_id
-          WHERE r.id = ?"
+          WHERE r.id = ? AND r.delivery_id IS NULL"
     )))
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -551,7 +555,7 @@ pub async fn token_refusals(pool: &SqlitePool, token: &str) -> AppResult<Vec<(St
 pub async fn tokenless(pool: &SqlitePool, now_ms: i64) -> AppResult<Vec<(String, String)>> {
     Ok(sqlx::query_as(
         "SELECT i.id, i.name FROM identities i
-         WHERE NOT EXISTS (
+         WHERE i.id <> ?2 AND NOT EXISTS (
                  SELECT 1 FROM identity_tokens t
                  WHERE t.identity_id = i.id AND t.ended_at IS NULL AND t.expires_at > ?1
                    AND (t.bound_to IS NOT NULL OR t.claim_by > ?1))
@@ -560,6 +564,7 @@ pub async fn tokenless(pool: &SqlitePool, now_ms: i64) -> AppResult<Vec<(String,
          ORDER BY i.name",
     )
     .bind(now_ms)
+    .bind(DELIVERIES_IDENTITY)
     .fetch_all(pool)
     .await?)
 }
@@ -567,9 +572,10 @@ pub async fn tokenless(pool: &SqlitePool, now_ms: i64) -> AppResult<Vec<(String,
 /// Every identity, by name.
 pub async fn identities(pool: &SqlitePool, now_ms: i64) -> AppResult<Vec<IdentityRow>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{IDENTITY_SQL} ORDER BY i.name"
+        "{IDENTITY_SQL} WHERE i.id <> ? ORDER BY i.name"
     )))
     .bind(now_ms - 30 * 86_400_000)
+    .bind(DELIVERIES_IDENTITY)
     .fetch_all(pool)
     .await?;
     rows.iter().map(identity_row).collect()
@@ -578,10 +584,11 @@ pub async fn identities(pool: &SqlitePool, now_ms: i64) -> AppResult<Vec<Identit
 /// One identity.
 pub async fn identity(pool: &SqlitePool, id: &str, now_ms: i64) -> AppResult<Option<IdentityRow>> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{IDENTITY_SQL} WHERE i.id = ?"
+        "{IDENTITY_SQL} WHERE i.id = ? AND i.id <> ?"
     )))
     .bind(now_ms - 30 * 86_400_000)
     .bind(id)
+    .bind(DELIVERIES_IDENTITY)
     .fetch_optional(pool)
     .await?;
     row.as_ref().map(identity_row).transpose()

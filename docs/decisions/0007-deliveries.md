@@ -117,14 +117,17 @@ The card warns, in this order:
 
 ## How the value travels
 
-1. On approval, Keyholder mints a loan token for that one key, as for the broker, that can read once and lives at
-   most two minutes.
-2. The helper's network process asks the broker for the delivery, with the machine's `khh_` token and an X25519
-   public key that the helper made for this one delivery. That public key is in the signed document.
-3. The broker checks that the delivery is approved and not yet fetched, reads the value with the loan token, and
-   seals it to that public key (HPKE: X25519, HKDF-SHA256 and ChaCha20-Poly1305, no other choice). The machine's id, the
-   delivery's id and the hash of the signed document are bound in, so the answer fits no other delivery. It answers
-   once.
+1. The approval makes no token. The helper checks the owner's signature and the machine first, and only then does its
+   network process ask the broker for the delivery, with the machine's `khh_` token. The signed document holds an X25519
+   public key that the helper made for this one delivery.
+2. The broker asks Keyholder, which checks that the delivery is approved, not yet fetched, less than 15 minutes old and
+   still in the rules, and that nothing is paused or shut down. Only now does Keyholder mint a loan token for that one
+   key, as for the broker, that can read once and lives at most two minutes. So no token exists for a delivery that the
+   helper refuses, and one that is made lives for seconds. The delivery counts as fetched before the token is made.
+3. The broker reads the value with the loan token and seals it to that public key (HPKE: X25519, HKDF-SHA256 and
+   ChaCha20-Poly1305, no other choice). The machine's id, the delivery's id and the whole signed document are bound in, so
+   the answer fits no other delivery. The value is padded to a multiple of 1 KiB first, so the answer's size says little
+   about its length. It answers once.
 4. Only the helper's root process holds the private key. It opens the value, writes it, wipes its copies and forgets
    the key. The private key is only ever in its memory. If the helper restarts first, or the fetch fails, the request has
    failed and the AI has to ask again. Nothing is tried twice.
@@ -132,6 +135,11 @@ The card warns, in this order:
 So the value never passes through Keyholder's server, or through its proxy in the clear, and is never in its database,
 logs, events or answers. The vault's audit log shows the read, and the audit match ties it to the approved delivery. A
 read that isn't tied to one raises the usual alarm.
+
+That loan is a loan like any other to the vault's side of Keyholder, so the audit match, taking back and crash recovery
+cover it. To agents it doesn't exist. Its holder is a fixed identity of Keyholder's own, which the database lets nobody
+rename, pause or give a token, and the database refuses a delivery's loan for any other holder, or any other loan for
+this one. So even a list that forgot to leave these loans out could not hand one to an AI.
 
 That doesn't protect the key from a hacked server. It makes the loan tokens, so it could read the key from the vault
 itself, as it could without deliveries. The audit match alerts on such a read. It runs inside Keyholder, so whoever
@@ -191,7 +199,8 @@ checks every answer, log and database row, the broker's log and the helper's fil
 
 ## Build order
 
-1. Policy rules, the delivery document and its checks in `kh-core`, migration 0090, Keyholder's request flow and the
-   broker's endpoint, with the sealing and the no-leak scenario.
-2. `kh-hostd`: the checks on the unit, writing credentials and files, the audit rule, take back, and `kh deliver`.
-3. The pages and the guide, then a run on a real machine with systemd.
+1. Policy rules, the delivery document and its checks in `kh-core`.
+2. Migration 0090, Keyholder's request flow and the broker's endpoint, with the sealing and the no-leak scenario.
+3. `kh-hostd`: the checks on the unit, writing nothing.
+4. `kh-hostd`: writing credentials and files, the audit rule, take back, and `kh deliver`.
+5. The pages, delivering again after a rotation, and the guide, then a run on a real machine with systemd.

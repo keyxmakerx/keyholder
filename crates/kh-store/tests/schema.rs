@@ -367,7 +367,7 @@ async fn requests_start_pending_or_refused() {
              SELECT 'r_01jfz8x4tq0000000000000001', id, 'existing', 'x', 60, 1,
                  'a reason long enough to pass', 'approved', 0, 0,
                  'p_01jfz8x4tq0000000000000001', 60, 1, (SELECT id FROM keys)
-             FROM identities",
+             FROM identities WHERE id <> 'i_00000000000000000000000000'",
         )
         .await,
         "a request starts pending or refused",
@@ -647,7 +647,7 @@ async fn no_loans_of_deleted_keys_or_canaries_or_to_paused_identities() {
     for setup in [
         "UPDATE keys SET deleted_at = 1",
         "UPDATE keys SET canary = 1",
-        "UPDATE identities SET paused_at = 1, paused_reason = 'flood brake'",
+        "UPDATE identities SET paused_at = 1, paused_reason = 'flood brake' WHERE id <> 'i_00000000000000000000000000'",
     ] {
         let w = world().await;
         let request = w.approved(terms(60, 1)).await;

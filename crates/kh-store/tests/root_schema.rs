@@ -281,14 +281,14 @@ async fn a_run_needs_a_fresh_approval_and_happens_once() {
 
     exec(
         &mut w.conn,
-        "UPDATE identities SET paused_at = 1, paused_reason = 'x'",
+        "UPDATE identities SET paused_at = 1, paused_reason = 'x' WHERE id <> 'i_00000000000000000000000000'",
     )
     .await
     .unwrap();
     refused(w.start(&id, T0 + 2 * MIN).await, "fresh approval");
     exec(
         &mut w.conn,
-        "UPDATE identities SET paused_at = NULL, paused_reason = NULL",
+        "UPDATE identities SET paused_at = NULL, paused_reason = NULL WHERE id <> 'i_00000000000000000000000000'",
     )
     .await
     .unwrap();

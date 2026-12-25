@@ -294,8 +294,9 @@ impl StepUpAction for IdentityCeiling {
         Box::pin(async move {
             let id = identity_id(ctx)?;
             let row: Option<(String, String)> =
-                sqlx::query_as("SELECT name, ceiling FROM identities WHERE id = ?")
+                sqlx::query_as("SELECT name, ceiling FROM identities WHERE id = ? AND id <> ?")
                     .bind(id.to_string())
+                    .bind(kh_store::DELIVERIES_IDENTITY)
                     .fetch_optional(&mut *conn)
                     .await?;
             let (name, was) = row.ok_or(AppError::NotFound)?;
@@ -666,9 +667,10 @@ impl StepUpAction for IdentityResume {
         Box::pin(async move {
             let id = identity_id(ctx)?;
             let row: Option<(String, Option<i64>, Option<String>)> = sqlx::query_as(
-                "SELECT name, paused_at, paused_reason FROM identities WHERE id = ?",
+                "SELECT name, paused_at, paused_reason FROM identities WHERE id = ? AND id <> ?",
             )
             .bind(id.to_string())
+            .bind(kh_store::DELIVERIES_IDENTITY)
             .fetch_optional(&mut *conn)
             .await?;
             let (name, at, reason) = row.ok_or(AppError::NotFound)?;

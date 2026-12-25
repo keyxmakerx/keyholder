@@ -57,6 +57,9 @@ crate.
   sends the credential back in headers and bodies, raw, encoded and split across chunks. No answer to the agent, log
   line, row or file may hold a marker, on success, on a refusal by a rule, when the vault or the service fails, after
   a take-back, and for stored values with a line break, quotes or characters that are not ASCII.
+- Covered: deliveries (`tests/delivery.rs`): a marker is delivered through the real broker and server, and with its loan
+  open every operation in the contract and both of the broker's routes are tried with the AI's token. No answer, log line,
+  row or file may hold the marker, and no answer to the AI may name the loan.
 - Covered: `kh-cli` (`tests/kh_cli.rs`): `kh` holds no value, only its own token, which its errors and the `Debug`
   output of its client do not show.
 - Covered: `kh-hostd` and `kh-hostd-net` (`tests/root_helper.rs`, run as root by `scripts/test-root.sh`): the real

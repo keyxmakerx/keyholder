@@ -691,7 +691,8 @@ pub(crate) async fn flooded(
                                 WHERE retry_request IS NOT NULL))
               + (SELECT count(*) FROM root_requests WHERE identity_id = ?1 AND created_at > ?2)
               + (SELECT count(*) FROM folder_requests WHERE identity_id = ?1 AND created_at > ?2)
-              + (SELECT count(*) FROM ssh_requests WHERE identity_id = ?1 AND created_at > ?2)",
+              + (SELECT count(*) FROM ssh_requests WHERE identity_id = ?1 AND created_at > ?2)
+              + (SELECT count(*) FROM delivery_requests WHERE identity_id = ?1 AND created_at > ?2)",
     )
     .bind(identity.to_string())
     .bind(since)
@@ -701,7 +702,8 @@ pub(crate) async fn flooded(
 }
 
 /// Whether the newest decisions are all declines, enough of them to pause the identity. Counts requests for keys,
-/// root, folders and visits together. A root request that set off the alarm counts as a decline; an invited retry counts as nothing.
+/// root, folders, visits and deliveries together. A root request that set off the alarm counts as a decline; an invited
+/// retry counts as nothing.
 pub(crate) async fn decline_brake(
     conn: &mut SqliteConnection,
     identity: IdentityId,
@@ -723,6 +725,9 @@ pub(crate) async fn decline_brake(
              WHERE identity_id = ?1 AND state IN ('approved', 'declined') AND created_at >= ?2
             UNION ALL
             SELECT state = 'declined', decided_at, created_at FROM ssh_requests
+             WHERE identity_id = ?1 AND state IN ('approved', 'declined') AND created_at >= ?2
+            UNION ALL
+            SELECT state = 'declined', decided_at, created_at FROM delivery_requests
              WHERE identity_id = ?1 AND state IN ('approved', 'declined') AND created_at >= ?2)
          ORDER BY decided_at DESC, created_at DESC LIMIT ?3",
     )

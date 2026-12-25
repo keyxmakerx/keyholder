@@ -20,6 +20,7 @@ use sqlx::sqlite::SqliteConnection;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::delivery::recall_deliveries;
 use crate::error::{Halt, LendError};
 use crate::folder::{Whose, recall};
 use crate::requests::{decline_brake, flooded};
@@ -218,7 +219,7 @@ pub async fn root_request(
 }
 
 /// Ends every waiting root request of one identity, or of all, with an event for each, and asks for its folders back
-/// and its visits to end.
+/// its visits to end, and the values delivered for it to be removed.
 /// Returns how many root requests.
 ///
 /// # Errors
@@ -251,11 +252,12 @@ pub async fn end_root_requests(
     };
     recall(tx, whose, by, why, now).await?;
     recall_visits(tx, whose, by, why, now).await?;
+    recall_deliveries(tx, whose, by, why, now).await?;
     Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
 }
 
 /// Ends every waiting root request of a machine that was removed, asks for the folders there back,
-/// and ends the visits.
+/// ends the visits, and asks for the delivered values to be removed.
 ///
 /// # Errors
 ///
@@ -288,7 +290,8 @@ pub async fn end_host_requests(
     };
     let why = "the machine was removed";
     recall(tx, whose, by, why, now).await?;
-    recall_visits(tx, whose, by, why, now).await
+    recall_visits(tx, whose, by, why, now).await?;
+    recall_deliveries(tx, whose, by, why, now).await
 }
 
 /// Refuses while everything is shut down, or while the vault's log shows a use of Keyholder's keys that nobody
