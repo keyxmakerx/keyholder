@@ -1268,6 +1268,33 @@ fn a_new_delivery_is_told_in_full_at_the_console() {
         "{text}"
     );
     assert!(!text.contains("restarts"), "{text}");
+    // This machine has no such service, and says so before anyone asks for it.
+    assert!(text.contains("delivery site-db would be refused"), "{text}");
+
+    // A file that the AI's account could read isn't accepted, whatever is answered.
+    let groups = Command::new("id").args(["-gn", "nobody"]).output().unwrap();
+    let group = String::from_utf8(groups.stdout).unwrap();
+    let file = serde_json::json!({ "as": "file", "path": "/etc/site/db", "reader": { "group": group.trim() } });
+    let mut s = w.service.trust.with(|t| t.section()).unwrap();
+    s.serial = 4;
+    s.deliveries.insert("site-db".to_owned(), rule(file, false));
+    let signed = w.net.key.lock().unwrap().policy(&[&s]);
+    let took = (w.service.trust).with(|t| t.take_policy(&signed, Some(&s.text())));
+    if group.trim() == "nobody" {
+        // As on Alpine. A rule can't name an AI's own account as the reader at all.
+        let no = took.unwrap().unwrap_err().to_string();
+        assert!(no.contains("an AI's own account may not read"), "{no}");
+        return;
+    }
+    assert!(took.unwrap().unwrap());
+    let r = Console {
+        from: &mut &b"yes\n"[..],
+        to: &mut Vec::new(),
+    }
+    .policy_accept(&w.place());
+    assert!(r.unwrap_err().to_string().contains("nobody is in it too"));
+    let now = w.service.trust.with(|t| t.section()).unwrap();
+    assert_ne!(now.deliveries["site-db"], s.deliveries["site-db"]);
 }
 
 #[test]

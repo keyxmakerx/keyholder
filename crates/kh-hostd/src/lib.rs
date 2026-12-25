@@ -7,6 +7,7 @@
 pub mod account;
 pub mod console;
 pub mod daemon;
+pub mod deliver;
 pub mod folders;
 pub mod netproc;
 pub mod paths;

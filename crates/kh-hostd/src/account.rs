@@ -18,6 +18,8 @@ const TOOL_DIRS: &[&str] = &[
     "/usr/local/sbin",
     "/run/wrappers/bin",
 ];
+/// The most that is read of what a tool prints.
+pub(crate) const MOST_READ: usize = 64 * 1024;
 /// How long one tool may take.
 const TOOL_TIME: Duration = Duration::from_secs(10);
 
@@ -90,7 +92,7 @@ pub(crate) fn ask(program: &Path, args: &[&str]) -> io::Result<Output> {
     let read = |from: Option<&mut dyn Read>| -> io::Result<Vec<u8>> {
         let mut v = Vec::new();
         if let Some(f) = from {
-            f.take(64 * 1024).read_to_end(&mut v)?;
+            f.take(MOST_READ as u64).read_to_end(&mut v)?;
         }
         Ok(v)
     };
@@ -221,6 +223,35 @@ pub fn numbers(account: &str) -> Result<(u32, u32), AccountError> {
         return Err(AccountError::Root(account.to_owned()));
     }
     Ok((uid, gid))
+}
+
+/// The uid of an account by its name or its number, or `None` if there is no such account.
+///
+/// # Errors
+///
+/// It can't be looked up.
+pub(crate) fn uid_of(account: &str) -> Result<Option<u32>, AccountError> {
+    match id("-u", account)?.as_deref() {
+        None => Ok(None),
+        Some([n]) => number(n).map(Some),
+        Some(_) => Err(AccountError::Unclear("id printed more than one uid".into())),
+    }
+}
+
+/// The number of a group by its name or its number, or `None` if `/etc/group` has no such name.
+///
+/// # Errors
+///
+/// The machine's groups can't be read.
+pub(crate) fn gid_of(group: &str) -> io::Result<Option<u32>> {
+    if let Ok(n) = group.parse() {
+        return Ok(Some(n));
+    }
+    let text = std::fs::read_to_string("/etc/group")?;
+    Ok(text.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next()? == group).then(|| f.nth(1)?.parse().ok())?
+    }))
 }
 
 /// The numbers of every group that an account is in.

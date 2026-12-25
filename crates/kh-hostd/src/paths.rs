@@ -130,6 +130,51 @@ pub fn could_change(who: &Who, path: &str) -> io::Result<Option<PathBuf>> {
     Ok(None)
 }
 
+/// The first thing in this folder or below it that `who` could change. Sockets and pipes are left out: they hold no code.
+/// The folder itself and the way to it are for [`could_change`].
+///
+/// # Errors
+///
+/// Something can't be looked at, or there are more than `at_most` files. The caller must treat both as "could change".
+pub fn could_change_inside(who: &Who, dir: &Path, at_most: usize) -> io::Result<Option<PathBuf>> {
+    let mut left = at_most;
+    let mut todo = vec![dir.to_owned()];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            left = left
+                .checked_sub(1)
+                .ok_or_else(|| io::Error::other("there are too many files to look through"))?;
+            let path = e?.path();
+            let st = match rustix::fs::lstat(&path) {
+                Err(rustix::io::Errno::NOENT) => continue,
+                st => st?,
+            };
+            match FileType::from_raw_mode(st.st_mode) {
+                FileType::Socket | FileType::Fifo => {}
+                FileType::Symlink => {
+                    let text = path
+                        .to_str()
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+                    if let Some(hit) = could_change(who, text)? {
+                        return Ok(Some(hit));
+                    }
+                }
+                kind => {
+                    // Only a group's right makes an ACL matter.
+                    let group = Mode::from_raw_mode(st.st_mode).contains(Mode::WGRP);
+                    if could_write(who, &st, group && has_acl(&path)) {
+                        return Ok(Some(path));
+                    }
+                    if kind == FileType::Directory {
+                        todo.push(path);
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The first place that `who` could change on any path in a one-off command's arguments. The helper's own copies of
 /// input files belong to root, so they pass.
 ///

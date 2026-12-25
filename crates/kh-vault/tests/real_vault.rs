@@ -284,6 +284,13 @@ async fn a_loan_reads_its_key_once_per_use_and_nothing_else() {
             .await
             .unwrap_err();
     assert_eq!(err.status(), Some(403));
+    // It forgets it a moment later, and says -1 until then.
+    for _ in 0..100 {
+        if uses_left(&e, &accessor).await != Some(-1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(uses_left(&e, &accessor).await, None);
     assert_eq!(
         e.kh.revoke_accessor(&accessor).await.unwrap(),
