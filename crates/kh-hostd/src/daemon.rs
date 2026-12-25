@@ -122,6 +122,15 @@ impl Place {
         }
     }
 
+    /// The machine's own SSH server.
+    ///
+    /// # Errors
+    ///
+    /// There is none.
+    pub fn ssh(&self) -> Result<crate::ssh::server::Server, crate::ssh::Trouble> {
+        crate::ssh::server::Server::installed(self.run.join("ssh"))
+    }
+
     /// The record of what is done with the files in them.
     #[must_use]
     pub fn files(&self) -> Arc<Files> {

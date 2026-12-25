@@ -76,8 +76,8 @@ time, so everything that runs under it belongs to that visit.
 
 ## An account only for visits
 
-An account with an `ssh` entry is a **visiting account**. These have to hold when the rules are accepted, before each
-visit, and every 30 seconds during one:
+An account with an `ssh` entry is a **visiting account**. These have to hold at
+`kh-hostd ssh setup`, before each visit, and every 30 seconds during one:
 
 - everything decision 0003 asks of an AI's account: no sudo, no root-like groups, and so on;
 - no range in `/etc/subuid` or `/etc/subgid`, as for folders;
@@ -90,8 +90,8 @@ visit, and every 30 seconds during one:
 that was just under way when the visit ended, or a second SSH server on the machine. The helper's own recording probe is
 known by its cgroup and left alone.
 
-So an account that an AI lives in can't be a visiting account. The helper refuses the entry if anything runs under the
-account when the rules are accepted, and names it.
+So an account that an AI lives in can't be a visiting account. `kh-hostd ssh setup` refuses it if anything runs under
+it, and names what does. Nothing is ended under an account that wasn't set up.
 
 A visiting account may have tasks and folders in the rules as well. Using them from inside a visit needs a `kh_` token
 on the target, as today. This note doesn't change that.
@@ -306,8 +306,9 @@ Each step is its own pull request, with its part of the threat model and the doc
 1. The rules: the `ssh` entry, what counts as widening, the visit document and its terms, `kh ssh key`, and the public
    keys in Keyholder.
 2. `kh-hostd ssh setup`, `remove`, and `doctor`'s part. **The test keeps a session of the owner open and logs in as the
-   owner again and again, through setup, reloads, broken files, a visit, its end and removal. One failed login fails the
-   test.**
+   owner again and again, through setup, reloads, broken files, a visit, its end and removal. One refused login fails
+   the test.** A server that reads its settings again closes its port for some milliseconds, as after every reload, and
+   only that may make the owner try twice.
 3. Opening and ending in the helper, the look for stray processes, and what happens after a crash or a restart. Tested
    as root with a real SSH server.
 4. The server's flow, `kh ssh`, and the no-leak suite.
