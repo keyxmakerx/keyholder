@@ -11,6 +11,7 @@ pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod db_file;
 pub mod desk;
 pub mod events;
 pub mod home;
@@ -114,6 +115,13 @@ async fn asked_to_stop() {
 pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     std::fs::create_dir_all(&cfg.data_dir)?;
     let store = db::open(&cfg.database_path()).await?;
+    tokio::select! {
+        r = serve_on(cfg.clone(), store.clone()) => r,
+        e = db_file::replaced(&cfg, &store) => Err(e),
+    }
+}
+
+async fn serve_on(cfg: config::Config, store: events::Store) -> anyhow::Result<()> {
     if !auth::people::owner_exists(store.pool()).await? {
         tracing::warn!(
             "Keyholder has no owner yet. Run `keyholder setup-code` inside the container to get a one-time \

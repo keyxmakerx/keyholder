@@ -6,6 +6,9 @@ pub enum StoreError {
     /// A database error, including a trigger or constraint refusing a change.
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// The database file was deleted, or another one was put in its place, while it was open.
+    #[error("the database file was deleted or replaced while Keyholder ran")]
+    Replaced,
     /// A migration failed.
     #[error("migration: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),

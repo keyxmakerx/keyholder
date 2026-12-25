@@ -109,6 +109,11 @@ fn main() -> ExitCode {
     if args.peek().is_some_and(|a| a == kh_hostd::recording::PROBE) {
         return ExitCode::SUCCESS;
     }
+    // Not for the starts above: those become another program or end at once.
+    if let Err(e) = kh_core::quiet::no_dumps() {
+        eprintln!("kh-hostd: crash dumps can't be turned off: {e}");
+        return ExitCode::FAILURE;
+    }
     let Ok(args) = args.map(|a| a.into_string()).collect::<Result<Vec<_>, _>>() else {
         eprintln!("kh-hostd: an argument isn't plain text");
         return ExitCode::from(2);
