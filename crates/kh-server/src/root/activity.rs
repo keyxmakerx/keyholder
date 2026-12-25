@@ -95,7 +95,8 @@ pub(super) fn tell_stopped(app: &AppState) {
     alert(
         app,
         "Keyholder: a machine stopped recording",
-        "What the AI accounts on one of your machines do is no longer recorded, so nothing starts as root there. Open \
+        "What the AI accounts on one of your machines do is no longer recorded, so nothing starts as root there. \
+         If a key was delivered to a service there, reads of its value aren't watched right now either. Open \
          Machines in Keyholder to see which one and why.",
     );
 }

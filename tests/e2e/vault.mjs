@@ -4,7 +4,7 @@ import net from "node:net";
 
 const MARKS = "/v1/kv/metadata/kh/mark/";
 
-// A vault that only keeps the notes, and hangs up on everything else. node:http refuses the method LIST, so this reads
+// A vault that only keeps the notes, takes values without keeping them, and hangs up on everything else. node:http refuses the method LIST, so this reads
 // the requests itself.
 export async function notesOnly() {
   const names = new Set();
@@ -21,6 +21,8 @@ export async function notesOnly() {
       names.delete(name);
       return [204];
     }
+    // The value of a new key. It is taken and forgotten: nothing reads it here.
+    if (method === "POST" && /^\/v1\/kv\/data\/kh\/k_\w+$/.test(path)) return [200, { data: { version: 1 } }];
     return null;
   };
   const server = net.createServer((socket) => {

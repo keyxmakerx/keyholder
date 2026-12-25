@@ -162,6 +162,53 @@ reach Keyholder for 5 minutes.
 file that the account can read as seen. The timeline shows the programs it started, not what a script did inside. At each login,
 many systems start a few programs as root themselves, such as those in `/etc/update-motd.d`. They are listed too.
 
+## Giving a service a key, without the AI seeing it
+
+An app that an AI deploys often needs a secret, such as a database password. The AI can ask for it to be put where only
+that service can read it. You approve each delivery with your passkey, and the AI gets the place, never the value.
+
+It needs the broker (`deploy/README.md`), and systemd 247 or newer here, or 250 to keep the value encrypted on the disk.
+
+**The service needs a user of its own.** Everything that runs as the same user can read what the service can, so the helper
+refuses a service that shares its user, such as `www-data`, with another service, a login or a cron job. The answer names
+it. For a file, nothing else may run as its reader or with that group.
+
+1. Keep the key in Keyholder. **Only keep it** is enough if no AI may use it for requests itself.
+2. In this machine's rules in Keyholder, press **Add a delivery**. Give it a name, choose the key and the service, and
+   how the service gets it. Then tick it for the AI's account.
+   - **As a systemd credential** is the safer way. The service finds the value in the file
+     `$CREDENTIALS_DIRECTORY/<name>`. Some programs take such a path in a setting of their own, often one that ends in
+     `_FILE`.
+   - **In a file**, for a service that can't do that. You say which user or group may read it. The file must not exist
+     yet, and its folder must.
+3. Here, run `sudo kh-hostd policy accept`. The first time it also shows the broker's address, because this machine sends
+   its own token there. Compare it with the one that you set up. If you move the broker later, run
+   `sudo kh-hostd trust broker`.
+
+**The broker's certificate must come from the same authority as Keyholder's**, the one that this machine learned when you
+added it. A broker with a certificate from anywhere else gets nothing.
+
+The AI then asks like this:
+
+```sh
+kh deliver list
+kh deliver site-db --why 'The site needs the new database password'
+```
+
+**The service has to be out of the AI's reach.** The helper refuses it if the service runs as an AI's account or shares a
+group with one, or if an AI could change its unit, its program, its settings or anything in the folder that it works in. It
+looks again every 30 seconds, and removes the value if that changes. The answer to the AI and the request's page say what
+stood in the way.
+
+**What it can't check is what the service does with the value.** If the AI writes the app, or can make it print its
+settings, it can learn the value that way. Use this for a program that the AI installs or restarts, not for its own code.
+
+A value stays until you press **Take back**, on the Now page or the machine's, or until you remove it from the rules. A service
+that runs keeps what it has read until it restarts, so change the key as well if that matters. If anything but
+the service reads the stored value, you get an alert. That needs the recording to work, and the page says when it didn't.
+
+Without Keyholder, `sudo kh-hostd delivery list` shows what is here, and `sudo kh-hostd delivery end <id>` removes it.
+
 ## What is recorded
 
 For every account that you added, each program it starts is recorded with its arguments, and so is each program that an

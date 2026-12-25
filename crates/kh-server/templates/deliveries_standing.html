@@ -1,0 +1,26 @@
+{% if !deliveries.is_empty() %}
+<section class="kh-stack" aria-labelledby="deliveries-h" id="deliveries">
+  <h2 id="deliveries-h" class="kh-eyebrow">Delivered to services</h2>
+  <ul class="kh-tags">
+    {% for d in deliveries %}
+    <li class="kh-keytag{% if d.needs %} kh-panel--needs{% endif %}" data-delivery="{{ d.id }}">
+      <div class="kh-keytag__body">
+        <a class="kh-keytag__key" href="/deliveries/{{ d.id }}">{{ d.what }}</a>
+        <span class="kh-keytag__who">On {{ d.machine }}. {{ d.who }} asked for it and doesn't have it</span>
+        <span class="kh-keytag__who">{{ d.state }}</span>
+        {% if let Some(n) = d.note %}{% if d.needs %}<span class="kh-flag">{{ n }}</span>{% else %}<span class="kh-keytag__who">{{ n }}</span>{% endif %}{% endif %}
+        <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ d.why }}”</span>
+      </div>
+      {% if d.take_back %}
+      <div class="kh-keytag__foot">
+        <form method="post" action="/deliveries/{{ d.id }}/take-back">
+          <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+          <button class="kh-btn kh-btn--small" type="submit">Take back<span class="kh-visually-hidden"> {{ d.what }} on {{ d.machine }}</span></button>
+        </form>
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

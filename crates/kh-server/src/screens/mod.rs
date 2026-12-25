@@ -6,6 +6,7 @@
 //! ([`identities`]), and removing a machine ([`machines`]).
 
 pub mod ceiling;
+pub mod deliveries;
 pub mod destination;
 pub mod fmt;
 pub mod folders;
@@ -50,6 +51,9 @@ pub fn routes() -> Router<AppState> {
         .route("/visits/{id}", get(visits::card))
         .route("/visits/{id}/decline", post(visits::decline))
         .route("/visits/{id}/take-back", post(visits::take_back))
+        .route("/deliveries/{id}", get(deliveries::card))
+        .route("/deliveries/{id}/decline", post(deliveries::decline))
+        .route("/deliveries/{id}/take-back", post(deliveries::take_back))
         .route("/machines", get(machines::list))
         .route("/machines/{id}", get(machines::show))
         .route("/machines/{id}/remove", post(machines::remove))
@@ -110,7 +114,8 @@ pub async fn chrome(
         "SELECT (SELECT count(*) FROM requests WHERE state = 'pending')
               + (SELECT count(*) FROM root_requests WHERE state = 'pending')
               + (SELECT count(*) FROM folder_requests WHERE state = 'pending')
-              + (SELECT count(*) FROM ssh_requests WHERE state = 'pending' AND visit_doc IS NOT NULL)",
+              + (SELECT count(*) FROM ssh_requests WHERE state = 'pending' AND visit_doc IS NOT NULL)
+              + (SELECT count(*) FROM delivery_requests WHERE state = 'pending')",
     )
     .fetch_one(app.store.pool())
     .await?;

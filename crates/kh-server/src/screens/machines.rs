@@ -7,20 +7,22 @@ use askama::Template;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
-use kh_core::id::HostId;
+use kh_core::id::{HostId, IdentityId};
 use kh_core::root::command::{Warning, base_name, check_command};
+use kh_core::root::delivery::{DeliveryRule, Reader, Target};
 use kh_core::root::policy::{Grant, Input, Section, Task};
 use kh_core::root::ssh::SshRule;
 use kh_lend::Recorded;
 use kh_proof::enrol::fingerprint;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::deliveries::{self, DeliveryRow, Standing};
 use super::folders::{self, FolderRow};
 use super::root_query::{self, MachineRow, RunRow};
 use super::visits::{self, Open, VisitRow};
-use super::{chrome, fmt, person_or_redirect, runs};
+use super::{chrome, fmt, person_or_redirect, query, runs};
 use crate::auth::people;
 use crate::auth::routes::require_person;
 use crate::root::{Rules, check_newest, newest_serial, next_policy, remove_host};
@@ -222,6 +224,29 @@ impl Asked {
             when: fmt::ago(r.created_at, now),
         }
     }
+
+    fn delivery(r: &DeliveryRow, now: i64) -> Self {
+        Self {
+            href: format!("/deliveries/{}", r.id),
+            who: r.identity.clone(),
+            task: r.what(),
+            how: deliveries::how(r, now),
+            when: fmt::ago(r.created_at, now),
+        }
+    }
+}
+
+/// Where a delivery goes, in a line.
+fn delivery_line(r: &DeliveryRule) -> String {
+    let to = match &r.to {
+        Target::Credential { name } => format!("as the credential {name}"),
+        Target::File { path, reader } => match reader {
+            Reader::User(u) => format!("in {path}, for the user {u}"),
+            Reader::Group(g) => format!("in {path}, for the group {g}"),
+        },
+    };
+    let restart = if r.restart { ", which restarts" } else { "" };
+    format!("{} to {}{restart}, {to}", r.key_name, r.service)
 }
 
 /// Who may ask for what, in a line.
@@ -234,6 +259,8 @@ struct MayAsk {
     /// Each folder, and how.
     folders: Vec<(String, String)>,
     ssh: Option<SshLine>,
+    /// The names of the deliveries.
+    deliveries: String,
 }
 
 /// How an AI may log in, for the machine's page.
@@ -285,9 +312,12 @@ struct ShowPage {
     waiting: Vec<String>,
     may_ask: Vec<MayAsk>,
     tasks: Vec<TaskLine>,
+    /// The name of each delivery, and where it goes.
+    may_deliver: Vec<(String, String)>,
     alarms: Vec<String>,
     leave_out: Vec<String>,
     visits: Vec<Open>,
+    deliveries: Vec<Standing>,
     asked: Vec<Asked>,
     asked_line: String,
 }
@@ -340,12 +370,18 @@ pub async fn show(
     let runs = root_query::on_machine(pool, &id).await?;
     let lent = folders::on_machine(pool, &id).await?;
     let let_in = visits::on_machine(pool, &id).await?;
+    let delivered = deliveries::on_machine(pool, &id).await?;
     let keys = root_query::ssh_keys(pool).await?;
     let mut asked: Vec<(i64, Asked)> = runs
         .iter()
         .map(|r| (r.created_ms, Asked::new(r, now)))
         .chain(lent.iter().map(|r| (r.created_at, Asked::folder(r, now))))
         .chain(let_in.iter().map(|r| (r.created_at, Asked::visit(r, now))))
+        .chain(
+            delivered
+                .iter()
+                .map(|r| (r.created_at, Asked::delivery(r, now))),
+        )
         .collect();
     asked.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     asked.truncate(50);
@@ -381,6 +417,7 @@ pub async fn show(
                     .ssh
                     .as_ref()
                     .map(|s| SshLine::new(s, keys.get(&g.identity.to_string()))),
+                deliveries: g.deliveries.iter().cloned().collect::<Vec<_>>().join(", "),
             })
             .collect(),
         tasks: newest
@@ -392,9 +429,15 @@ pub async fn show(
                 command: command(t),
             })
             .collect(),
+        may_deliver: newest
+            .deliveries
+            .iter()
+            .map(|(name, r)| (name.clone(), delivery_line(r)))
+            .collect(),
         alarms: newest.alarms.into_iter().collect(),
         leave_out: newest.leave_out.into_iter().collect(),
         visits: Open::all(pool, now, |r| r.host_id == id).await?,
+        deliveries: Standing::all(pool, now, |r| r.host_id == id).await?,
         asked_line: runs::asked_line(asked.len()),
         asked: asked.into_iter().map(|(_, a)| a).collect(),
     })
@@ -482,7 +525,7 @@ struct GrantForm {
     one_off: bool,
     folders: Vec<FolderForm>,
     ssh: SshForm,
-    /// The deliveries it may ask for, as JSON. The form has no fields for them yet, and sends them back as they are.
+    /// The deliveries it may ask for, with a space between.
     deliveries: String,
 }
 
@@ -515,6 +558,56 @@ impl SshForm {
             from: r.from.iter().cloned().collect::<Vec<_>>().join("\n"),
         }
     }
+}
+
+/// A delivery as the form shows it.
+#[derive(Debug, Default)]
+struct DeliveryForm {
+    name: String,
+    key: String,
+    /// What the key was called when the rule was written.
+    key_name: String,
+    /// The key can't be chosen any more.
+    key_gone: bool,
+    service: String,
+    file: bool,
+    credential: String,
+    path: String,
+    group: bool,
+    reader: String,
+    restart: bool,
+}
+
+impl DeliveryForm {
+    fn new(name: &str, r: &DeliveryRule, keys: &[KeyChoice]) -> Self {
+        let mut f = Self {
+            name: name.to_owned(),
+            key: r.key.to_string(),
+            key_name: r.key_name.clone(),
+            key_gone: !keys.iter().any(|k| k.id == r.key.to_string()),
+            service: r.service.clone(),
+            restart: r.restart,
+            ..Self::default()
+        };
+        match &r.to {
+            Target::Credential { name } => f.credential.clone_from(name),
+            Target::File { path, reader } => {
+                f.file = true;
+                f.path.clone_from(path);
+                f.group = matches!(reader, Reader::Group(_));
+                reader.name().clone_into(&mut f.reader);
+            }
+        }
+        f
+    }
+}
+
+/// A key to choose.
+#[derive(Debug)]
+struct KeyChoice {
+    id: String,
+    name: String,
+    folder: Option<String>,
 }
 
 /// An AI identity to choose, with the SSH key it showed Keyholder, if any.
@@ -550,7 +643,7 @@ impl GrantForm {
                 })
                 .collect(),
             ssh: g.ssh.as_ref().map(SshForm::new).unwrap_or_default(),
-            deliveries: json!(g.deliveries).to_string(),
+            deliveries: g.deliveries.iter().cloned().collect::<Vec<_>>().join(" "),
         }
     }
 }
@@ -567,13 +660,14 @@ struct RulesPage {
     tasks: Vec<TaskForm>,
     alarms: String,
     leave_out: String,
-    /// The deliveries as JSON. The form sends them back as they are.
-    deliveries: String,
+    deliveries: Vec<DeliveryForm>,
+    keys: Vec<KeyChoice>,
     /// One empty row of each kind, which the page copies.
     blank_grant: [GrantForm; 1],
     blank_task: [TaskForm; 1],
     blank_input: [InputForm; 1],
     blank_folder: [FolderForm; 1],
+    blank_delivery: [DeliveryForm; 1],
 }
 
 /// `GET /machines/{id}/rules`.
@@ -593,7 +687,18 @@ pub async fn rules_page(
     // The serial first: if a policy lands in between, the check refuses this page's change.
     let serial = newest_serial(&mut *pool.acquire().await?).await?;
     let now = section(&app, host).await?;
-    let mut keys = root_query::ssh_keys(pool).await?;
+    let mut ssh_keys = root_query::ssh_keys(pool).await?;
+    // A marker key is never delivered, so it can't be chosen.
+    let keys: Vec<KeyChoice> = query::keys(pool)
+        .await?
+        .into_iter()
+        .filter(|k| !k.canary)
+        .map(|k| KeyChoice {
+            id: k.id,
+            name: k.name,
+            folder: k.folder,
+        })
+        .collect();
     page(&RulesPage {
         c: chrome(&app, format!("Rules for {}", row.name), "machine-rules", &s).await?,
         id,
@@ -603,7 +708,7 @@ pub async fn rules_page(
             .await?
             .into_iter()
             .map(|(id, name)| Who {
-                ssh_key: keys.remove(&id).unwrap_or_default(),
+                ssh_key: ssh_keys.remove(&id).unwrap_or_default(),
                 id,
                 name,
             })
@@ -614,7 +719,12 @@ pub async fn rules_page(
             .map(|(a, g)| GrantForm::new(a, g))
             .collect(),
         tasks: now.tasks.iter().map(|(n, t)| TaskForm::new(n, t)).collect(),
-        deliveries: json!(now.deliveries).to_string(),
+        deliveries: now
+            .deliveries
+            .iter()
+            .map(|(n, r)| DeliveryForm::new(n, r, &keys))
+            .collect(),
+        keys,
         alarms: now.alarms.into_iter().collect::<Vec<_>>().join("\n"),
         leave_out: now.leave_out.into_iter().collect::<Vec<_>>().join("\n"),
         blank_grant: [GrantForm::default()],
@@ -629,6 +739,7 @@ pub async fn rules_page(
             write: false,
             minutes: 120,
         }],
+        blank_delivery: [DeliveryForm::default()],
     })
 }
 
@@ -727,6 +838,23 @@ pub async fn check(
             json!({ "account": a, "identity": who, "fingerprint": r.key().map(|k| k.fingerprint()) })
         })
         .collect();
+    // A service that shows its value to the AI is the one thing no check sees, so the owner thinks about each new way.
+    let to_services: Vec<_> = new
+        .deliveries
+        .iter()
+        .filter(|(n, r)| {
+            let may = |s: &Section| -> BTreeSet<IdentityId> {
+                let g = s.accounts.values();
+                g.filter(|g| g.deliveries.contains(*n))
+                    .map(|g| g.identity)
+                    .collect()
+            };
+            let was = old.deliveries.get(*n);
+            !was.is_some_and(|o| o.key == r.key && o.service == r.service && o.to == r.to)
+                || !may(&new).is_subset(&may(&old))
+        })
+        .map(|(n, r)| json!({ "name": n, "key": r.key_name, "service": r.service }))
+        .collect();
     let widens = !old.in_force(&new).difference(&new).is_empty();
     Ok(Json(json!({
         "changes": lines,
@@ -735,6 +863,7 @@ pub async fn check(
         "one_off": one_off,
         "writes": writes,
         "ssh_keys": ssh_keys,
+        "deliveries": to_services,
     }))
     .into_response())
 }

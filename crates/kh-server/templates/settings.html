@@ -77,6 +77,24 @@
         {% endif %}
       </li>
       {% endfor %}
+      {% for d in still_out.deliveries %}
+      <li class="kh-keytag" data-delivery="{{ d.id }}">
+        <div class="kh-keytag__body">
+          <a class="kh-keytag__key" href="/deliveries/{{ d.id }}">{{ d.what }}</a>
+          <span class="kh-keytag__who">On {{ d.machine }}, asked for by {{ d.who }}</span>
+          <span class="kh-keytag__who">{{ d.state }}</span>
+          <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ d.why }}”</span>
+        </div>
+        {% if d.take_back %}
+        <div class="kh-keytag__foot">
+          <form method="post" action="/deliveries/{{ d.id }}/take-back">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="from" value="settings">
+            <button class="kh-btn kh-btn--small" type="submit">Take back<span class="kh-visually-hidden"> {{ d.what }} on {{ d.machine }}</span></button>
+          </form>
+        </div>
+        {% endif %}
+      </li>
+      {% endfor %}
     </ul>
   </div>
   {% endif %}

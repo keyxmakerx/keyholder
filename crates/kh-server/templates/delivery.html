@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block page_mod %} kh-req{% endblock %}
+{% block content %}
+{% include "halt.html" %}
+<section class="kh-req-top" aria-labelledby="delivery-h">
+  <p class="kh-eyebrow">{{ eyebrow }}</p>
+  <h1 id="delivery-h">{{ who }} asks to have {{ what }} delivered on {{ machine }}</h1>
+  <p class="kh-muted kh-small">{{ asked }}</p>
+</section>
+
+{% if let Some(o) = outcome %}
+<div class="kh-panel" id="outcome">
+  <p>{{ o }}</p>
+  {% if let Some(l) = read %}<div class="kh-flag" id="read-by-other"><p>{{ l }}</p></div>{% endif %}
+  {% for l in after %}<p>{{ l }}</p>{% endfor %}
+  {% if take_back %}
+  <form method="post" action="/deliveries/{{ id }}/take-back">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <button class="kh-btn" type="submit">Take back</button>
+  </form>
+  {% endif %}
+  <p><a href="/requests">Back to requests</a>{% if let Some(h) = machine_href %} · <a href="{{ h }}">{{ machine }}</a>{% endif %}</p>
+</div>
+{% endif %}
+
+<div class="kh-req-grid">
+<div class="kh-req-facts">
+{% if !facts.is_empty() %}
+<section class="kh-panel" aria-labelledby="facts-h">
+  <div class="kh-panel__head">
+    <h2 id="facts-h" class="kh-eyebrow">What goes where</h2>
+  </div>
+  <p class="kh-key" id="delivery">{{ what }}</p>
+  <dl class="kh-facts">
+    {% for f in facts %}
+    <div>
+      <dt>{{ f.dt }}</dt>
+      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+</section>
+{% endif %}
+{% if !warnings.is_empty() %}
+<div class="kh-stack" role="list" aria-label="Before you approve" id="warnings">
+  {% for w in warnings %}<div class="kh-flag" role="listitem"><p>{{ w }}</p></div>{% endfor %}
+</div>
+{% endif %}
+<section class="kh-claim" aria-labelledby="claim-h">
+  <h2 id="claim-h" class="kh-claim__label">The AI's reason. This is its claim; Keyholder has not checked it.</h2>
+  <blockquote>{{ reason }}</blockquote>
+</section>
+</div>
+
+<div class="kh-req-side">
+{% if !details.is_empty() %}
+<details class="kh-more">
+  <summary>Request details</summary>
+  <dl class="kh-facts kh-small">
+    {% for f in details %}<div><dt>{{ f.dt }}</dt><dd><code>{{ f.dd }}</code></dd></div>{% endfor %}
+  </dl>
+</details>
+{% endif %}
+
+{% if pending %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+{% if let Some(b) = blocked %}
+<div class="kh-flag" id="blocked"><p>{{ b }}</p></div>
+{% endif %}
+<div class="kh-decide">
+  <p>The value goes from the vault to that machine, sealed for it. It doesn't pass through Keyholder's pages, and the AI doesn't get it.</p>
+  <p class="kh-small kh-muted">Your passkey signs exactly what is shown here. The machine {{ machine }} checks that signature and the service itself before it fetches the value. You can take it back at any time, but what a running service has read stays in its memory until it restarts.</p>
+  <section id="delivery-terms" aria-labelledby="delivery-signs-h" hidden>
+    <h2 id="delivery-signs-h" class="kh-eyebrow">The signed document</h2>
+    <dl class="kh-facts kh-small" id="delivery-terms-list"></dl>
+  </section>
+  <div class="kh-decide__row">
+    <form method="post" action="/deliveries/{{ id }}/decline">
+      <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+      <button class="kh-btn kh-btn--big kh-btn--block" type="submit">Decline</button>
+    </form>
+    <button class="kh-btn kh-btn--big kh-btn--solid" type="button" id="approve-delivery" data-delivery="{{ id }}"{% if blocked.is_some() %} disabled{% endif %}>Approve with passkey</button>
+  </div>
+  <p class="kh-hint">Declining needs no passkey. Several declines in a row pause this identity.</p>
+</div>
+{% endif %}
+</div>
+</div>
+{% endblock %}

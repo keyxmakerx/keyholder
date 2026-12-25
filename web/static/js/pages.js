@@ -559,8 +559,9 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // The cards for a folder and for SSH access: the passkey call, with the minutes the owner gives.
-  for (const [kind, action] of [["folder", "grant.approve"], ["visit", "ssh.approve"]]) {
+  // The cards for a folder, for SSH access and for a delivery: the passkey call, with the minutes the owner gives if the
+  // card has them.
+  for (const [kind, action] of [["folder", "grant.approve"], ["visit", "ssh.approve"], ["delivery", "delivery.approve"]]) {
     const btn = $(`approve-${kind}`);
     if (page !== kind || !btn) continue;
     btn.addEventListener("click", async () => {
@@ -568,11 +569,14 @@ document.addEventListener("DOMContentLoaded", () => {
       busy(btn, true);
       try {
         const field = $("minutes");
-        const minutes = Number(field.value);
-        if (field.value === "" || !Number.isInteger(minutes) || minutes < 1 || minutes > Number(field.max)) {
-          throw new Error(`Give a whole number of minutes from 1 to ${field.max}.`);
+        const input = {};
+        if (field) {
+          input.minutes = Number(field.value);
+          if (field.value === "" || !Number.isInteger(input.minutes) || input.minutes < 1 || input.minutes > Number(field.max)) {
+            throw new Error(`Give a whole number of minutes from 1 to ${field.max}.`);
+          }
         }
-        await stepUp(action, btn.dataset[kind], { minutes }, { box: `${kind}-terms`, list: `${kind}-terms-list` });
+        await stepUp(action, btn.dataset[kind], input, { box: `${kind}-terms`, list: `${kind}-terms-list` });
         window.location.reload();
       } catch (e) {
         KH.showError(e);
@@ -655,14 +659,22 @@ document.addEventListener("DOMContentLoaded", () => {
       if (field.value === "" || !Number.isSafeInteger(n)) throw new Error(`${what} must be a whole number.`);
       return n;
     };
-    const taskName = (row) => f(row, "name").value.trim();
+    const nameOf = (row) => f(row, "name").value.trim();
+    // What an account may ask for by name: the row's kind, the box with all of them, where an account keeps its ticks, and
+    // the field that shows them.
+    const NAMED = {
+      task: { all: "tasks", may: "may", none: "No tasks yet." },
+      delivery: { all: "deliveries", may: "may-deliver", none: "No deliveries yet." },
+    };
 
-    // Each account's boxes follow the tasks on the page.
-    const syncGrants = () => {
-      const names = [...new Set(rows($("tasks"), "task").map(taskName).filter(Boolean))];
+    // Each account's boxes follow the tasks and deliveries on the page.
+    const syncGrants = () => Object.keys(NAMED).forEach(syncNamed);
+    const syncNamed = (kind) => {
+      const { all, may, none } = NAMED[kind];
+      const names = [...new Set(rows($(all), kind).map(nameOf).filter(Boolean))];
       for (const g of rows($("grants"), "grant")) {
-        const has = new Set(g.dataset.tasks.split(" "));
-        const box = f(g, "may");
+        const has = new Set(g.dataset[all].split(" "));
+        const box = f(g, may);
         box.replaceChildren();
         for (const n of names) {
           const label = make("label", undefined, "kh-check");
@@ -671,19 +683,19 @@ document.addEventListener("DOMContentLoaded", () => {
           tick.value = n;
           tick.checked = has.has(n);
           tick.addEventListener("change", () => {
-            g.dataset.tasks = Array.from(box.querySelectorAll("input:checked"), (i) => i.value).join(" ");
+            g.dataset[all] = Array.from(box.querySelectorAll("input:checked"), (i) => i.value).join(" ");
           });
           label.append(tick, make("span", n));
           box.append(label);
         }
-        if (names.length === 0) box.append(make("p", "No tasks yet.", "kh-muted"));
+        if (names.length === 0) box.append(make("p", none, "kh-muted"));
       }
     };
     const syncInput = (row) => {
       for (const part of row.querySelectorAll("[data-for]")) part.hidden = part.dataset.for !== f(row, "kind").value;
     };
     const wire = (row) => {
-      if (row.dataset.row === "input") {
+      if (row.dataset.row === "input" || row.dataset.row === "delivery") {
         syncInput(row);
         f(row, "kind").addEventListener("change", () => syncInput(row));
       }
@@ -698,15 +710,16 @@ document.addEventListener("DOMContentLoaded", () => {
           f(row, "ssh-key").value = f(row, "ssh").checked ? known() : "";
         });
       }
-      if (row.dataset.row === "task") {
+      if (row.dataset.row in NAMED) {
+        const { all } = NAMED[row.dataset.row];
         const name = f(row, "name");
-        name.dataset.was = taskName(row);
+        name.dataset.was = nameOf(row);
         name.addEventListener("change", () => {
-          // A task that gets a new name keeps its ticks.
+          // One that gets a new name keeps its ticks.
           for (const g of rows($("grants"), "grant")) {
-            g.dataset.tasks = g.dataset.tasks.split(" ").map((t) => (t && t === name.dataset.was ? taskName(row) : t)).join(" ");
+            g.dataset[all] = g.dataset[all].split(" ").map((t) => (t && t === name.dataset.was ? nameOf(row) : t)).join(" ");
           }
-          name.dataset.was = taskName(row);
+          name.dataset.was = nameOf(row);
           syncGrants();
         });
         for (const i of rows(row, "input")) wire(i);
@@ -719,9 +732,10 @@ document.addEventListener("DOMContentLoaded", () => {
       syncGrants();
       row.querySelector("input").focus();
     };
-    for (const row of [...rows($("tasks"), "task"), ...rows($("grants"), "grant")]) wire(row);
+    for (const row of [...rows($("tasks"), "task"), ...rows($("deliveries"), "delivery"), ...rows($("grants"), "grant")]) wire(row);
     syncGrants();
     $("add-task").addEventListener("click", () => add("task", $("tasks")));
+    $("add-delivery").addEventListener("click", () => add("delivery", $("deliveries")));
     $("add-grant").addEventListener("click", () => add("grant", $("grants")));
     // Anything that changes the form makes the review old, with the answers given in it.
     const old = () => {
@@ -735,13 +749,13 @@ document.addEventListener("DOMContentLoaded", () => {
         ev.target.closest("[data-row]").remove();
         syncGrants();
       }
-      if (ev.target.closest("[data-add], [data-drop], #add-task, #add-grant")) old();
+      if (ev.target.closest("[data-add], [data-drop], #add-task, #add-delivery, #add-grant")) old();
     });
     form.addEventListener("input", old);
 
     const put = (into, key, value, what) => {
       if (!key) throw new Error(`Give every ${what} a name.`);
-      if (Object.hasOwn(into, key)) throw new Error(`There are two ${what}s called ${key}.`);
+      if (Object.hasOwn(into, key)) throw new Error(`There are two with the name ${key}. Give each ${what} its own.`);
       into[key] = value;
     };
     const readInput = (row) => {
@@ -751,7 +765,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return { type };
     };
     const read = () => {
-      const rules = { accounts: Object.create(null), tasks: Object.create(null), alarms: lines($("alarms")).map((l) => l.trim()), leave_out: lines($("leave-out")).map((l) => l.trim()), deliveries: JSON.parse(form.dataset.deliveries) };
+      const rules = { accounts: Object.create(null), tasks: Object.create(null), alarms: lines($("alarms")).map((l) => l.trim()), leave_out: lines($("leave-out")).map((l) => l.trim()), deliveries: Object.create(null) };
       for (const t of rows($("tasks"), "task")) {
         const inputs = Object.create(null);
         for (const i of rows(t, "input")) put(inputs, f(i, "iname").value.trim(), readInput(i), "blank");
@@ -761,7 +775,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (at < 1) throw new Error(`Write each variable as NAME=value, not ${l}.`);
           put(env, l.slice(0, at), l.slice(at + 1), "variable");
         }
-        put(rules.tasks, taskName(t), {
+        put(rules.tasks, nameOf(t), {
           title: f(t, "title").value.trim(),
           program: f(t, "program").value.trim(),
           args: lines(f(t, "args")),
@@ -771,16 +785,30 @@ document.addEventListener("DOMContentLoaded", () => {
           timeout_secs: whole(f(t, "timeout"), "The seconds a task may run"),
         }, "task");
       }
+      for (const d of rows($("deliveries"), "delivery")) {
+        const key = f(d, "key");
+        if (key.value === "") throw new Error("Choose a key for every delivery.");
+        put(rules.deliveries, nameOf(d), {
+          key: key.value,
+          // The rule keeps the name that the key had, so that a new name of the key alone changes nothing.
+          key_name: key.value === d.dataset.key ? d.dataset.keyName : key.selectedOptions[0].dataset.name,
+          service: f(d, "service").value.trim(),
+          to: f(d, "kind").value === "credential"
+            ? { as: "credential", name: f(d, "credential").value.trim() }
+            : { as: "file", path: f(d, "path").value.trim(), reader: { [f(d, "reader-kind").value]: f(d, "reader").value.trim() } },
+          restart: f(d, "restart").checked,
+        }, "delivery");
+      }
       for (const g of rows($("grants"), "grant")) {
         const folders = Object.create(null);
         for (const d of rows(g, "folder")) {
           put(folders, f(d, "path").value.trim(), { write: f(d, "write").checked, max_minutes: whole(f(d, "minutes"), "The minutes for a folder") }, "folder");
         }
         const account = f(g, "account").value.trim();
-        const identity = f(g, "identity").value;
         const grant = {
-          identity,
+          identity: f(g, "identity").value,
           tasks: Array.from(f(g, "may").querySelectorAll("input:checked"), (i) => i.value),
+          deliveries: Array.from(f(g, "may-deliver").querySelectorAll("input:checked"), (i) => i.value),
           one_off: f(g, "one-off").checked,
           folders,
         };
@@ -791,8 +819,6 @@ document.addEventListener("DOMContentLoaded", () => {
             from: lines(f(g, "ssh-from")).map((l) => l.trim()),
           };
         }
-        // The form has no fields for deliveries yet, so they go back as they came, but not to another AI.
-        if (g.dataset.deliveries && identity === g.dataset.deliveriesIdentity) grant.deliveries = JSON.parse(g.dataset.deliveries);
         put(rules.accounts, account, grant, "account");
       }
       return rules;
@@ -850,6 +876,11 @@ document.addEventListener("DOMContentLoaded", () => {
           ask(`${k.identity} may ask to log in as ${k.account}, with the key ${k.fingerprint}.`,
             ["Run kh ssh key on the AI's machine and compare. With another key, someone else could log in when you approve."],
             "It shows the same there");
+        }
+        for (const d of r.deliveries) {
+          ask(`${d.name}: could the AI make ${d.service} show it the value of ${d.key}?`,
+            ["The machine checks that the AI can't change the service. It can't check what the service does. An app with a debug page, or one that logs its settings, gives the value away."],
+            "No, it keeps the value to itself");
         }
         $("widens").hidden = !r.widens;
         $("rules-terms").hidden = true;
