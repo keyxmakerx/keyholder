@@ -221,6 +221,9 @@ impl World {
             .env("OUT", self.dir.path().join("out"))
             .output()
             .unwrap();
+        if !o.status.success() {
+            eprintln!("{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+        }
         o.status
             .success()
             .then(|| String::from_utf8(o.stdout).unwrap())
@@ -991,7 +994,7 @@ fn a_very_deep_folder_of_the_ai_is_taken_back_too() {
     let w = World::new();
     let mut u = w.open(true);
     // Deeper than a path can be long, and than a process usually has handles.
-    w.ai("cd $P; i=0; while [ $i -lt 1500 ]; do mkdir dddddd && cd -P dddddd 2>/dev/null || exit 1; i=$((i+1)); done")
+    w.ai("cd $P; i=0; while [ $i -lt 1500 ]; do mkdir dddddd && cd -P dddddd || exit 1; i=$((i+1)); done")
         .unwrap();
     let done = end(&mut u);
     assert_eq!(done.handed_over, 1500);
