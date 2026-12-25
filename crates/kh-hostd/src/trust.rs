@@ -16,7 +16,7 @@ use kh_proof::{ProofError, verify_proof};
 use rustix::fs::{FlockOperation, OFlags, flock};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use url::Url;
 
@@ -591,5 +591,29 @@ impl TrustFile {
             records::replace(&self.path, &new)?;
         }
         Ok(out)
+    }
+
+    /// Notes that a signed order is being followed, by its nonce. Returns whether that is the first time, also over
+    /// restarts of the helper. `now` is in Unix seconds.
+    ///
+    /// # Errors
+    ///
+    /// It can't be noted, so it must not be followed.
+    pub fn first_use(&self, nonce: &str, now: u64) -> io::Result<bool> {
+        let path = self.path.with_file_name("orders.json");
+        let lock = records::open(&path.with_extension("lock"), OFlags::RDWR | OFlags::CREATE)?;
+        flock(&lock, FlockOperation::LockExclusive)?;
+        let mut used: BTreeMap<String, u64> = match records::open(&path, OFlags::RDONLY) {
+            Err(e) if e.kind() == ErrorKind::NotFound => BTreeMap::new(),
+            f => serde_json::from_reader(io::BufReader::new(f?))?,
+        };
+        // An order's time may be that far ahead of this clock, and it is good for as long again.
+        used.retain(|_, at| now <= at.saturating_add(3 * ORDER_SECS));
+        // Hex can be written in two ways, and the signature holds for both.
+        if used.insert(nonce.to_lowercase(), now).is_some() {
+            return Ok(false);
+        }
+        records::replace(&path, &serde_json::to_vec(&used)?)?;
+        Ok(true)
     }
 }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use kh_core::activity::{Batch, FileAction, Ran, Touched};
+use kh_core::activity::{Batch, FileAction, Ran, Refused, Touched};
 use kh_core::id::IdentityId;
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::Terms;
@@ -1200,6 +1200,12 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         cut: false,
         root: false,
         login: account.map(|_| "other".to_owned()),
+        refused: None,
+    };
+    let tried = |path, why| Touched {
+        size: None,
+        refused: Some(why),
+        ..used(FileAction::Read, path, Some("agent"))
     };
     let mut b = batch(1, &[]);
     (b.from, b.to, b.more, b.more_files) = (now, now, 0, 9);
@@ -1208,6 +1214,8 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         used(FileAction::Written, "<b>x</b>", Some("agent")),
         used(FileAction::Written, "theirs", None),
         used(FileAction::Unchecked, "", None),
+        tried(".env", Refused::LeftOut),
+        tried("plain", Refused::NoAccess),
         Touched {
             loan: kh_core::id::FolderLoanId::from_parts(7, [7; 10]).unwrap(),
             ..used(FileAction::Read, "of-no-loan", Some("agent"))
@@ -1242,8 +1250,23 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
     let data: serde_json::Value = serde_json::from_str(&data).unwrap();
     assert_eq!(
         (&data["files"], &data["more_files"]),
-        (&json!(5), &json!(9))
+        (&json!(7), &json!(9))
     );
+    at(&page, "Tried to open a file that was left out of the loan");
+    at(&page, "/srv/projects/site/.env");
+    at(&page, "Tried to read a file, and was refused");
+    // The owner hears of it once an hour for each loan, however often it is tried.
+    assert_eq!(w.events("activity.left_out_tried").await, 1);
+    b.number = 2;
+    b.files = vec![tried(".env", Refused::LeftOut)];
+    let again = serde_json::to_value(&b).unwrap();
+    m.api
+        .post("/api/v1/root/activity", &again)
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(w.events("activity.left_out_tried").await, 1);
     for sql in [
         "DELETE FROM activity_files",
         "UPDATE activity_files SET path = ''",
@@ -1277,6 +1300,7 @@ async fn one_accounts_activity_fills_neither_the_disk_nor_anothers_room() {
         cut: false,
         root: false,
         login: None,
+        refused: None,
     };
     let send = async |b: &Batch| {
         let v = serde_json::to_value(b).unwrap();
@@ -1305,6 +1329,10 @@ async fn one_accounts_activity_fills_neither_the_disk_nor_anothers_room() {
         used(1, FileAction::Read, "more"),
         used(1, FileAction::Written, "changed"),
         used(2, FileAction::Read, "of another loan"),
+        Touched {
+            refused: Some(Refused::LeftOut),
+            ..used(1, FileAction::Read, "left out")
+        },
     ];
     send(&b).await;
     let kept: (i64, i64, i64, i64) = sqlx::query_as(
@@ -1313,13 +1341,13 @@ async fn one_accounts_activity_fills_neither_the_disk_nor_anothers_room() {
     .fetch_one(w.store.pool())
     .await
     .unwrap();
-    assert_eq!(kept, (2, 3 + 5, 4, 2));
+    assert_eq!(kept, (2, 3 + 5, 6, 2));
     let rows: Vec<String> =
         sqlx::query_scalar("SELECT path FROM activity_files WHERE batch = 2 ORDER BY id")
             .fetch_all(w.store.pool())
             .await
             .unwrap();
-    assert_eq!(rows, ["changed", "of another loan"]);
+    assert_eq!(rows, ["changed", "of another loan", "left out"]);
     // The same batch again is still the same one.
     send(&b).await;
 }

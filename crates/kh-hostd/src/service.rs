@@ -27,7 +27,7 @@ use kh_core::root::{FileFact, RunDoc, RunError};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{PidfdFlags, pidfd_open};
 use rustix::time::{ClockId, clock_gettime};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
@@ -373,19 +373,16 @@ impl<N: Net> Service<N> {
         )
     }
 
-    /// Waits for what the owner signed about the recording here, and does it. `done` holds the signatures that were
-    /// used up. Returns whether Keyholder answered.
-    pub fn follow_orders(&self, done: &mut BTreeSet<String>) -> bool {
+    /// Waits for what the owner signed about the recording here, and does it. Returns whether Keyholder answered.
+    pub fn follow_orders(&self) -> bool {
         let Reply::Orders { orders } = self.net.call(Call::Orders) else {
             return false;
         };
         for o in orders {
-            // Only a restart forgets them, and by then their time is nearly over.
-            if !done.insert(o.proof.nonce.clone()) {
-                continue;
-            }
             let id = o.id.clone();
-            let answer = self.follow(&o);
+            let Some(answer) = self.follow(&o) else {
+                continue;
+            };
             if let Reply::No { code } = self.net.call(Call::Answered { id, answer }) {
                 eprintln!("kh-hostd: Keyholder didn't take an answer about the recording: {code}");
             }
@@ -393,19 +390,29 @@ impl<N: Net> Service<N> {
         true
     }
 
-    fn follow(&self, o: &Order) -> Answer {
+    /// `None` if this signature was used already.
+    fn follow(&self, o: &Order) -> Option<Answer> {
         let now = now_ms() / 1000;
         let look = match self.trust.with(|t| t.take_order(&o.action, &o.proof, now)) {
             Ok(Ok(l)) => l,
             Ok(Err(e)) => {
                 eprintln!("kh-hostd: an order about the recording was refused: {e}");
-                return Answer::Refused {};
+                return Some(Answer::Refused {});
             }
             Err(e) => {
                 eprintln!("kh-hostd: an order about the recording can't be checked: {e}");
-                return Answer::Failed {};
+                return Some(Answer::Failed {});
             }
         };
+        // Each signature counts once. The nonce is part of what was signed.
+        match self.trust.first_use(&o.proof.nonce, now) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                eprintln!("kh-hostd: an order about the recording can't be noted: {e}");
+                return Some(Answer::Failed {});
+            }
+        }
         let did = match look {
             Look::Seen(at) => self.recording.seen(at).map(|hit| {
                 if hit {
@@ -417,10 +424,10 @@ impl<N: Net> Service<N> {
             }),
             Look::Changes(loan) => self.recording.changes(loan),
         };
-        did.unwrap_or_else(|e| {
+        Some(did.unwrap_or_else(|e| {
             eprintln!("kh-hostd: an order about the recording could not be followed: {e}");
             Answer::Failed {}
-        })
+        }))
     }
 
     /// How recording stood at the last look, for Keyholder.

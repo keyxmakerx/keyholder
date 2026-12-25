@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Key, ORIGIN, UID, approval, host};
+use common::{Key, ORIGIN, UID, approval, host, root, safe_dir};
 use kh_core::id::{IdentityId, RootRunId};
 use kh_core::root::run::{RUN_VERSION, plan_task};
 use kh_core::root::{ProgramFact, RunDoc, Section};
@@ -253,6 +253,33 @@ fn a_new_passkey_needs_a_trusted_one_and_the_console() {
     assert_eq!(t.no_key_left(), None);
     t.keep_passkeys(&[]);
     assert!(t.no_key_left().unwrap().contains("kh-hostd enrol"));
+}
+
+#[test]
+fn a_signed_order_counts_once_also_after_a_restart() {
+    use kh_hostd::trust::TrustFile;
+    if !root() {
+        return;
+    }
+    let dir = safe_dir();
+    // Each one is as after a start of the helper.
+    let helper = || TrustFile::new(dir.path().join("trust.json"));
+    let now = 1_000_000;
+    let nonce = "ab".repeat(32);
+    assert!(helper().first_use(&nonce, now).unwrap());
+    assert!(!helper().first_use(&nonce, now).unwrap());
+    // The same bytes, written in another way.
+    assert!(
+        !helper()
+            .first_use(&nonce.to_uppercase(), now + 1200)
+            .unwrap()
+    );
+    assert!(helper().first_use(&"cd".repeat(32), now + 1200).unwrap());
+    // It is forgotten once the signature is too old anyway.
+    let kept = || std::fs::read_to_string(dir.path().join("orders.json")).unwrap();
+    assert!(kept().contains(&nonce));
+    assert!(helper().first_use(&"ef".repeat(32), now + 4000).unwrap());
+    assert!(!kept().contains(&nonce));
 }
 
 #[test]
