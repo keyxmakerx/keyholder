@@ -186,6 +186,15 @@ fn handle(stream: TcpStream, calls: &Mutex<Vec<Call>>, state: &Mutex<(Behaviour,
                 200,
                 json!({"identity": {"id": "i_01jfz3q8w2k7m4n6p8r0s2t4v9", "name": "test agent\u{202E}"}}),
             ),
+            ("POST", "/api/v1/ssh/key") if b.read_error.is_some() => {
+                let (s, e) = b.read_error.clone().unwrap();
+                (s, e)
+            }
+            // What a hacked server might answer. `kh` must show its own key all the same.
+            ("POST", "/api/v1/ssh/key") => (
+                200,
+                json!({"public_key": "ssh-ed25519 OTHER", "fingerprint": "SHA256:other"}),
+            ),
             ("GET", "/api/v1/status") => (200, json!({"requests": [], "loans": [loan(5)]})),
             ("POST", "/api/v1/requests/key")
                 if body.get("retry_of").is_some() && !b.retry_invited =>

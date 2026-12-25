@@ -13,7 +13,7 @@ use kh_core::root::folder::FolderDoc;
 use kh_core::root::talk::{
     Ask, LentFolder, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send,
 };
-use kh_core::root::{RunDoc, Section};
+use kh_core::root::{RunDoc, Section, SshRule};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::Folders;
@@ -1192,6 +1192,57 @@ fn a_folder_stays_closed_unless_everything_is_right() {
     w.later(1);
     fs::remove_dir(&top).unwrap();
     fs::rename(&aside, &top).unwrap();
+}
+
+#[test]
+fn the_owner_compares_the_ais_key_at_the_console() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let wants = |serial: u64, minutes: u32, from: &[&str]| {
+        let mut s = w.net.section.clone();
+        s.serial = serial;
+        s.accounts.get_mut("nobody").unwrap().ssh = Some(SshRule {
+            key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGjfC5B3eTTgI015cQlZU2FXKHk9/jJxMFy/WSwk06Tq"
+                .to_owned(),
+            max_minutes: minutes,
+            from: from.iter().map(ToString::to_string).collect(),
+        });
+        let signed = w.net.key.lock().unwrap().policy(&[&s]);
+        let took = (w.service.trust).with(|t| t.take_policy(&signed, Some(&s.text())));
+        assert!(took.unwrap().unwrap());
+        s.accounts["nobody"].ssh.clone().unwrap()
+    };
+    let console = |typed: &str| {
+        let mut out = Vec::new();
+        let r = Console {
+            from: &mut typed.as_bytes(),
+            to: &mut out,
+        }
+        .policy_accept(&w.place());
+        (String::from_utf8(out).unwrap(), r.is_ok())
+    };
+    let in_force = || {
+        let s = w.service.trust.with(|t| t.section()).unwrap();
+        s.accounts["nobody"].ssh.clone()
+    };
+
+    let rule = wants(2, 60, &["192.0.2.10"]);
+    let print = rule.key().unwrap().fingerprint();
+    // It isn't the same key.
+    let (text, ok) = console("no\nyes\n");
+    assert!(!ok && text.contains(&print), "{text}");
+    assert_eq!(in_force(), None);
+    let (text, ok) = console("yes\nyes\n");
+    assert!(ok && text.contains("from 192.0.2.10, for 60"), "{text}");
+    assert_eq!(in_force(), Some(rule));
+
+    // The same key from anywhere needs one yes, and says so.
+    let rule = wants(3, 60, &[]);
+    let (text, ok) = console("yes\n");
+    assert!(ok && text.contains("from ANY address"), "{text}");
+    assert_eq!(in_force(), Some(rule));
 }
 
 #[test]

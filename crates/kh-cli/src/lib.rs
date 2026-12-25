@@ -27,6 +27,7 @@ pub mod folder;
 pub mod output;
 pub mod secret;
 pub use kh_core::secretlike;
+pub mod ssh;
 pub mod sudo;
 pub mod transport;
 pub mod wait;

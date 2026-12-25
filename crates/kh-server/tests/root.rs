@@ -1580,3 +1580,63 @@ async fn lost_records_wait_for_the_owner_and_each_loss_for_itself() {
     report("on", None).await;
     assert!(!w.page(&page).await.contains("Records were lost"));
 }
+
+#[tokio::test]
+async fn the_rules_page_keeps_an_ssh_entry_that_it_has_no_fields_for() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let host = m.answer.host.to_string();
+    let mut mine = rules(w.bot, false);
+    mine["accounts"]["agent"]["ssh"] = json!({
+        "key": format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43)),
+        "max_minutes": 30,
+        "from": ["192.0.2.10", "2001:db8::/64"],
+    });
+    let entry = |s: &kh_core::root::policy::Section| {
+        serde_json::to_string(&s.accounts["agent"].ssh).unwrap()
+    };
+    let input = json!({ "machines": { &host: mine }, "after": 0 });
+    let (_, r) = w
+        .owner
+        .step_up("root.policy", None, input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let before = entry(&m.section().await.unwrap());
+
+    // The page holds the entry whole. Its script sends back what stands there.
+    let page = w.page(&format!("/machines/{host}/rules")).await;
+    let start = at(&page, "data-ssh=\"") + "data-ssh=\"".len();
+    let held = page[start..].split('"').next().unwrap();
+    let held = held.replace("&#34;", "\"");
+    mine["accounts"]["agent"]["ssh"] = serde_json::from_str(&held).unwrap();
+    mine["alarms"] = json!(["mount"]);
+    let check = format!("/machines/{host}/rules/check");
+    let draft = json!({ "rules": mine, "after": 1 });
+    let r = w.owner.browser.post_json(&check, &draft).await.unwrap();
+    let r = r.ok_json().unwrap();
+    assert_eq!(r["ssh_kept"], json!(["agent"]));
+    assert_eq!(r["changes"].as_array().unwrap().len(), 1, "{r}");
+    let input = json!({ "machines": { &host: mine }, "after": 1 });
+    let (_, r) = w
+        .owner
+        .step_up("root.policy", None, input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let section = m.section().await.unwrap();
+    assert_eq!((section.serial, entry(&section)), (2, before));
+
+    // An entry that changes or goes isn't called kept.
+    mine["accounts"]["agent"]["ssh"]["max_minutes"] = json!(31);
+    for gone in [false, true] {
+        if gone {
+            mine["accounts"]["agent"]["ssh"] = Value::Null;
+        }
+        let draft = json!({ "rules": mine, "after": 2 });
+        let r = w.owner.browser.post_json(&check, &draft).await.unwrap();
+        let r = r.ok_json().unwrap();
+        assert_eq!(r["ssh_kept"], json!([]));
+        assert_ne!(r["changes"], json!([]));
+    }
+}

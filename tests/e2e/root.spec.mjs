@@ -271,6 +271,40 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByRole("link", { name: "Change the rules" }).click();
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("Nothing changed.");
+
+  // An SSH entry, which the form has no fields for, comes through a save byte for byte.
+  const policy = async () => (await call(m.token, "GET", "/policy")).policy.section;
+  const withSsh = JSON.parse(await policy());
+  withSsh.accounts.agent.ssh = {
+    key: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${"A".repeat(43)}`,
+    max_minutes: 30,
+    from: ["192.0.2.10", "2001:db8::/64"],
+  };
+  const { host, serial, ...rules } = withSsh;
+  await page.evaluate(async (input) => {
+    const { ceremony, options } = await KH.post("/auth/step-up/start", { action: "root.policy", subject: null, input });
+    await KH.post("/auth/step-up/finish", { action: "root.policy", ceremony, credential: await KH.get(options) });
+  }, { machines: { [host]: rules }, after: serial });
+  const entry = async () => (await policy()).match(/"ssh":\{.*?\}/)?.[0];
+  const before = await entry();
+  expect(before).toContain("2001:db8::/64");
+  await page.reload();
+  await page.getByLabel(/Programs and paths to add/).fill("mount");
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#ssh-kept")).toContainText("SSH entry for agent kept.");
+  await expect(page.locator("#changes li")).toHaveCount(1);
+  await shot(page, "machine-rules-ssh");
+  await save.click();
+  await expect(page).toHaveURL(`${ORIGIN}/machines/${host}`);
+  expect(JSON.parse(await policy()).serial).toBe(serial + 2);
+  expect(await entry()).toBe(before);
+  // Another account doesn't get it.
+  await page.getByRole("link", { name: "Change the rules" }).click();
+  await account.getByLabel("Account on the machine").fill("other");
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#changes")).toContainText("- accounts.agent.ssh");
+  await expect(page.locator("#changes")).not.toContainText("+ accounts.other.ssh");
+  await expect(page.locator("#ssh-kept")).toBeEmpty();
   await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
 
   // A hostile one-off. Its text stays text, and the button is Keyholder's own.

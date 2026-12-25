@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
 use kh_cli::wait::Waited;
-use kh_cli::{Error, broker, duration, folder, output, sudo};
+use kh_cli::{Error, broker, duration, folder, output, ssh, sudo};
 use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
@@ -115,6 +115,11 @@ enum Cmd {
         122 not approved in time, 123 the helper or Keyholder failed, 124 the helper went away while it opened."
     )]
     Folder(FolderCmd),
+    /// Get into another machine for some time. So far only the key pair that it needs.
+    Ssh {
+        #[command(subcommand)]
+        what: SshWhat,
+    },
     /// Give a loan back early.
     Return {
         /// The loan id, l_….
@@ -189,6 +194,18 @@ enum FolderWhat {
     Done {
         /// The loan id, g_….
         id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SshWhat {
+    /// Show this AI's public key and its fingerprint, for the owner to put in a machine's rules.
+    ///
+    /// The first call makes the key pair. The private half stays on this machine.
+    Key {
+        /// Make another pair. The owner has to accept it on every machine again.
+        #[arg(long)]
+        new: bool,
     },
 }
 
@@ -331,6 +348,22 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
         Cmd::Sudo(_) | Cmd::Folder(_) => Ok(0),
         Cmd::Whoami => {
             show_value(cli.json, &api.whoami()?);
+            Ok(0)
+        }
+        Cmd::Ssh {
+            what: SshWhat::Key { new },
+        } => {
+            let key = ssh::key(&api, *new)?;
+            let (line, print) = (key.to_string(), key.fingerprint());
+            if cli.json {
+                output::json(&serde_json::json!({ "public_key": line, "fingerprint": print }));
+            } else {
+                output::line(&line);
+                output::line(&print);
+                output::note(
+                    "kh: the owner puts this key in a machine's rules, and compares the fingerprint there",
+                );
+            }
             Ok(0)
         }
         Cmd::Status => {

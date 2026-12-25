@@ -73,6 +73,12 @@ impl Settings {
 /// `$XDG_CONFIG_HOME/keyholder/token`, or the platform's equivalent.
 #[must_use]
 pub fn default_token_file() -> Option<PathBuf> {
+    Some(config_dir()?.join("token"))
+}
+
+/// `$XDG_CONFIG_HOME/keyholder`, or the platform's equivalent.
+#[must_use]
+pub fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -83,7 +89,7 @@ pub fn default_token_file() -> Option<PathBuf> {
                 std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
             }
         })?;
-    Some(base.join("keyholder").join("token"))
+    Some(base.join("keyholder"))
 }
 
 fn read_token_file(path: &Path) -> Result<Secret, Error> {

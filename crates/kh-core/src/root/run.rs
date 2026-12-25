@@ -525,6 +525,7 @@ pub(crate) mod tests {
                     tasks: ["restart".into(), "install-conf".into(), "scale".into()].into(),
                     one_off: true,
                     folders: BTreeMap::new(),
+                    ssh: None,
                 },
             ),
             (
@@ -534,6 +535,7 @@ pub(crate) mod tests {
                     tasks: ["restart".into()].into(),
                     one_off: false,
                     folders: BTreeMap::new(),
+                    ssh: None,
                 },
             ),
         ]);
