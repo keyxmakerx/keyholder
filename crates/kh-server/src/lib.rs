@@ -77,6 +77,7 @@ fn start_ops(
             store.clone(),
             http,
             alert_key,
+            seal.clone(),
         )?,
         None => tracing::warn!(
             "KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE and KEYHOLDER_SNAPSHOT_DIR are not set, so no vault snapshots are taken"

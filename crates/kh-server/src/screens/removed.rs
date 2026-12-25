@@ -8,6 +8,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 
 use super::folders::{self, Lent};
 use super::now::Out;
+use super::visits::Open;
 use super::{fmt, query};
 use crate::events::PersonId;
 use crate::web::error::AppResult;
@@ -15,21 +16,26 @@ use crate::web::error::AppResult;
 /// Where on Settings the list is.
 const HREF: &str = "/settings#removed-lent";
 
-/// The keys and folders that are still out.
+/// The keys, folders and visits that are still out.
 #[derive(Debug, Default)]
 pub struct StillOut {
     pub keys: Vec<Out>,
     pub folders: Vec<Lent>,
+    pub visits: Vec<Open>,
 }
 
 impl StillOut {
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.folders.is_empty()
+        self.keys.is_empty() && self.folders.is_empty() && self.visits.is_empty()
     }
 
     /// What this person's removed passkeys approved.
     pub async fn load(pool: &SqlitePool, person: &PersonId) -> AppResult<Self> {
-        let (loans, lent) = ids(&mut *pool.acquire().await?, person, None).await?;
+        let Ids {
+            keys: loans,
+            folders: lent,
+            visits,
+        } = ids(&mut *pool.acquire().await?, person, None).await?;
         let now = fmt::now_ms();
         let mut found = Self::default();
         if !loans.is_empty() {
@@ -42,16 +48,27 @@ impl StillOut {
             let mine = open.iter().filter(|f| lent.contains(&f.id));
             found.folders = mine.map(|f| Lent::new(f, now)).collect();
         }
+        if !visits.is_empty() {
+            found.visits = Open::all(pool, now, |r| visits.contains(&r.id)).await?;
+        }
         Ok(found)
     }
 }
 
-/// The open loans and folder loans that this person approved with one passkey, or with any that was removed.
+/// What one passkey, or the removed ones, approved and is still out, by id.
+#[derive(Debug)]
+pub struct Ids {
+    pub keys: BTreeSet<String>,
+    pub folders: BTreeSet<String>,
+    pub visits: BTreeSet<String>,
+}
+
+/// The open loans, folder loans and visits that this person approved with one passkey, or with any that was removed.
 pub async fn ids(
     conn: &mut SqliteConnection,
     person: &PersonId,
     passkey: Option<&str>,
-) -> sqlx::Result<(BTreeSet<String>, BTreeSet<String>)> {
+) -> sqlx::Result<Ids> {
     const BY: &str = "p.person_id = ?1 AND (p.passkey_id = ?2
         OR (?2 IS NULL AND p.passkey_id NOT IN (SELECT id FROM passkeys)))";
     let keys: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -74,7 +91,23 @@ pub async fn ids(
     .bind(passkey)
     .fetch_all(&mut *conn)
     .await?;
-    Ok((keys.into_iter().collect(), folders.into_iter().collect()))
+    // A visit can be taken back before the machine opens it, so that counts too.
+    let visits: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT r.id FROM ssh_requests r LEFT JOIN ssh_visits v ON v.request_id = r.id
+           JOIN step_up_proofs p ON p.id = r.proof_id JOIN hosts h ON h.id = r.host_id
+          WHERE h.removed_at IS NULL AND r.failed_at IS NULL
+            AND iif(v.state IS NULL, r.created_at >= ?3, v.state <> 'ended') AND {BY}"
+    )))
+    .bind(person.to_string())
+    .bind(passkey)
+    .bind(fmt::now_ms() - kh_lend::ROOT_TTL_MS)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(Ids {
+        keys: keys.into_iter().collect(),
+        folders: folders.into_iter().collect(),
+        visits: visits.into_iter().collect(),
+    })
 }
 
 /// Which page a "Take back" was pressed on.

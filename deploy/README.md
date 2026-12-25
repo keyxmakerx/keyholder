@@ -246,7 +246,8 @@ one means someone with the shared key started it, not an owner.
 Keyholder takes a Raft snapshot on a schedule with the backup token, into `KEYHOLDER_SNAPSHOT_DIR` (`/snapshots`
 in the compose file), every `KEYHOLDER_SNAPSHOT_EVERY_HOURS` (default 24), and keeps the newest
 `KEYHOLDER_SNAPSHOT_KEEP` (default 14). Old ones are removed only after a new one succeeds. A failed snapshot records
-`vault.snapshot_failed` and alerts. Point your backup tool at that folder. A snapshot
+`vault.snapshot_failed` and alerts. While the vault is sealed or unreachable, a snapshot that is due waits, and is taken
+about 30 seconds after the vault is unsealed. Point your backup tool at that folder. A snapshot
 is encrypted by the vault: restoring one (`bao operator raft snapshot restore`) needs the unseal keys, so keep
 those apart from the backups.
 

@@ -203,6 +203,7 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByLabel("Name").fill("Build box");
   await page.getByRole("button", { name: "Add identity" }).click();
+  const aiToken = (await page.locator("#enrollment-token").textContent()).trim();
   await page.getByRole("button", { name: "Finish setup" }).click();
 
   // The code is shown once, and the machine that types it is in.
@@ -276,39 +277,48 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("Nothing changed.");
 
-  // An SSH entry, which the form has no fields for, comes through a save byte for byte.
-  const policy = async () => (await call(m.token, "GET", "/policy")).policy.section;
-  const withSsh = JSON.parse(await policy());
-  withSsh.accounts.agent.ssh = {
-    key: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${"A".repeat(43)}`,
-    max_minutes: 30,
-    from: ["192.0.2.10", "2001:db8::/64"],
+  // SSH access: an account of its own, with the key that the AI showed. The owner compares its fingerprint.
+  const ai = async (method, path, body) => {
+    const r = await fetch(`${ORIGIN}/api/v1/ssh${path}`, {
+      method,
+      headers: { authorization: `Bearer ${aiToken}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await r.text();
+    if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${text}`);
+    return JSON.parse(text);
   };
-  const { host, serial, ...rules } = withSsh;
-  await page.evaluate(async (input) => {
-    const { ceremony, options } = await KH.post("/auth/step-up/start", { action: "root.policy", subject: null, input });
-    await KH.post("/auth/step-up/finish", { action: "root.policy", ceremony, credential: await KH.get(options) });
-  }, { machines: { [host]: rules }, after: serial });
-  const entry = async () => (await policy()).match(/"ssh":\{.*?\}/)?.[0];
-  const before = await entry();
-  expect(before).toContain("2001:db8::/64");
+  const sshKey = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${"A".repeat(43)}`;
+  const { fingerprint } = await ai("POST", "/key", { public_key: sshKey });
   await page.reload();
-  await page.getByLabel(/Programs and paths to add/).fill("mount");
+  await page.getByRole("button", { name: "Add an account" }).click();
+  const visitor = page.locator('[data-row="grant"]').last();
+  await visitor.getByLabel("Account on the machine").fill("visitor");
+  await expect(visitor.getByLabel(/The AI's public key/)).toBeHidden();
+  await visitor.getByLabel(/May ask to log in over SSH/).check();
+  await expect(visitor.getByLabel(/The AI's public key/)).toHaveValue(sshKey);
+  await visitor.getByLabel(/Minutes at most, for each time/).fill("60");
+  await visitor.getByLabel(/Only from these addresses/).fill("192.0.2.300");
   await page.getByRole("button", { name: "Review the changes" }).click();
-  await expect(page.locator("#ssh-kept")).toContainText("SSH entry for agent kept.");
-  await expect(page.locator("#changes li")).toHaveCount(1);
+  await expect(page.locator("#error")).toContainText("an address is written like");
+  await visitor.getByLabel(/Only from these addresses/).fill("192.0.2.10\n2001:db8::/64");
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#questions")).toContainText(`Build box may ask to log in as visitor, with the key ${fingerprint}.`);
+  await expect(save).toBeDisabled();
+  await page.getByLabel("It shows the same there").check();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 900 });
   await shot(page, "machine-rules-ssh");
   await save.click();
-  await expect(page).toHaveURL(`${ORIGIN}/machines/${host}`);
-  expect(JSON.parse(await policy()).serial).toBe(serial + 2);
-  expect(await entry()).toBe(before);
-  // Another account doesn't get it.
+  await expect(page).toHaveURL(`${ORIGIN}/machines/${m.answer.host}`);
+  const policy = JSON.parse((await call(m.token, "GET", "/policy")).policy.section);
+  expect(policy.accounts.visitor.ssh).toEqual({ key: sshKey, max_minutes: 60, from: ["192.0.2.10", "2001:db8::/64"] });
+  expect(policy.accounts.agent.ssh).toBeUndefined();
+  // The form reads back what it wrote.
   await page.getByRole("link", { name: "Change the rules" }).click();
-  await account.getByLabel("Account on the machine").fill("other");
   await page.getByRole("button", { name: "Review the changes" }).click();
-  await expect(page.locator("#changes")).toContainText("- accounts.agent.ssh");
-  await expect(page.locator("#changes")).not.toContainText("+ accounts.other.ssh");
-  await expect(page.locator("#ssh-kept")).toBeEmpty();
+  await expect(page.locator("#error")).toContainText("Nothing changed.");
   await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
 
   // A hostile one-off. Its text stays text, and the button is Keyholder's own.
@@ -407,6 +417,58 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await expect(page.locator("#outcome")).toContainText("Over: taken back, just now.");
   await expect(page.locator("#outcome")).toContainText("The folder's owner got 3 files that the AI made.");
   await shot(page, "folder-over");
+
+  // SSH access, from the AI's question to its end. The owner gives less time than was asked for.
+  const visit = await ai("POST", "/visits", { machine: "web", minutes: 60, reason: `find out why <b>it</b> is slow${" and slower".repeat(20)}` });
+  const doc = {
+    v: 1,
+    id: visit.id,
+    host: m.answer.host,
+    nonce: randomBytes(32).toString("hex"),
+    account: "visitor",
+    uid: 1002,
+    identity: policy.accounts.visitor.identity,
+    serial: policy.serial,
+    key: fingerprint,
+    from: policy.accounts.visitor.ssh.from,
+    minutes: 60,
+  };
+  await call(m.token, "POST", `/ssh/${visit.id}/visit`, { visit: JSON.stringify(doc) });
+  await page.getByRole("link", { name: "Now" }).click();
+  await page.getByRole("link", { name: /Build box asks for web/ }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/visits/${visit.id}`);
+  await expect(page.getByText("do anything the account visitor can do there")).toBeVisible();
+  for (const w of [1280, 390]) {
+    await page.setViewportSize({ width: w, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await shot(page, "visit-asked");
+  await page.getByLabel("Minutes, 60 at most").fill("61");
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page.locator("#error")).toContainText("from 1 to 60");
+  await page.getByLabel("Minutes, 60 at most").fill("30");
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page.locator("#outcome")).toContainText("Approved, waiting for the machine.");
+  const [work] = (await call(m.token, "GET", "/ssh/work")).work;
+  expect([work.order, work.minutes]).toEqual(["open", 30]);
+  await call(m.token, "POST", `/ssh/${visit.id}/start`, {});
+  await call(m.token, "POST", `/ssh/${visit.id}/report`, { state: "opened", host_keys: [sshKey], port: 22 });
+  expect((await ai("GET", `/visits/${visit.id}`)).state).toBe("open");
+  await page.getByRole("link", { name: "Now" }).click();
+  await expect(page.locator("#visits")).toContainText("open for 30 min more");
+  await shot(page, "now-visit");
+  await page.getByRole("button", { name: /Take back visitor on web/ }).click();
+  await expect(page.locator("#visits")).toContainText("being ended");
+  expect((await call(m.token, "GET", "/ssh/work")).work).toEqual([{ order: "end", id: visit.id }]);
+  await call(m.token, "POST", `/ssh/${visit.id}/report`, { state: "ended", why: "taken_back", programs_ended: 2 });
+  await page.goto(`${ORIGIN}/visits/${visit.id}`);
+  await expect(page.locator("#outcome")).toContainText("Over: taken back, just now.");
+  await shot(page, "visit-over");
+  await page.getByRole("link", { name: "What it did there" }).click();
+  await expect(page.locator("#one-visit")).toContainText("visitor on web");
+  await shot(page, "visit-timeline");
+  await page.goto(`${ORIGIN}/folders/${lent}`);
 
   // What changed in it comes from the machine, for one signature.
   await page.getByRole("link", { name: "Show what changed" }).click();

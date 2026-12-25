@@ -1,8 +1,8 @@
-<fieldset class="kh-rule" data-row="grant" data-tasks="{{ g.tasks }}"{% if !g.ssh.is_empty() %} data-ssh="{{ g.ssh }}" data-ssh-account="{{ g.account }}" data-ssh-identity="{{ g.identity }}"{% endif %}>
+<fieldset class="kh-rule" data-row="grant" data-tasks="{{ g.tasks }}">
   <div class="kh-form-grid">
     <label class="kh-field"><span class="kh-legend">Account on the machine</span><input data-f="account" type="text" class="kh-mono" maxlength="32" autocapitalize="off" spellcheck="false" value="{{ g.account }}" placeholder="agent"></label>
     <label class="kh-field"><span class="kh-legend">Belongs to</span><select data-f="identity">
-      {% for n in identities %}<option value="{{ n.0 }}"{% if n.0 == g.identity %} selected{% endif %}>{{ n.1 }}</option>{% endfor %}
+      {% for n in identities %}<option value="{{ n.id }}" data-ssh-key="{{ n.ssh_key }}"{% if n.id == g.identity %} selected{% endif %}>{{ n.name }}</option>{% endfor %}
     </select></label>
   </div>
   <div class="kh-stack">
@@ -15,6 +15,17 @@
     <p class="kh-muted kh-small">With everything in them. The machine never lends system folders or a whole home folder.</p>
     <div class="kh-stack" data-f="folders">{% for d in g.folders %}{% include "rules_folder.html" %}{% endfor %}</div>
     <div class="kh-row"><button type="button" class="kh-btn kh-btn--small" data-add="folder">Add a folder</button></div>
+  </div>
+  <div class="kh-stack">
+    <span class="kh-legend">SSH</span>
+    <label class="kh-check"><input data-f="ssh" type="checkbox"{% if g.ssh.on %} checked{% endif %}><span>May ask to log in over SSH<small>For the time you give, with a key that never leaves the AI's machine. The account is then only for that: whatever else runs under it is ended.</small></span></label>
+    <div class="kh-stack" data-f="ssh-parts"{% if !g.ssh.on %} hidden{% endif %}>
+      <label class="kh-field"><span class="kh-legend">The AI's public key, as <code>kh ssh key</code> shows it</span><input data-f="ssh-key" type="text" class="kh-mono" maxlength="1024" autocapitalize="off" spellcheck="false" value="{{ g.ssh.key }}" placeholder="ssh-ed25519 AAAA…"></label>
+      <label class="kh-field"><span class="kh-legend">Minutes at most, for each time</span><input data-f="ssh-minutes" type="number" step="1" min="1" max="1440" value="{{ g.ssh.minutes }}"></label>
+      <label class="kh-field"><span class="kh-legend">Only from these addresses, one per line. Empty means from anywhere</span><textarea data-f="ssh-from" rows="2" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="192.0.2.10&#10;2001:db8::/64">
+{{ g.ssh.from }}</textarea></label>
+      <p class="kh-muted kh-small">After you accept these rules at the machine, run <code>sudo kh-hostd ssh setup</code> there once.</p>
+    </div>
   </div>
   <div class="kh-row"><button type="button" class="kh-btn kh-btn--small kh-btn--quiet" data-drop>Remove this account</button></div>
 </fieldset>

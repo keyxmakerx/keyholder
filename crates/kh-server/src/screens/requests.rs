@@ -16,7 +16,7 @@ use super::destination::{DestinationForm, address_warnings, brokerable};
 use super::now::Ask;
 use super::query::{self, FolderRow, RequestCard};
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
-use super::{folders, root_query};
+use super::{folders, root_query, visits};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
 use crate::web::error::{AppError, AppResult};
@@ -100,7 +100,14 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
             Decided::for_folder(r, now),
         )
     });
-    let mut decided: Vec<(i64, Decided)> = keys.chain(runs).chain(lent).collect();
+    let visits = visits::decided(pool, since).await?;
+    let visits = visits.iter().map(|r| {
+        (
+            r.decided_at.unwrap_or(r.created_at),
+            Decided::for_visit(r, now),
+        )
+    });
+    let mut decided: Vec<(i64, Decided)> = keys.chain(runs).chain(lent).chain(visits).collect();
     decided.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let decided = decided.into_iter().map(|(_, d)| d).collect();
     page(&ListPage {

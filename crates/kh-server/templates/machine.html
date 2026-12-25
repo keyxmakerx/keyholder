@@ -47,7 +47,9 @@
     <div>
       <dt><code>{{ a.account }}</code></dt>
       <dd>{{ a.identity }}: {% if a.tasks.is_empty() %}no tasks{% else %}{{ a.tasks }}{% endif %}{% if a.one_off %} <span class="kh-muted">It may also ask for one-off commands.</span>{% endif %}
-        {% if !a.folders.is_empty() %}<ul class="kh-args">{% for f in a.folders %}<li><code>{{ f.0 }}</code> <span class="kh-muted">{{ f.1 }}</span></li>{% endfor %}</ul>{% endif %}</dd>
+        {% if !a.folders.is_empty() %}<ul class="kh-args">{% for f in a.folders %}<li><code>{{ f.0 }}</code> <span class="kh-muted">{{ f.1 }}</span></li>{% endfor %}</ul>{% endif %}
+        {% if let Some(s) = a.ssh %}<p>It may ask to log in over SSH. <span class="kh-muted">{{ s.how }}. Key <code>{{ s.fingerprint }}</code></span></p>
+        {% if s.old_key %}<p class="kh-flag">This AI made a new key since, so it is refused. If that was you, put the new key in the rules.</p>{% endif %}{% endif %}</dd>
     </div>
     {% endfor %}
   </dl>
@@ -70,6 +72,8 @@
   {% endif %}
   <div class="kh-row"><a class="kh-btn" href="/machines/{{ m.id }}/rules">Change the rules</a></div>
 </section>
+
+{% include "visits_open.html" %}
 
 <section class="kh-stack" aria-labelledby="asked-h">
   <h2 id="asked-h" class="kh-eyebrow">What the AIs asked for</h2>
