@@ -109,8 +109,8 @@ pub enum Stop {
     X32,
     /// A process is older than the recording.
     #[error(
-        "process {pid} of {account} is from before everything was recorded, so what it does isn't. End it, or \
-         restart the machine"
+        "process {pid} of {account} is from before everything was recorded, so what it does isn't. To end all that \
+         {account} runs: loginctl terminate-user {account}. Or restart the machine"
     )]
     OldProcess {
         /// The account.

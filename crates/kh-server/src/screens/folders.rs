@@ -2,9 +2,10 @@
 //! reason, labelled as its claim. The same page follows the loan until it is over. Decision 0004.
 
 use askama::Template;
+use axum::Form;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use kh_core::activity::{Change, NO_TEXT};
+use kh_core::activity::{Change, NO_TEXT, Recording};
 use kh_core::id::FolderLoanId;
 use kh_core::root::folder::{FolderDoc, Listed};
 use kh_core::root::shown::{has_lookalike_risk, shown};
@@ -12,6 +13,7 @@ use sqlx::SqlitePool;
 use std::time::{Duration, Instant};
 
 use super::now::Ask;
+use super::removed::From;
 use super::requests::{Decided, Fact, Flag, state_words};
 use super::{chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
@@ -538,6 +540,8 @@ struct CardPage {
     outcome: Option<String>,
     /// What the end of the loan came to.
     counts: Vec<String>,
+    /// The account, if a program from before the recording keeps folders there closed.
+    old_program: Option<String>,
     take_back: bool,
     /// Whether the machine can say what changed in it.
     changes: bool,
@@ -605,6 +609,17 @@ pub async fn card(
     .await?;
     let left = r.created_at + kh_lend::ROOT_TTL_MS - now;
     let clock = fmt::clock(r.created_at, offset);
+    let old_program = if r.loan.as_deref() == Some("closed") && !r.is_recalled(now) {
+        let state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM host_recording WHERE host_id = ?")
+                .bind(&r.host_id)
+                .fetch_optional(pool)
+                .await?;
+        let is_old = state.as_deref() == Some(Recording::OldProcess.as_str());
+        doc.as_ref().filter(|_| is_old).map(|d| d.account.clone())
+    } else {
+        None
+    };
     let mut outcome = how(&r, now);
     if let Some(first) = outcome.get(..1).map(str::to_uppercase) {
         outcome.replace_range(..1, &first);
@@ -646,6 +661,7 @@ pub async fn card(
         },
         outcome: (!pending).then_some(outcome),
         counts: counts.as_ref().map(counted).unwrap_or_default(),
+        old_program,
         take_back: r.is_out() && !r.machine_removed && !r.is_recalled(now),
         changes: r.has_changes(),
         flags: match &doc {
@@ -824,12 +840,13 @@ pub async fn take_back(
     State(app): State<AppState>,
     s: Session,
     Path(id): Path<String>,
+    Form(from): Form<From>,
 ) -> AppResult<Response> {
     let person = require_person(&s)?;
     let id = FolderLoanId::parse(&id).map_err(|_| AppError::NotFound)?;
     match lending(&app)?.folder_take_back(id, person).await {
         // It ended by itself meanwhile, which is as good.
-        Ok(()) | Err(kh_lend::LendError::NotFound) => Ok(see_other("/")),
+        Ok(()) | Err(kh_lend::LendError::NotFound) => Ok(see_other(from.href())),
         Err(e) => Err(app_error(e)),
     }
 }

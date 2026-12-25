@@ -17,6 +17,7 @@ use super::stepup::{self, StepUpCtx};
 use crate::alerts::ChannelView;
 use crate::db::settings;
 use crate::events::{Actor, PersonId, ev};
+use crate::screens::removed::StillOut;
 use crate::util::{b64url, random_bytes, sha256};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::{self, Kind, Session};
@@ -450,6 +451,8 @@ struct SettingsPage {
     require_uv: bool,
     /// The nicknames of passkeys that were there before this person last got back in through recovery.
     before_recovery: Vec<String>,
+    /// What this person's removed passkeys lent.
+    still_out: StillOut,
     /// How many browsers this person is logged in on, this one included.
     sessions: i64,
     channels: Vec<ChannelView>,
@@ -532,6 +535,7 @@ async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Res
         can_add_channel: app.alert_key.is_some(),
         owner: me.role == "owner",
         name: me.display_name,
+        still_out: StillOut::load(app.store.pool(), person).await?,
         before_recovery: before_recovery(&app, person, &passkeys).await?,
         sessions: session::count_for_person(app.store.pool(), person).await?,
         passkeys,

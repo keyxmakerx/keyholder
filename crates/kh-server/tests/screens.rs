@@ -174,6 +174,31 @@ async fn the_screens_from_request_to_shut_down() {
     at(&now, "2 of 2 uses left");
     assert!(!now.contains(r#"aria-label="1 waiting""#));
 
+    // Settings lists it once the passkey that approved it is removed, also if that passkey removed itself.
+    let phone = owner.add_passkey(&s.base, "Phone").await.unwrap();
+    let old: String = sqlx::query_scalar("SELECT id FROM passkeys WHERE nickname <> 'Phone'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    owner.passkey = phone;
+    owner
+        .step_up("passkey.remove", Some(&old), json!({}), None)
+        .await
+        .unwrap()
+        .1
+        .ok_json()
+        .unwrap();
+    let settings = page(&mut owner, "/settings").await;
+    at(&settings, r#"id="removed-lent""#);
+    at(&settings, &format!(r#"data-loan="{loan}""#));
+    let counted: (i64, i64) = sqlx::query_as(
+        "SELECT data ->> 'loans_out', data ->> 'folders_out' FROM events WHERE kind = 'auth.passkey_removed'",
+    )
+    .fetch_one(s.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(counted, (1, 0));
+
     // Take it back from Now: a plain form, no passkey.
     let r = owner
         .browser

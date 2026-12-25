@@ -12,6 +12,13 @@
 <div class="kh-panel" id="outcome">
   <p>{{ o }}</p>
   {% for l in counts %}<p>{{ l }}</p>{% endfor %}
+  {% if let Some(a) = old_program %}
+  <div class="kh-flag" id="old-program">
+    <p>A program from before the recording began keeps every lent folder on {{ machine }} closed, because nobody can say what it does. It is often left over from an SSH login of an AI's account. This ends everything that <code>{{ a }}</code> runs there, and the folder opens again by itself:</p>
+    <pre><code>sudo loginctl terminate-user {{ a }}</code></pre>
+    <p>If it stays closed, it is another account's program. <code>sudo kh-hostd doctor</code> names it.</p>
+  </div>
+  {% endif %}
   {% if take_back %}
   <form method="post" action="/folders/{{ id }}/take-back">
     <input type="hidden" name="_csrf" value="{{ c.csrf }}">

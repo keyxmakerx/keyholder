@@ -102,6 +102,9 @@ enum Next {
 
 /// A program's arguments, its own name first, with the known secret shapes removed. An argument with spaces in it is
 /// taken as a shell's command line, as after `sh -c`.
+///
+/// What `echo` and `printf` write goes altogether. A shell has both built in, so one that starts as a program of its own
+/// is rare, and nothing here says that its text goes to `sudo -S`, as in `/bin/echo x | sudo -S ls`.
 #[must_use]
 pub fn redact_args(args: &[String]) -> Vec<String> {
     let mut args = args.iter();
@@ -112,6 +115,10 @@ pub fn redact_args(args: &[String]) -> Vec<String> {
     let mut out = vec![command_line(name)];
     let mut next = Next::Plain;
     for a in args {
+        if tool.echoes() {
+            out.push(MARK.to_owned());
+            break;
+        }
         let a = &sql::passwords(&json(a));
         let took = takes(&mut tool, a, next);
         let (text, after) =
@@ -678,6 +685,7 @@ mod tests {
                 "docker exec -u root db mysql -uroot -p[redacted]",
             ),
             ("ls -a dir", "ls -a dir"),
+            ("busybox ls -a", "busybox ls -a"),
             ("sudo -u sam mkdir -p /srv/x", "sudo -u sam mkdir -p /srv/x"),
             ("sudo mysql git -ppw", "sudo mysql git -p[redacted]"),
             (
@@ -722,6 +730,24 @@ mod tests {
             assert_eq!(args(&words), want.replace(' ', " | "));
             // The same as typed into a shell.
             assert_eq!(args(&["sh", "-c", a]), format!("sh | -c | {want}"));
+        }
+    }
+
+    #[test]
+    fn what_an_echo_of_its_own_writes_goes() {
+        for (a, want) in [
+            (&["/bin/echo", "-n", "pw"][..], "/bin/echo | [redacted]"),
+            (&["printf", "%s", "p w"], "printf | [redacted]"),
+            (
+                &["env", "A=b", "echo", "pw"],
+                "env | A=b | echo | [redacted]",
+            ),
+            (&["busybox", "echo", "pw"], "busybox | echo | [redacted]"),
+            (&["echo"], "echo"),
+            (&["sh", "-c", "echo hi"], "sh | -c | echo hi"),
+            (&["grep", "echo", "f"], "grep | echo | f"),
+        ] {
+            assert_eq!(args(a), want);
         }
     }
 
