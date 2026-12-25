@@ -9,22 +9,22 @@
 
 use super::Recorder;
 use super::log::now_ms;
-use super::parse::{Event, Item, KEY_FILE, Role, Use};
-use super::rules::{Rule, for_folder};
+use super::parse::{Event, Item, KEY_FILE, KEY_TRY, Role, Use};
+use super::rules::{Rule, for_folder, for_tries};
 use super::{Account, Stop};
 use crate::folders::keeper::Watch;
 use crate::folders::walk::{Entry, Names, Order, WalkError, open_real, walk};
 use crate::folders::{private, raise_limit};
 use crate::program::hex;
 use crate::records;
-use kh_core::activity::{Answer, FileAction};
+use kh_core::activity::{Answer, FileAction, Refused};
 use kh_core::id::FolderLoanId;
 use kh_core::root::folder::{FolderDoc, is_secret_name, is_secret_text};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags, openat2, statx};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
@@ -106,6 +106,9 @@ pub struct Deed {
     pub euid: u32,
     /// Whether something was too long to keep whole.
     pub cut: bool,
+    /// Why it didn't work, if it was only tried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
 }
 
 /// What a file held.
@@ -274,6 +277,12 @@ struct State {
     names: HashMap<u64, (u64, OsString)>,
     /// The lent folder's own number.
     top: u64,
+    /// Its file system, as major and minor number.
+    dev: (u32, u32),
+    /// Where the account finds it.
+    place: Option<PathBuf>,
+    /// The numbers of the files and folders that the loan leaves out, with everything in them.
+    closed: HashSet<u64>,
     pending: BTreeMap<PathBuf, Pending>,
     /// Folders and files with a new name, which the index doesn't have yet.
     moves: VecDeque<(u64, PathBuf, PathBuf)>,
@@ -394,6 +403,51 @@ fn split_end(name: &[u8]) -> &[u8] {
     &name[..end]
 }
 
+fn deed(
+    e: &Event,
+    loan: FolderLoanId,
+    (action, path, to): (FileAction, PathBuf, Option<PathBuf>),
+) -> Deed {
+    Deed {
+        at: e.at,
+        serial: e.serial,
+        loan,
+        action,
+        path: path.to_string_lossy().into_owned(),
+        to: to.map(|t| t.to_string_lossy().into_owned()),
+        program: e.exe.clone(),
+        pid: e.pid,
+        ppid: e.ppid,
+        auid: e.auid,
+        uid: e.uid,
+        euid: e.euid,
+        cut: e.cut,
+        refused: None,
+    }
+}
+
+/// The whole path of a name as the program meant it, without `.` and `..`. `None` if the folder that it begins at can't
+/// be told any more.
+fn meant(e: &Event, name: &Path) -> Option<PathBuf> {
+    let from = match e.from {
+        _ if name.is_absolute() => PathBuf::new(),
+        // The process may be gone by now, or the handle closed.
+        Some(fd) => fs::read_link(format!("/proc/{}/fd/{fd}", e.pid)).ok()?,
+        None => PathBuf::from(&e.cwd),
+    };
+    let mut to = PathBuf::new();
+    for c in from.join(name).components() {
+        match c {
+            Component::ParentDir => {
+                to.pop();
+            }
+            Component::CurDir => {}
+            c => to.push(c),
+        }
+    }
+    Some(to)
+}
+
 /// The last part of a name, behind the rest of it.
 fn split(name: &[u8]) -> (&[u8], &[u8]) {
     let name = split_end(name);
@@ -435,6 +489,59 @@ impl State {
             .or_else(|| parents().find(|p| !dir.is_empty() && split_end(&p.name) == dir))
             .or_else(|| parents().next())?;
         Some((p.inode, name))
+    }
+
+    /// What a refused try was about, if it was in the lent folder at `own`. It changes nothing here.
+    fn tried(&self, e: &Event, own: &str) -> Option<(FileAction, PathBuf, Refused)> {
+        let here = |i: &&Item| i.inode != 0 && i.dev == self.dev;
+        let at = |inode| climb(&self.names, self.top, inode);
+        let refused = |path: &Path| {
+            let known = |p: &Path| self.index.get(p).map(|n| n.inode);
+            let mut way = path.ancestors().filter_map(known);
+            if way.any(|n| self.closed.contains(&n)) {
+                Refused::LeftOut
+            } else {
+                Refused::NoAccess
+            }
+        };
+        let Some(i) = e.items.iter().rev().find(|i| i.role != Role::Parent) else {
+            // One that would be new. The kernel names only the folder.
+            let mut path = e.items.iter().rev().find(here).and_then(|i| at(i.inode))?;
+            if path.as_os_str().is_empty() {
+                path.push(".");
+            }
+            let why = refused(&path);
+            path.push("");
+            return Some((FileAction::Created, path, why));
+        };
+        let action = match e.use_ {
+            Use::Read => FileAction::Read,
+            _ if i.role == Role::Created => FileAction::Created,
+            _ => FileAction::Written,
+        };
+        if let Some(path) = Some(i).filter(here).and_then(|i| at(i.inode)) {
+            let why = refused(&path);
+            return Some((action, path, why));
+        }
+        let name = Path::new(OsStr::from_bytes(&i.name));
+        // The kernel got as far as the folder.
+        let up = e.items.iter().find(|p| p.role == Role::Parent && here(p));
+        if let (Some(up), Some(last)) = (up, name.file_name())
+            && let Some(dir) = at(up.inode)
+        {
+            let path = dir.join(last);
+            let why = refused(&path);
+            return Some((action, path, why));
+        }
+        // The kernel stopped at a folder on the way. It says neither which nor where, so the name has to do, and only
+        // counts if it leads through one that the loan leaves out.
+        let whole = meant(e, name)?;
+        let path = [self.place.as_deref(), Some(Path::new(own))]
+            .into_iter()
+            .flatten()
+            .find_map(|top| whole.strip_prefix(top).ok())?;
+        let why = refused(path);
+        (why == Refused::LeftOut).then(|| (action, path.to_owned(), why))
     }
 
     fn wait(&mut self, path: PathBuf, program: &str, wrote: bool) {
@@ -1241,12 +1348,42 @@ impl Files {
                 )));
             }
             out.extend(rules);
+            // The same for all folders of an account.
+            for r in for_tries(l.kept.uid) {
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
         }
         Ok(out)
     }
 
+    /// Reads one refused try to open a file, which can be anywhere. Only those in a folder that is lent to the account
+    /// count. This is on the thread that must keep up with the kernel.
+    fn tried(&self, e: &Event) -> Vec<Deed> {
+        let all: Vec<Arc<Lent>> = lock(&self.lent)
+            .values()
+            .filter(|l| l.kept.uid == e.uid || l.kept.uid == e.auid)
+            .cloned()
+            .collect();
+        for l in all {
+            let Some((action, path, refused)) = lock(&l.state).tried(e, &l.kept.path) else {
+                continue;
+            };
+            let d = deed(e, l.id, (action, path, None));
+            return vec![Deed {
+                refused: Some(refused),
+                ..d
+            }];
+        }
+        Vec::new()
+    }
+
     /// Reads one event about a lent folder. This is on the thread that must keep up with the kernel.
     pub(super) fn heard(&self, e: &Event) -> Vec<Deed> {
+        if e.key == KEY_TRY {
+            return self.tried(e);
+        }
         let id = e
             .key
             .strip_prefix(KEY_FILE)
@@ -1260,23 +1397,7 @@ impl Files {
         } else {
             State::default().read(e, &PathBuf::new)
         };
-        seen.into_iter()
-            .map(|(action, path, to)| Deed {
-                at: e.at,
-                serial: e.serial,
-                loan,
-                action,
-                path: path.to_string_lossy().into_owned(),
-                to: to.map(|t| t.to_string_lossy().into_owned()),
-                program: e.exe.clone(),
-                pid: e.pid,
-                ppid: e.ppid,
-                auid: e.auid,
-                uid: e.uid,
-                euid: e.euid,
-                cut: e.cut,
-            })
-            .collect()
+        seen.into_iter().map(|x| deed(e, loan, x)).collect()
     }
 
     /// What the names in this event begin with: the folder's own path, or the place where the account sees it.
@@ -1359,10 +1480,12 @@ impl Files {
     /// Takes up a loan, with what is on the disk about it.
     fn take_up(&self, id: FolderLoanId, kept: Kept, top: OwnedFd) -> io::Result<(Arc<Lent>, bool)> {
         let secret = self.recorder()?.names_left_out();
+        let s = statx(&top, "", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS)?;
         let l = Lent {
             id,
             state: Mutex::new(State {
                 top: kept.inode,
+                dev: (s.stx_dev_major, s.stx_dev_minor),
                 ..State::default()
             }),
             kept,
@@ -1496,6 +1619,14 @@ impl Watch for Files {
         self.begin(&l, known, doc.files).inspect_err(|_| {
             lock(&self.lent).remove(&doc.id);
         })
+    }
+
+    fn leaves_out(&self, id: FolderLoanId, place: &Path, inodes: HashSet<u64>) {
+        if let Some(l) = self.get(id) {
+            let mut s = lock(&l.state);
+            s.place = Some(place.to_owned());
+            s.closed = inodes;
+        }
     }
 
     fn settle(&self, id: FolderLoanId) -> io::Result<()> {
@@ -1787,6 +1918,70 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_try_counts_only_if_it_was_in_the_folder() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("top/sub/.ssh")).unwrap();
+        let l = begun(d.path(), &[(".env", "x"), ("plain", "x")]);
+        let (own, inside) = (d.path().join("top"), d.path().join("top/sub"));
+        let own = own.to_str().unwrap();
+        let mut s = lock(&l.state);
+        s.dev = (8, 1);
+        s.place = Some("/run/keyholder/ai/top".into());
+        let of = |s: &State, p: &str| s.index[Path::new(p)].inode;
+        let (env, plain, ssh) = (of(&s, ".env"), of(&s, "plain"), of(&s, "sub/.ssh"));
+        s.closed = [env, ssh].into();
+        let item = |name: &str, inode, minor| Item {
+            role: Role::Normal,
+            name: name.into(),
+            inode,
+            dev: (8, minor),
+            folder: false,
+        };
+        let try_ = |s: &State, i: Item, cwd: &str, from| {
+            let e = Event {
+                items: vec![i],
+                cwd: cwd.to_owned(),
+                pid: std::process::id(),
+                use_: Use::Read,
+                from,
+                ..Event::default()
+            };
+            let got = s.tried(&e, own);
+            got.map(|(_, p, r)| (p.to_str().unwrap().to_owned(), r))
+        };
+        let out = |p: &str| Some((p.to_owned(), Refused::LeftOut));
+        assert_eq!(try_(&s, item("x", env, 1), "/", None), out(".env"));
+        let no = Some(("plain".to_owned(), Refused::NoAccess));
+        assert_eq!(try_(&s, item("x", plain, 1), "/", None), no);
+        // The same number on another disk is another file.
+        assert_eq!(try_(&s, item("x", env, 2), "/", None), None);
+        // Where the kernel stopped on the way, the name decides, from wherever it begins.
+        let key = out("sub/.ssh/id");
+        let abs = "/run/keyholder/ai/top/plain/../sub/.ssh/id";
+        assert_eq!(try_(&s, item(abs, 0, 0), "/", None), key);
+        assert_eq!(
+            try_(&s, item(".ssh/id", 0, 0), inside.to_str().unwrap(), None),
+            key
+        );
+        let dir = File::open(&inside).unwrap();
+        let fd = Some(std::os::fd::AsRawFd::as_raw_fd(&dir));
+        assert_eq!(try_(&s, item(".ssh/id", 0, 0), "/", fd), key);
+        assert_eq!(try_(&s, item(".ssh/id", 0, 0), "/", Some(9999)), None);
+        assert_eq!(try_(&s, item(".ssh/id", 0, 0), "/home/ai", None), None);
+        assert_eq!(try_(&s, item("sub/none/x", 0, 0), own, None), None);
+        // A new file: only its folder is known.
+        let up = |inode| Item {
+            role: Role::Parent,
+            ..item("x/", inode, 1)
+        };
+        let no = |p: &str| Some((p.to_owned(), Refused::NoAccess));
+        let sub = of(&s, "sub");
+        assert_eq!(try_(&s, up(sub), "/", None), no("sub/"));
+        assert_eq!(try_(&s, up(s.top), "/", None), no("./"));
+        assert_eq!(try_(&s, up(ssh), "/", None), out("sub/.ssh/"));
+    }
+
+    #[test]
     fn renames_without_end_are_given_up() {
         let d = tempfile::tempdir().unwrap();
         let l = begun(d.path(), &[("a", "1")]);
@@ -1798,6 +1993,7 @@ mod tests {
                 role,
                 name: name.into(),
                 inode,
+                dev: (0, 0),
                 folder: false,
             };
             for i in 0..MAX_MOVES + 5 {

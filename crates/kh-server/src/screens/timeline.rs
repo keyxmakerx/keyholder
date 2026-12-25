@@ -348,12 +348,13 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
         cut: bool,
         as_root: bool,
         login: Option<String>,
+        refused: Option<String>,
         folder: String,
         machine: String,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT f.id, f.at, f.times, f.account, f.loan_id, f.action, f.path, f.new_path, f.program, f.size, f.cut,
-                f.as_root, f.login, r.path AS folder, h.name AS machine
+                f.as_root, f.login, f.refused, r.path AS folder, h.name AS machine
            FROM activity_files f JOIN hosts h ON h.id = f.host_id JOIN folder_requests r ON r.id = f.loan_id
           WHERE f.identity_id = ?1 AND f.at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR f.host_id = ?4)
           ORDER BY f.at DESC, f.id DESC LIMIT ?5",
@@ -367,6 +368,12 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
     .await?;
     for r in rows {
         let what = match (r.action.as_str(), &r.account) {
+            _ if r.refused.as_deref() == Some("left_out") => {
+                "Tried to open a file that was left out of the loan, and didn't get it"
+            }
+            ("read", _) if r.refused.is_some() => "Tried to read a file, and was refused",
+            ("created", _) if r.refused.is_some() => "Tried to make a file here, and was refused",
+            _ if r.refused.is_some() => "Tried to change a file, and was refused",
             ("unchecked", _) if r.path.is_empty() => {
                 "The folder couldn't be looked at wholly when the loan ended, so some changes there may not be known"
             }

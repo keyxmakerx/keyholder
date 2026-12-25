@@ -304,6 +304,30 @@ pub struct Touched {
     pub root: bool,
     /// As in [`Ran`].
     pub login: Option<String>,
+    /// If it was only tried, why it didn't work. Then `action` is what the program wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+}
+
+/// Why a file couldn't be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refused {
+    /// The account has no right to do that with it.
+    NoAccess,
+    /// The loan left it out, such as one that looks like a secret.
+    LeftOut,
+}
+
+impl Refused {
+    /// The word for it in the API and the database.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoAccess => "no_access",
+            Self::LeftOut => "left_out",
+        }
+    }
 }
 
 impl Touched {
@@ -331,6 +355,7 @@ impl Touched {
             == (o.loan, o.action, &o.path, &o.to, &o.program)
             && (&self.account, self.cut, self.root, &self.login)
                 == (&o.account, o.cut, o.root, &o.login)
+            && self.refused == o.refused
     }
 }
 
@@ -419,6 +444,14 @@ impl Batch {
             bad(
                 (f.action == FileAction::Renamed) == f.to.is_some(),
                 "only a renamed file has another name",
+            )?;
+            bad(
+                f.refused.is_none()
+                    || matches!(
+                        f.action,
+                        FileAction::Read | FileAction::Created | FileAction::Written
+                    ),
+                "only opening can be refused",
             )?;
             f.account.as_deref().map_or(Ok(()), name)?;
             f.login.as_deref().map_or(Ok(()), name)?;
@@ -621,6 +654,7 @@ mod tests {
                 cut: false,
                 root: false,
                 login: None,
+                refused: None,
             }
             .fit()
         };

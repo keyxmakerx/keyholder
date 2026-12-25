@@ -8,7 +8,7 @@
 mod common;
 
 use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir};
-use kh_core::activity::{self, FileAction, Recording, Touched};
+use kh_core::activity::{self, FileAction, Recording, Refused, Touched};
 use kh_core::id::{FolderLoanId, IdentityId};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::folders::keeper::Watch;
@@ -146,6 +146,72 @@ fn rows(r: &Recorder) -> Vec<Touched> {
         all.extend(b.files);
     }
     all
+}
+
+/// Tries that the kernel refuses, with rights as a loan sets them.
+fn refused_tries(r: &Recorder, files: &Files) {
+    use FileAction::{Created, Read, Written};
+    let site = tempfile::Builder::new()
+        .prefix("kh-lent-")
+        .tempdir_in("/srv")
+        .unwrap();
+    let at = |p: &str| site.path().join(p);
+    let mode = |p: &str, m| fs::set_permissions(at(p), Permissions::from_mode(m)).unwrap();
+    fs::create_dir_all(at("sub/.ssh/deep")).unwrap();
+    fs::create_dir(at("fixed")).unwrap();
+    for (p, m) in [("", 0o755), ("sub", 0o755), ("fixed", 0o755)] {
+        mode(p, m);
+    }
+    for p in [".env", "plain", "sub/.ssh/id", "sub/.ssh/deep/key"] {
+        fs::write(at(p), "x").unwrap();
+    }
+    for (p, m) in [(".env", 0o600), ("plain", 0o600), ("sub/.ssh", 0o700)] {
+        mode(p, m);
+    }
+    let doc = lent(site.path(), 4);
+    let top = open_real(&doc.path).unwrap();
+    files.watch(&doc, &top).unwrap();
+    let inode = |p: &str| fs::metadata(at(p)).unwrap().ino();
+    let closed = [".env", "sub/.ssh", "sub/.ssh/id", "sub/.ssh/deep"].map(inode);
+    files.leaves_out(doc.id, Path::new("/nowhere"), closed.into());
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!(
+                "cd {}/sub; exec 2> /dev/null; cat ../.env ../.env; echo x >> ../.env; cat .ssh/id; \
+                 cat ../fixed/../sub/.ssh/deep/key; ls .ssh; cat ../plain; echo x > ../fixed/new; cat ../none; \
+                 cat /etc/shadow; cat /root/.ssh/id; true",
+                doc.path
+            ),
+        ])
+        .uid(AGENT.1)
+        .gid(AGENT.1)
+        .status()
+        .unwrap();
+    files.settle(doc.id).unwrap();
+    let all = rows(r);
+    let mut got: Vec<_> = all
+        .iter()
+        .filter(|t| t.refused.is_some())
+        .map(|t| (t.path.as_str(), t.action, t.refused.unwrap(), t.times))
+        .collect();
+    got.sort_by_key(|g| (g.0, g.1.as_str()));
+    let out = Refused::LeftOut;
+    assert_eq!(
+        got,
+        [
+            (".env", Read, out, 2),
+            (".env", Written, out, 1),
+            ("fixed/", Created, Refused::NoAccess, 1),
+            ("plain", Read, Refused::NoAccess, 1),
+            ("sub/.ssh", Read, out, 1),
+            ("sub/.ssh/deep/key", Read, out, 1),
+            ("sub/.ssh/id", Read, out, 1),
+        ],
+        "{all:#?}"
+    );
+    assert!(all.iter().all(|t| t.account.as_deref() == Some("nobody")));
+    files.unwatch(doc.id).unwrap();
 }
 
 fn in_a_lent_folder(r: &Recorder, files: &Files, log: &Path) {
@@ -474,6 +540,7 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     assert_eq!(r.unsent(host(1)).unwrap(), None);
 
     in_a_lent_folder(&r, &files, &places.log);
+    refused_tries(&r, &files);
 
     a_test_program_that_hangs(&r, &trust, &runner);
 

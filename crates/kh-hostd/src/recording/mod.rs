@@ -24,7 +24,7 @@ use kh_core::activity::{Answer, Batch, Recording};
 use kh_core::id::{FolderLoanId, HostId};
 use log::{Line, now_ms};
 use outbox::Outbox;
-use parse::{Assembler, CONFIG_CHANGE, Event, KEY_FILE};
+use parse::{Assembler, CONFIG_CHANGE, Event, KEY_FILE, KEY_TRY};
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -1012,7 +1012,7 @@ fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>, files: &Files)
         if let Some(e) = event
             && !was_probe(&e, shared)
         {
-            let r = if e.key.starts_with(KEY_FILE) {
+            let r = if e.key.starts_with(KEY_FILE) || e.key == KEY_TRY {
                 let deeds = files.heard(&e);
                 let mut log = lock();
                 deeds.iter().try_for_each(|d| log.file(d))

@@ -3,7 +3,7 @@
 
 use kh_core::activity::{Batch, FileAction, Ran, Touched};
 use kh_core::id::FolderLoanId;
-use kh_hostd::recording::parse::{Assembler, KEY_COMMAND, KEY_FILE};
+use kh_hostd::recording::parse::{Assembler, KEY_COMMAND, KEY_FILE, KEY_TRY};
 use kh_hostd::recording::rules::Rule;
 use libfuzzer_sys::fuzz_target;
 use std::fmt::Write;
@@ -18,8 +18,8 @@ fuzz_target!(|data: (Vec<(u16, Vec<u8>)>, Vec<String>)| {
     for (kind, body) in &records {
         let _ = Rule::listed(body);
         // Mostly the types and the stamp that get past the first check.
-        let key = [KEY_COMMAND, KEY_FILE][usize::from(kind % 2)];
-        let kind = [CALL, 1307, ARGUMENTS, END, 1336, 1302, 1337, *kind][usize::from(kind / 2 % 8)];
+        let key = [KEY_COMMAND, KEY_FILE, KEY_TRY][usize::from(kind % 3)];
+        let kind = [CALL, 1307, ARGUMENTS, END, 1336, 1302, 1337, *kind][usize::from(kind / 3 % 8)];
         let mut text = format!("audit(1.000:{}): key=\"{key}\" ", body.len() % 3).into_bytes();
         text.extend(body);
         for t in [body, &text] {
@@ -86,6 +86,7 @@ fuzz_target!(|data: (Vec<(u16, Vec<u8>)>, Vec<String>)| {
                     cut: false,
                     root: false,
                     login: None,
+                    refused: None,
                 }
                 .fit()
             })

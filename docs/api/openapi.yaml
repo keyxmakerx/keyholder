@@ -1445,6 +1445,12 @@ components:
                 minLength: 1
                 maxLength: 64
                 description: The other added account that its login names, if there is one.
+              refused:
+                type: string
+                enum: [no_access, left_out]
+                description: >-
+                  Only if opening it was tried and refused. `action` is then what the program wanted, and `left_out` is
+                  a file that the loan leaves out.
         more_files: { type: integer, minimum: 0, description: How many uses of files are only in the machine's own record. }
         record_sha256:
           type: string

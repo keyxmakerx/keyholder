@@ -297,7 +297,12 @@ async fn recorded(State(app): State<AppState>, m: Machine, Body(b): Body<Batch>)
         .await
         .map_err(internal)?
     {
-        Taken::Yes => Ok(ok(json!({}))),
+        Taken::Yes { left_out } => {
+            if left_out {
+                activity::tell_left_out(&app);
+            }
+            Ok(ok(json!({})))
+        }
         Taken::No { tell } => {
             if tell {
                 activity::tell_refused(&app);

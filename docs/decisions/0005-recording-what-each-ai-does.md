@@ -37,6 +37,7 @@ An audit daemon (`auditd`) must be installed and running. The helper doesn't rep
 | the same by its **login uid** | what a login of the account starts after it became another user |
 | the same by the account's ranges in `/etc/subuid` | containers without root, which run under other uids |
 | any access under a lent folder that succeeds, by the same three | reads, writes, renames, deletes, changes of mode |
+| tries to open a file that the kernel refused (`EACCES` or `EROFS`), by the same three, while a folder is lent to the account | see "Tries that were refused" |
 | file calls made through `io_uring`, by uid | a second layer only. `io_uring` has to be off for the account; see "When recording stops" |
 
 **Root runs too.** The helper sets the login uid of a run it starts to the account that asked. The programs that an
@@ -99,6 +100,28 @@ stops, as below, until that loan is over.
 - The list of files is written anew once 16 MiB were added to it. The list of changes ends at 64 MiB. After that,
   changes are only in the machine's main record.
 - If a folder itself can't be looked at, or what was found can't be written, recording stops.
+
+## Tries that were refused
+
+An AI that tries to open a file that the loan left out is worth knowing about. So a refused try to open a file in a lent
+folder is recorded like a use of it, with `refused` saying which it was: `left_out` for a file or folder that the loan
+leaves out, or for anything in one, and `no_access` for every other. The timeline shows both. For `left_out` Keyholder
+also writes `activity.left_out_tried` and alerts the owner, **at most once an hour for each loan**, since a search
+through the whole folder with `grep -r` does the same without meaning anything. The event and the alert don't name the
+file.
+
+A rule limited to the folder isn't enough. If a closed folder lies on the way, the kernel stops there, and no such rule
+matches. So these rules name no folder: they catch every refused open of the account, anywhere, and the helper keeps
+only what was in a folder that is lent to it. The rest is dropped at once and written down nowhere by the helper.
+
+- **The kernel got as far as the file:** its inode number says which one it is.
+- **It stopped at a folder on the way:** the record has only the name that the program gave. The helper works out the
+  whole path from the working folder, or from the handle that the name begins at, and lists it only if a left-out folder
+  is on that path. A handle can only be looked up while the program still has it. If it is gone, the try isn't listed.
+- **The file would have been new:** the record names only the folder, and so does the timeline.
+
+The numbers of what is left out come from the code that lends, before and after it opens the folder. A program can make
+thousands of other lines, so in each batch and in Keyholder's daily room, some room is kept for tries of left-out files.
 
 ## What is kept where
 
@@ -205,7 +228,8 @@ The contents of a file stay on the machine until the owner asks:
 
 - at the console: `sudo kh-hostd activity show <loan>`;
 - on the web: "Show what changed" on a folder loan asks for a passkey (`activity.show`). The terms name the machine,
-  the loan and the time. **The helper verifies the signature itself**, and takes it once and within 10 minutes. So a
+  the loan and the time. **The helper verifies the signature itself**, and takes it once and within 10 minutes. It writes down which ones it took, in a file for root only,
+  so that a restart doesn't make one good again. So a
   hacked Keyholder can't collect the contents of lent folders on its own. The helper sends the lines that differ, at
   most 1 MiB. Keyholder keeps them in memory for 10 minutes, for the owner who signed, never on disk, and writes
   `activity.shown`.
@@ -230,8 +254,8 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions, 0064 another account's login, 0065 the owner's signatures for a machine |
-| Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown` |
+| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions, 0064 another account's login, 0065 the owner's signatures for a machine, 0066 refused tries |
+| Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown`, `activity.left_out_tried` |
 | Step-ups | `activity.gap_seen`, `activity.show` |
 | Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch), `GET /api/v1/root/activity/orders` and `POST /api/v1/root/activity/orders/{id}` (what the owner signed, and the answer). All only with the machine's `khh_` token |
 
@@ -253,8 +277,9 @@ still need to read every file in lent folders, so it would add a boundary with l
 - **It records, it doesn't prevent.** What the account may do by itself, it still may.
 - **What happens inside a program.** `python3 x.py` is one line. What the script did shows only as the programs it
   starts and the files it touches in a lent folder. Files elsewhere, and network traffic, aren't recorded.
-- **A try that was refused.** Only what succeeds is recorded. `cat .env` on a file that was left out of a loan shows as
-  the command, not as a try to read that file, and a script that tries the same shows only as the script.
+- **Some refused tries.** Only refused tries to open a file are listed. To enter a folder, look at a file's size, rename,
+  delete or run something without the right to is not. A link that leads into a left-out folder shows only as the
+  command.
 - **Work handed to another account or machine**, over SSH or through a service that acts for the AI.
 - **Between two looks.** A file that is changed twice within two seconds shows as one change. A stop is noticed within
   30 seconds at most, and what was done in a lent folder in that time shows in the next walk, but reads may not.
@@ -289,6 +314,9 @@ Tested on Ubuntu 24.04 with auditd 3.1.2 and Linux 6.18 on 2026-12-22:
 | 150,000 opens as fast as possible, with a slow reader | the reader's socket reported losses (`ENOBUFS`), while the kernel's own count stayed 0. Both have to be watched |
 | The helper's own reader, with 100,000 opens and then 100,000 new files as fast as possible in a watched folder | 3.4 s and 3.0 s, nothing lost, and the last look took 2.5 s |
 | The same opens outside the watched folder | 0.14 s, against 5.1 s inside |
+| Open a file without the right to, with a rule for its folder | recorded, with the inode number |
+| The same with a closed folder on the way | **no record** by a rule for the folder. A rule without a folder records it, with the name and no inode number |
+| Make a file in a folder without the right to | recorded with the folder only, not the new name |
 | Rename the watched folder, then delete it | still recorded after the rename. The rule went away with the folder |
 
 ## Alternatives
@@ -314,7 +342,4 @@ Each step is its own pull request, with its part of the threat model:
 4. Folder watching and copies, together with folder access.
 5. "Show what changed", and the owner's passkey after lost records.
 6. The installer's check for `auditd`, and the documentation. `doctor` grows with each step.
-
-For 0.2.0-beta.4:
-
-- Record refused tries in lent folders, especially of files that were left out.
+7. For 0.2.0-beta.4: refused tries in lent folders, above all of files that were left out.

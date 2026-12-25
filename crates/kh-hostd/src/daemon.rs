@@ -12,7 +12,7 @@ use crate::service::{Service, boot_secs, clear_inputs};
 use crate::trust::TrustFile;
 use kh_core::id::FolderLoanId;
 use kh_core::root::talk::SOCKET;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -214,9 +214,8 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
     })?;
     let asker = service.clone();
     std::thread::Builder::new().spawn(move || {
-        let mut done = BTreeSet::new();
         loop {
-            let answered = asker.follow_orders(&mut done);
+            let answered = asker.follow_orders();
             // Keyholder keeps an order in its list until it has the answer, and that may fail.
             std::thread::sleep(if answered {
                 Duration::from_secs(1)
