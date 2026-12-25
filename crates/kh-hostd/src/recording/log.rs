@@ -1,7 +1,7 @@
 //! What was recorded, on this machine, for root only: one JSON object a line, in files that are added to and never
 //! changed.
 
-use super::files::{Deed, Found};
+use super::files::{Deed, Flooded, Found};
 use super::parse::Event;
 use crate::records;
 use kh_core::id::HostId;
@@ -27,6 +27,8 @@ pub enum Line<'a> {
     File(&'a Deed),
     /// What the helper found when it looked at a file that is different now.
     Found(&'a Found),
+    /// An account made very many refused tries. Those outside lent folders are counted only here.
+    Flood(&'a Flooded),
     /// Recording works from here on.
     On {
         /// When, in Unix milliseconds.

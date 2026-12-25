@@ -73,6 +73,14 @@ const CHANGES_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_UNCHECKED: usize = 100;
 /// The longest path that is opened at once. The kernel takes up to 4,096 bytes.
 const ONE_PATH: usize = 2048;
+/// How many refused tries of an account count as a flood, once it is this far ahead of what is forgotten each minute. The
+/// audit daemon's log usually holds 40 MB, which about 45,000 of them fill. A search through a whole system makes a few
+/// thousand at once.
+const FLOOD: u64 = 10_000;
+/// How many tries are forgotten each minute. An account that stays below this never floods.
+const FORGOTTEN: u64 = 1000;
+/// The least time between two notes of a flood, in milliseconds.
+const FLOOD_EVERY: u64 = 60_000;
 /// How deep a folder can be. The kernel's own limit for a path is lower.
 const MAX_DEPTH: usize = 2048;
 
@@ -141,6 +149,55 @@ pub struct Found {
     pub now: Option<Content>,
     /// The program that a record names for it. `None` if there is no such record.
     pub program: Option<String>,
+}
+
+/// An account that a folder is lent to makes so many refused tries, anywhere, that they could push others' records out of
+/// the audit daemon's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flooded {
+    /// When, in Unix milliseconds.
+    pub at: u64,
+    /// The account's uid.
+    pub uid: u32,
+    /// What is lent to it.
+    pub loans: Vec<FolderLoanId>,
+    /// How many tries there were since the last such note, or since the first one counted.
+    pub tries: u64,
+}
+
+/// How many refused tries an account made lately.
+#[derive(Debug, Default)]
+struct Tries {
+    /// How many aren't forgotten yet, times 60,000: that way what is forgotten in a millisecond is a whole number.
+    level: u64,
+    /// When that was so.
+    at: u64,
+    /// Since the last note.
+    count: u64,
+    noted: Option<u64>,
+}
+
+impl Tries {
+    /// Counts one. Returns how many there were, if it is time for a note of a flood.
+    fn add(&mut self, now: u64) -> Option<u64> {
+        let past = now.saturating_sub(self.at).saturating_mul(FORGOTTEN);
+        self.level = self.level.saturating_sub(past);
+        if self.level == 0 {
+            self.count = 0;
+        }
+        self.level += 60_000;
+        self.at = self.at.max(now);
+        self.count += 1;
+        let due = self
+            .noted
+            .is_none_or(|t| now.saturating_sub(t) >= FLOOD_EVERY);
+        if self.level < FLOOD * 60_000 || !due {
+            return None;
+        }
+        self.noted = Some(now);
+        Some(std::mem::take(&mut self.count))
+    }
 }
 
 impl Found {
@@ -1286,6 +1343,8 @@ pub struct Files {
     /// Where the accounts find what is lent to them.
     places: PathBuf,
     lent: Mutex<BTreeMap<FolderLoanId, Arc<Lent>>>,
+    /// By the uid of the account that something is lent to.
+    tries: Mutex<HashMap<u32, Tries>>,
     by: OnceLock<Weak<Recorder>>,
 }
 
@@ -1298,6 +1357,7 @@ impl Files {
             dir,
             places,
             lent: Mutex::default(),
+            tries: Mutex::default(),
             by: OnceLock::new(),
         })
     }
@@ -1377,6 +1437,25 @@ impl Files {
             }];
         }
         Vec::new()
+    }
+
+    /// Counts a refused try, wherever it was, and says when there were very many. This is on the thread that must keep up
+    /// with the kernel.
+    pub(super) fn flooded(&self, e: &Event) -> Option<Flooded> {
+        if e.key != KEY_TRY {
+            return None;
+        }
+        let lent = lock(&self.lent);
+        let whose = |uid| lent.values().any(|l| l.kept.uid == uid).then_some(uid);
+        let uid = whose(e.uid).or_else(|| whose(e.auid))?;
+        let tries = lock(&self.tries).entry(uid).or_default().add(e.at)?;
+        let mine = lent.values().filter(|l| l.kept.uid == uid);
+        Some(Flooded {
+            at: e.at,
+            uid,
+            loans: mine.map(|l| l.id).collect(),
+            tries,
+        })
     }
 
     /// Reads one event about a lent folder. This is on the thread that must keep up with the kernel.
@@ -1915,6 +1994,33 @@ mod tests {
         over.last = true;
         assert_eq!(some(&l, &mut over), []);
         assert!(over.short);
+    }
+
+    #[test]
+    fn only_very_many_refused_tries_are_a_flood() {
+        // A search through a whole system, every five minutes.
+        let mut t = Tries::default();
+        for round in 0..20 {
+            for i in 0..5000 {
+                assert_eq!(t.add(round * 300_000 + i / 5), None);
+            }
+        }
+        // A flood of 20 a millisecond is noted once a minute, with all of it.
+        let mut t = Tries::default();
+        let notes: Vec<u64> = (0..2_500_000).filter_map(|i| t.add(i / 20)).collect();
+        assert_eq!(notes.len(), 3);
+        assert!(notes[0] <= FLOOD + 100, "{notes:?}");
+        assert!(
+            notes[1..]
+                .iter()
+                .all(|n| (1_199_000..=1_200_000).contains(n)),
+            "{notes:?}"
+        );
+        // So is a slow one, and one just below the limit is not.
+        let mut t = Tries::default();
+        assert!((0..20_000).any(|i| t.add(i * 30).is_some()));
+        let mut t = Tries::default();
+        assert!(!(0..50_000).any(|i| t.add(i * 60).is_some()));
     }
 
     #[test]
