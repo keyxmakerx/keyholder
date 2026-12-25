@@ -9,7 +9,8 @@
 //! wrong reason.
 //!
 //! **Snapshots.** With a snapshot-only token, a Raft snapshot is written into the snapshot folder on a schedule
-//! and old ones beyond the retention are removed, only after a good one. A failure records an event and alerts.
+//! and old ones beyond the retention are removed, only after a good one. A failure records an event and alerts. A
+//! snapshot that falls due while the vault is sealed or away waits until it is unsealed, for the same reason.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -310,9 +311,10 @@ pub fn start_snapshots(
     store: Store,
     http: reqwest::Client,
     alert_key: Option<Arc<crate::sealed::AlertKey>>,
+    seal: watch::Receiver<SealState>,
 ) -> anyhow::Result<()> {
     let folder = SnapshotStore::open(&cfg.dir, cfg.keep)?;
-    let mut runs = kh_vault::snapshot::schedule_snapshots(client, folder, cfg.every);
+    let mut runs = kh_vault::snapshot::schedule_snapshots(client, folder, cfg.every, seal);
     tokio::spawn(async move {
         while let Some(run) = runs.recv().await {
             let (kind, data, alert) = match &run.result {

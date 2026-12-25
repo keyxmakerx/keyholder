@@ -10,12 +10,15 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Method, header::HeaderValue};
+use tokio::sync::{mpsc, watch};
 
 use crate::client::VaultClient;
 use crate::error::VaultError;
+use crate::health::SealState;
 
 const PREFIX: &str = "snapshot-";
 const SUFFIX: &str = ".snap";
@@ -223,18 +226,50 @@ impl VaultClient {
     }
 }
 
-/// Takes a snapshot every `every` and sends each run's outcome. Stops when the receiver is dropped.
+/// How long the vault must have been unsealed before a snapshot is taken. A vault that has just been unsealed is
+/// still choosing its Raft leader and refuses snapshots for a moment.
+pub const SETTLE: Duration = Duration::from_secs(30);
+
+/// Takes a snapshot at start and then every `every`, and sends each run's outcome. A run that falls due while the
+/// vault is not unsealed waits, and happens [`SETTLE`] after it is: whoever watches `seal` already reports a vault
+/// that is away, so that is not sent as a failed run. Stops when the receiver or the sender of `seal` is dropped.
 #[must_use]
 pub fn schedule_snapshots(
-    client: std::sync::Arc<VaultClient>,
+    client: Arc<VaultClient>,
     store: SnapshotStore,
     every: Duration,
-) -> tokio::sync::mpsc::Receiver<SnapshotRun> {
-    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    seal: watch::Receiver<SealState>,
+) -> mpsc::Receiver<SnapshotRun> {
+    let store = Arc::new(store);
+    schedule(every, seal, move || {
+        let (client, store) = (client.clone(), store.clone());
+        async move { client.snapshot_run(&store).await }
+    })
+}
+
+/// [`schedule_snapshots`] over any way to take one.
+fn schedule<F, Fut>(
+    every: Duration,
+    mut seal: watch::Receiver<SealState>,
+    run: F,
+) -> mpsc::Receiver<SnapshotRun>
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: Future<Output = SnapshotRun> + Send,
+{
+    let (tx, rx) = mpsc::channel(4);
     tokio::spawn(async move {
         loop {
-            let run = client.snapshot_run(&store).await;
-            if tx.send(run).await.is_err() {
+            tokio::select! {
+                ready = settled(&mut seal) => if !ready { return },
+                () = tx.closed() => return,
+            }
+            let done = run().await;
+            // Sealed since the last poll of its state. Still due, so wait for it like any other sealed vault.
+            if matches!(done.result, Err(VaultError::Sealed)) {
+                continue;
+            }
+            if tx.send(done).await.is_err() {
                 return;
             }
             tokio::select! {
@@ -244,6 +279,20 @@ pub fn schedule_snapshots(
         }
     });
     rx
+}
+
+/// Waits until the vault has been unsealed for [`SETTLE`]. `false` once nobody reports its state any more.
+async fn settled(seal: &mut watch::Receiver<SealState>) -> bool {
+    loop {
+        if seal.wait_for(|s| *s == SealState::Unsealed).await.is_err() {
+            return false;
+        }
+        match tokio::time::timeout(SETTLE, seal.wait_for(|s| *s != SealState::Unsealed)).await {
+            Err(_) => return true,
+            Ok(Err(_)) => return false,
+            Ok(Ok(_)) => {}
+        }
+    }
 }
 
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
@@ -319,5 +368,96 @@ mod tests {
         );
         assert!(dir.path().join("s/unrelated.txt").exists());
         Ok(())
+    }
+
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    /// A schedule whose runs answer with `answer(n)` for the n-th run, from 0.
+    fn runs(
+        seal: watch::Receiver<SealState>,
+        answer: fn(u32) -> Result<(), VaultError>,
+    ) -> mpsc::Receiver<SnapshotRun> {
+        let n = std::sync::atomic::AtomicU32::new(0);
+        schedule(DAY, seal, move || {
+            let n = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let result = answer(n).map(|()| SnapshotFile {
+                name: format!("run-{n}"),
+                bytes: 1,
+            });
+            async move {
+                SnapshotRun {
+                    result,
+                    pruned: Vec::new(),
+                }
+            }
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_vault_that_is_away_gives_no_run_until_it_is_unsealed() {
+        for away in [
+            SealState::Sealed,
+            SealState::Unreachable,
+            SealState::Uninitialized,
+        ] {
+            let (tx, seal) = watch::channel(away);
+            let mut rx = runs(seal, |_| Ok(()));
+            assert!(
+                tokio::time::timeout(10 * DAY, rx.recv()).await.is_err(),
+                "{away:?}"
+            );
+            tx.send_replace(SealState::Unsealed);
+            let t0 = tokio::time::Instant::now();
+            assert!(rx.recv().await.is_some_and(|r| r.result.is_ok()));
+            assert!(t0.elapsed() < SETTLE + Duration::from_secs(1));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_seal_between_two_runs_changes_nothing() {
+        let (tx, seal) = watch::channel(SealState::Unsealed);
+        let mut rx = runs(seal, |_| Ok(()));
+        assert!(rx.recv().await.is_some());
+        let t0 = tokio::time::Instant::now();
+        tx.send_replace(SealState::Sealed);
+        tokio::time::sleep(DAY / 2).await;
+        tx.send_replace(SealState::Unsealed);
+        assert!(rx.recv().await.is_some());
+        assert!(t0.elapsed() >= DAY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_finds_the_vault_sealed_is_tried_again_and_not_sent() {
+        let (_tx, seal) = watch::channel(SealState::Unsealed);
+        let mut rx = runs(seal, |n| {
+            if n == 0 {
+                Err(VaultError::Sealed)
+            } else {
+                Ok(())
+            }
+        });
+        let t0 = tokio::time::Instant::now();
+        assert!(rx.recv().await.is_some_and(|r| r.result.is_ok()));
+        assert!(t0.elapsed() < 3 * SETTLE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_real_failure_is_sent() {
+        let (_tx, seal) = watch::channel(SealState::Unsealed);
+        let mut rx = runs(seal, |_| {
+            Err(VaultError::Response {
+                path: PATH.into(),
+                what: "answer is not a snapshot",
+            })
+        });
+        assert!(rx.recv().await.is_some_and(|r| r.result.is_err()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_stops_with_the_seal_watcher() {
+        let (tx, seal) = watch::channel(SealState::Sealed);
+        let mut rx = runs(seal, |_| Ok(()));
+        drop(tx);
+        assert!(rx.recv().await.is_none());
     }
 }
