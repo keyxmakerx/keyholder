@@ -16,11 +16,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use kh_core::activity::{Batch, Ran};
-use kh_core::id::SshVisitId;
+use kh_core::id::{KeyId, SshVisitId};
 use kh_noleak::{Harness, Shape};
 use kh_server::config::Config;
 use kh_server::web::{App, router};
-use kh_testkit::machine::{Machine, rules_with_ssh};
+use kh_testkit::machine::{Machine, rules_with_ssh, with_delivery};
 use kh_testkit::{Agent, FakeVault, Owner, Resp, open_ceiling};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -421,8 +421,11 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     let (_, _, again) = Machine::hello(&base, &code).await.unwrap();
     d.see("POST /api/v1/root/enrol again", &again);
     d.called.insert("POST /api/v1/root/enrol".to_owned());
-    let rules =
-        json!({ "machines": { m.answer.host.to_string(): rules_with_ssh(bot, true, &good) } });
+    let rules = with_delivery(
+        rules_with_ssh(bot, true, &good),
+        KeyId::parse(&api_key).unwrap(),
+    );
+    let rules = json!({ "machines": { m.answer.host.to_string(): rules } });
     let (_, r) = owner
         .step_up("root.policy", None, rules, None)
         .await
@@ -727,6 +730,66 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
         )
         .await;
     }
+    // A delivery of the stored API key, as far as the machine's helper sees it here. tests/delivery.rs has the rest.
+    let deliveries = "/api/v1/root/deliveries";
+    let doc = m.delivery(&section, "agent", "site-db", &[9; 32]).unwrap();
+    let delivery = doc.id.to_string();
+    let its = format!("{deliveries}/{delivery}");
+    let op = "POST /api/v1/root/deliveries";
+    for reason in [private.value(), REASON] {
+        let body = json!({ "delivery": doc.text(), "reason": reason });
+        d.call(&m.api, op, Method::POST, deliveries, Some(&body))
+            .await;
+    }
+    let (_, r) = owner
+        .step_up("delivery.approve", Some(&delivery), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let op = "GET /api/v1/root/deliveries/{id}";
+    let r = d.call(&m.api, op, Method::GET, &its, None).await;
+    assert_eq!(r.ok_json().unwrap()["order"], "fetch");
+    for (op, method, path, body) in [
+        (
+            "GET /api/v1/root/deliveries/work",
+            Method::GET,
+            format!("{deliveries}/work"),
+            None,
+        ),
+        (
+            "DELETE /api/v1/root/deliveries/{id}",
+            Method::DELETE,
+            its.clone(),
+            None,
+        ),
+        (
+            "POST /api/v1/root/deliveries/{id}/report",
+            Method::POST,
+            format!("{its}/report"),
+            Some(json!({ "state": "removed", "why": private.value() })),
+        ),
+        (
+            "POST /api/v1/root/deliveries/{id}/report",
+            Method::POST,
+            format!("{its}/report"),
+            Some(json!({ "state": "removed", "why": "fetch_failed" })),
+        ),
+    ] {
+        d.call(&m.api, op, method, &path, body.as_ref()).await;
+    }
+    // Last, because it is one request too many: the brake pauses the agent.
+    let refusal = json!({
+        "id": "d_01jfz3q8w2k7m4n6p8r0s2t4va", "account": "agent", "delivery": private.value(), "reason": REASON,
+        "rule": "not_listed",
+    });
+    d.call(
+        &m.api,
+        "POST /api/v1/root/deliveries/refusals",
+        Method::POST,
+        &format!("{deliveries}/refusals"),
+        Some(&refusal),
+    )
+    .await;
     // The owner asks what changed in it. Nothing of the answer reaches an agent.
     let (_, r) = owner
         .step_up("activity.show", Some(&folder), json!({}), None)

@@ -171,6 +171,7 @@ async fn desk_server(l: UnixListener, seen: Arc<Seen>, destination: Destination)
                 seen.finishes.lock().unwrap().push(f);
                 Answer::Done
             }
+            Ask::Deliver(_) => panic!("no machine asks here"),
             Ask::Alive { .. } => Answer::Alive {
                 alive: !seen.dead.load(Ordering::SeqCst),
             },

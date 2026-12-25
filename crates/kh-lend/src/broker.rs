@@ -304,7 +304,11 @@ impl<B: Backend> Lender<B> {
              WHERE l.state = 'active' AND l.uses_made = l.max_uses
                AND NOT EXISTS (
                     SELECT 1 FROM broker_open o JOIN uses u ON u.id = o.use_id
-                    WHERE u.loan_id = l.id AND o.at > ?)",
+                    WHERE u.loan_id = l.id AND o.at > ?1)
+               -- The broker doesn't report on a delivery, so only the time says that its read is over.
+               AND NOT EXISTS (
+                    SELECT 1 FROM requests r JOIN uses u ON u.loan_id = l.id
+                    WHERE r.id = l.request_id AND r.delivery_id IS NOT NULL AND u.at > ?1)",
         )
         .bind(now - READ_OVER_MS)
         .fetch_all(self.store().pool())

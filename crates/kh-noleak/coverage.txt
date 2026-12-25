@@ -14,3 +14,4 @@ kh-hostd-net: tests/root_helper.rs
 kh-testkit: none test-only helpers used as a dev-dependency; never built into a shipped binary
 kh-cli: tests/kh_cli.rs
 kh-broker: tests/broker.rs
+kh-seal: tests/delivery.rs

@@ -222,9 +222,12 @@ pub async fn machine(pool: &SqlitePool, id: &str) -> AppResult<Option<MachineRow
 /// The AI identities, by name: id and name.
 pub async fn identity_names(pool: &SqlitePool) -> AppResult<Vec<(String, String)>> {
     Ok(
-        sqlx::query_as("SELECT id, name FROM identities ORDER BY name COLLATE NOCASE")
-            .fetch_all(pool)
-            .await?,
+        sqlx::query_as(
+            "SELECT id, name FROM identities WHERE id <> ? ORDER BY name COLLATE NOCASE",
+        )
+        .bind(kh_store::DELIVERIES_IDENTITY)
+        .fetch_all(pool)
+        .await?,
     )
 }
 

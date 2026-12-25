@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use kh_core::desk::{self, Answer, Ask, Begin, Refused};
-use kh_core::id::IdentityId;
+use kh_core::desk::{self, Answer, Ask, Begin, Deliver, Refused};
+use kh_core::id::{DeliveryId, IdentityId};
 use kh_lend::{BrokerAsk, LendError};
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -122,6 +122,7 @@ async fn answer(app: &AppState, ask: Ask) -> Answer {
             Err(e) => Err(e),
         }
         .map(|alive| Answer::Alive { alive }),
+        Ask::Deliver(d) => deliver(app, d).await,
     };
     done.unwrap_or_else(|e| Answer::Refused(refused(&e)))
 }
@@ -151,6 +152,18 @@ async fn begin(app: &AppState, b: Begin) -> Result<Answer, ApiError> {
             Err(lend_error(e))
         }
     }
+}
+
+/// A machine fetches a delivery's value. Its token is checked and counted as on the main API.
+async fn deliver(app: &AppState, d: Deliver) -> Result<Answer, ApiError> {
+    let caller = client::caller(d.peer, &forwarded(&d.forwarded)?, &app.cfg.trusted_proxies);
+    let host = crate::root::api::machine(app, caller, Some(d.token.expose()), "broker").await?;
+    let id = DeliveryId::parse(&d.delivery).map_err(|_| lend_error(LendError::NotFound))?;
+    lending(app)?
+        .delivery_fetch(host, id)
+        .await
+        .map(|d| Answer::Deliver(Box::new(d)))
+        .map_err(lend_error)
 }
 
 /// Writes an event when an AI keeps asking for loans that are not its own, once per [`WRONG_LOAN_WINDOW`]. What it asked

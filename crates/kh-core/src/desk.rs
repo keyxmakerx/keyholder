@@ -93,6 +93,34 @@ pub struct Grant {
     pub destination: Destination,
 }
 
+/// A machine asks for the value of a delivery that the owner approved (decision 0007).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deliver {
+    /// The machine's `khh_` token.
+    pub token: Secret,
+    /// The delivery, as written in the URL.
+    pub delivery: String,
+    /// The address the broker's socket saw.
+    pub peer: IpAddr,
+    /// The forwarding headers, which count only from a trusted proxy.
+    pub forwarded: Vec<(String, String)>,
+}
+
+/// What the broker needs to read one value and seal it for a machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivery {
+    /// The recorded use. It covers one vault read.
+    pub use_id: UseId,
+    /// The key to read.
+    pub key: KeyId,
+    /// Its kind.
+    pub kind: KeyKind,
+    /// The loan's token. Used for that one read, then dropped.
+    pub loan_token: Secret,
+    /// The delivery document that the owner signed. It names the machine, the delivery, the key and what to seal to.
+    pub document: String,
+}
+
 string_enum!(
     /// How a request ended.
     Outcome {
@@ -139,6 +167,8 @@ pub enum Ask {
         /// Its use.
         use_id: UseId,
     },
+    /// May this machine have the value of a delivery?
+    Deliver(Deliver),
 }
 
 /// A refusal, in the shape the agent gets it.
@@ -167,6 +197,8 @@ pub enum Answer {
         /// Whether it may.
         alive: bool,
     },
+    /// Counted as fetched; read it and seal it.
+    Deliver(Box<Delivery>),
 }
 
 /// A message too long to send, or one that is not valid.

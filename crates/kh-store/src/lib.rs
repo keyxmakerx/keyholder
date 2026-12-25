@@ -26,6 +26,10 @@ use sqlx::{Row, Sqlite, Transaction};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// The id of the one identity that nobody can be. It holds the loans that deliveries read with (decision 0007), so no
+/// agent can be handed one. Migration 0090 makes it, and refuses it a token.
+pub const DELIVERIES_IDENTITY: &str = "i_00000000000000000000000000";
+
 /// The migrations in `crates/kh-store/migrations`, built into the binary.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 

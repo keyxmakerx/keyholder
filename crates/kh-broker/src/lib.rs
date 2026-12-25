@@ -7,6 +7,7 @@
 
 pub mod attach;
 pub mod config;
+mod deliver;
 pub mod desk;
 pub mod forward;
 pub mod http;

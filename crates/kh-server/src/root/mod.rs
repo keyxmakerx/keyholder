@@ -6,6 +6,7 @@
 pub mod actions;
 mod activity;
 pub mod api;
+pub mod deliveries;
 pub mod folders;
 pub mod looks;
 pub mod visits;
@@ -152,12 +153,13 @@ pub(crate) fn alert(app: &AppState, title: &'static str, message: &'static str) 
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Ends enrolment codes that ran out, and alerts when a run started and never said how it ended or a
-/// folder didn't close or a visit didn't end.
+/// folder didn't close, a visit didn't end or a delivered value may still be there.
 pub fn watch(app: AppState) {
     tokio::spawn(async move {
         let mut since = kh_store::now_ms();
         let mut stuck_since = since;
         let mut visit_since = since;
+        let mut delivery_since = since;
         let mut tick = tokio::time::interval(WATCH_EVERY);
         loop {
             tick.tick().await;
@@ -204,6 +206,27 @@ pub fn watch(app: AppState) {
                 }
                 Ok(None) => {}
                 Err(e) => tracing::warn!(error = %e, "could not look for visits that didn't end"),
+            }
+            let stuck: Result<Option<i64>, _> = sqlx::query_scalar(
+                "SELECT max(stuck_at) FROM deliveries WHERE state <> 'removed' AND stuck_at > ?",
+            )
+            .bind(delivery_since)
+            .fetch_one(app.store.pool())
+            .await;
+            match stuck {
+                Ok(Some(at)) => {
+                    delivery_since = at;
+                    alert(
+                        &app,
+                        "Keyholder: a machine didn't say what it did with a delivered value",
+                        "A value was sent to a machine, or you wanted one gone from there, and the machine has not said \
+                         that it is done. Look at that machine, and change the key if you can't tell.",
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not look for deliveries that got stuck")
+                }
             }
             let stuck: Result<Option<i64>, _> = sqlx::query_scalar(
                 "SELECT max(stuck_at) FROM folder_loans WHERE state <> 'ended' AND stuck_at > ?",
@@ -465,11 +488,13 @@ pub(crate) async fn next_policy(
             .check()
             .map_err(|e| AppError::bad(format!("{name}: {e}")))?;
         for g in section.accounts.values() {
-            let known: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM identities WHERE id = ?)")
-                    .bind(g.identity.to_string())
-                    .fetch_one(&mut *conn)
-                    .await?;
+            let known: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM identities WHERE id = ? AND id <> ?)",
+            )
+            .bind(g.identity.to_string())
+            .bind(kh_store::DELIVERIES_IDENTITY)
+            .fetch_one(&mut *conn)
+            .await?;
             if !known {
                 return Err(AppError::bad(format!(
                     "{name}: an account names an AI that doesn't exist."
