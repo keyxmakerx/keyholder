@@ -287,6 +287,7 @@ struct ShowPage {
     id: String,
     i: IdentityView,
     refused: Vec<RefusedView>,
+    visits: Vec<super::visits::Open>,
     max_open: u32,
     dur_value: i64,
     dur_hours: bool,
@@ -402,6 +403,7 @@ pub async fn show(
         id: row.id.clone(),
         i: IdentityView::new(&row, now, app.cfg.utc_offset_minutes),
         refused,
+        visits: super::visits::Open::all(pool, now, |r| r.identity_id == row.id).await?,
         max_open: c.max_open_loans,
         dur_value: if dur_hours {
             secs / 3600

@@ -19,6 +19,7 @@ pub mod requests;
 pub mod root_query;
 pub mod runs;
 pub mod timeline;
+pub mod visits;
 
 use std::sync::Arc;
 
@@ -46,6 +47,9 @@ pub fn routes() -> Router<AppState> {
         .route("/folders/{id}/changes", get(folders::changes))
         .route("/folders/{id}/decline", post(folders::decline))
         .route("/folders/{id}/take-back", post(folders::take_back))
+        .route("/visits/{id}", get(visits::card))
+        .route("/visits/{id}/decline", post(visits::decline))
+        .route("/visits/{id}/take-back", post(visits::take_back))
         .route("/machines", get(machines::list))
         .route("/machines/{id}", get(machines::show))
         .route("/machines/{id}/remove", post(machines::remove))
@@ -105,7 +109,8 @@ pub async fn chrome(
     let waiting: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM requests WHERE state = 'pending')
               + (SELECT count(*) FROM root_requests WHERE state = 'pending')
-              + (SELECT count(*) FROM folder_requests WHERE state = 'pending')",
+              + (SELECT count(*) FROM folder_requests WHERE state = 'pending')
+              + (SELECT count(*) FROM ssh_requests WHERE state = 'pending' AND visit_doc IS NOT NULL)",
     )
     .fetch_one(app.store.pool())
     .await?;

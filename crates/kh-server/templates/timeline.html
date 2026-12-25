@@ -17,7 +17,11 @@
 </section>
 {% endif %}
 
+{% if let Some(v) = visit %}
+<div class="kh-flag" id="one-visit"><p>Only what happened during the visit as <a href="/visits/{{ v.0 }}">{{ v.1 }}</a>. <a href="/identities/{{ id }}/timeline">Show everything</a></p></div>
+{% endif %}
 <form method="get" action="/identities/{{ id }}/timeline" class="kh-form-grid" id="narrow">
+  {% if let Some(v) = visit %}<input type="hidden" name="visit" value="{{ v.0 }}">{% endif %}
   <div class="kh-field">
     <label for="n-kind">Show</label>
     <select id="n-kind" name="kind">

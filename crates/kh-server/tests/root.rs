@@ -1781,19 +1781,36 @@ async fn lost_records_wait_for_the_owner_and_each_loss_for_itself() {
 }
 
 #[tokio::test]
-async fn the_rules_page_keeps_an_ssh_entry_that_it_has_no_fields_for() {
+async fn the_visit_pages_follow_a_visit_and_the_rules_form_asks_about_its_key() {
     let mut w = world().await;
     let m = w.machine("web").await;
     let host = m.answer.host.to_string();
-    let mut mine = rules(w.bot, false);
-    mine["accounts"]["agent"]["ssh"] = json!({
-        "key": format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43)),
-        "max_minutes": 30,
-        "from": ["192.0.2.10", "2001:db8::/64"],
-    });
-    let entry = |s: &kh_core::root::policy::Section| {
-        serde_json::to_string(&s.accounts["agent"].ssh).unwrap()
+    let key = |last: &str| {
+        format!(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}{last}",
+            "A".repeat(42)
+        )
     };
+    let shows = async |w: &World, key: &str| {
+        let body = json!({ "public_key": key });
+        let r = w.agent.post("/api/v1/ssh/key", &body).await.unwrap();
+        r.ok_json().unwrap()["fingerprint"].clone()
+    };
+    let print = shows(&w, &key("A")).await;
+
+    // The form knows the key that the AI showed, and the owner has to compare it.
+    let form = w.page(&format!("/machines/{host}/rules")).await;
+    at(&form, &format!("data-ssh-key=\"{}\"", key("A")));
+    let mut mine = rules_with_ssh(w.bot, false, &key("A"));
+    mine["accounts"]["visitor"]["ssh"]["from"] = json!(["192.0.2.10", "2001:db8::/64"]);
+    let check = format!("/machines/{host}/rules/check");
+    let checked = async |w: &mut World, rules: &Value, after: u32| {
+        let draft = json!({ "rules": rules, "after": after });
+        let r = w.owner.browser.post_json(&check, &draft).await.unwrap();
+        r.ok_json().unwrap()
+    };
+    let compare = json!([{ "account": "visitor", "identity": "CI bot", "fingerprint": print }]);
+    assert_eq!(checked(&mut w, &mine, 0).await["ssh_keys"], compare);
     let input = json!({ "machines": { &host: mine }, "after": 0 });
     let (_, r) = w
         .owner
@@ -1801,41 +1818,172 @@ async fn the_rules_page_keeps_an_ssh_entry_that_it_has_no_fields_for() {
         .await
         .unwrap();
     r.ok_json().unwrap();
-    let before = entry(&m.section().await.unwrap());
+    let form = w.page(&format!("/machines/{host}/rules")).await;
+    at(&form, &format!("value=\"{}\"", key("A")));
+    at(&form, "192.0.2.10\n2001:db8::/64");
+    // The same key again needs no second look, another one does.
+    mine["accounts"]["visitor"]["ssh"]["max_minutes"] = json!(90);
+    let r = checked(&mut w, &mine, 1).await;
+    assert_eq!((&r["ssh_keys"], &r["widens"]), (&json!([]), &json!(true)));
+    mine["accounts"]["visitor"]["ssh"]["key"] = json!(key("B"));
+    let r = checked(&mut w, &mine, 1).await;
+    assert_ne!(r["ssh_keys"], json!([]));
 
-    // The page holds the entry whole. Its script sends back what stands there.
-    let page = w.page(&format!("/machines/{host}/rules")).await;
-    let start = at(&page, "data-ssh=\"") + "data-ssh=\"".len();
-    let held = page[start..].split('"').next().unwrap();
-    let held = held.replace("&#34;", "\"");
-    mine["accounts"]["agent"]["ssh"] = serde_json::from_str(&held).unwrap();
-    mine["alarms"] = json!(["mount"]);
-    let check = format!("/machines/{host}/rules/check");
-    let draft = json!({ "rules": mine, "after": 1 });
-    let r = w.owner.browser.post_json(&check, &draft).await.unwrap();
-    let r = r.ok_json().unwrap();
-    assert_eq!(r["ssh_kept"], json!(["agent"]));
-    assert_eq!(r["changes"].as_array().unwrap().len(), 1, "{r}");
-    let input = json!({ "machines": { &host: mine }, "after": 1 });
+    m.report("on").await.unwrap().ok_json().unwrap();
+    let machine = format!("/machines/{host}");
+    let page = w.page(&machine).await;
+    at(&page, "from 192.0.2.10, 2001:db8::/64");
+    at(&page, print.as_str().unwrap());
+    assert!(!page.contains("made a new key since"));
+
+    let why = "look why <b>the site</b> is slow";
+    let ask = async |w: &World| {
+        let body = json!({ "machine": "web", "minutes": 60, "reason": why });
+        let r = w.agent.post("/api/v1/ssh/visits", &body).await.unwrap();
+        r.ok_json().unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let section = m.section().await.unwrap();
+    let post = async |id: &str, part: &str, body: Value| {
+        let to = format!("/api/v1/root/ssh/{id}/{part}");
+        m.api.post(&to, &body).await.unwrap().ok_json().unwrap();
+    };
+    let write = async |id: &str| {
+        let doc = m
+            .visit(&section, SshVisitId::parse(id).unwrap(), "visitor", 60)
+            .unwrap();
+        post(id, "visit", json!({ "visit": doc.text() })).await;
+    };
+    let id = ask(&w).await;
+    let card_at = format!("/visits/{id}");
+    // There is nothing to sign before the machine looked at it.
+    at(&w.page(&card_at).await, "The machine is looking at it.");
+    for p in ["/", "/requests"] {
+        assert!(!w.page(p).await.contains(&card_at));
+    }
+    write(&id).await;
+    let card = w.page(&card_at).await;
+    for part in [
+        "id=\"approve-visit\"",
+        "visitor on web",
+        "as seen",
+        "Only from",
+        "max=\"60\"",
+    ] {
+        at(&card, part);
+    }
+    at(&card, print.as_str().unwrap());
+    assert!(!card.contains("<b>the site</b>"));
+    for p in ["/", "/requests"] {
+        let body = w.page(p).await;
+        at(&body, &format!("href=\"{card_at}\""));
+        assert!(!body.contains("data-visit"), "it isn't open yet");
+    }
     let (_, r) = w
         .owner
-        .step_up("root.policy", None, input, None)
+        .step_up("ssh.approve", Some(&id), json!({ "minutes": 30 }), None)
         .await
         .unwrap();
     r.ok_json().unwrap();
-    let section = m.section().await.unwrap();
-    assert_eq!((section.serial, entry(&section)), (2, before));
+    let card = w.page(&card_at).await;
+    at(&card, "Approved, waiting for the machine.");
+    at(&card, "take-back\"");
+    at(&w.page("/").await, "approved, waiting for the machine");
 
-    // An entry that changes or goes isn't called kept.
-    mine["accounts"]["agent"]["ssh"]["max_minutes"] = json!(31);
-    for gone in [false, true] {
-        if gone {
-            mine["accounts"]["agent"]["ssh"] = Value::Null;
-        }
-        let draft = json!({ "rules": mine, "after": 2 });
-        let r = w.owner.browser.post_json(&check, &draft).await.unwrap();
-        let r = r.ok_json().unwrap();
-        assert_eq!(r["ssh_kept"], json!([]));
-        assert_ne!(r["changes"], json!([]));
+    // The passkey that approved it is removed with another one. Then Settings lists it, open or not.
+    let phone = w.owner.add_passkey(&w.base, "Phone").await.unwrap();
+    let listed = format!("data-visit=\"{id}\"");
+    assert!(!w.page("/settings").await.contains(&listed));
+    w.owner.passkey = phone;
+    let old: String = sqlx::query_scalar("SELECT id FROM passkeys WHERE nickname <> 'Phone'")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let (_, r) = w
+        .owner
+        .step_up("passkey.remove", Some(&old), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    at(&w.page("/settings").await, &listed);
+    post(&id, "start", json!({})).await;
+    let opened = json!({ "state": "opened", "host_keys": [key("A")], "port": 22 });
+    post(&id, "report", opened).await;
+    for p in ["/", &machine, &format!("/identities/{}", w.bot)] {
+        let body = w.page(p).await;
+        at(&body, &format!("data-visit=\"{id}\""));
+        at(&body, "open for 30 min");
     }
+    at(&w.page("/settings").await, &listed);
+
+    // What ran there stands under the visit, and nothing else does.
+    let now = u64::try_from(kh_store::now_ms()).unwrap();
+    let ran = |t: u64, who: &str, what: &str| {
+        Ran::new(t, who, "/bin/x", &[what.to_owned()], false, false)
+    };
+    let mut b = batch(
+        1,
+        &[
+            ran(now, "visitor", "in-the-visit"),
+            ran(now, "agent", "elsewhere"),
+            ran(now - 3_600_000, "visitor", "before-it"),
+        ],
+    );
+    (b.from, b.to) = (now - 3_600_000, now);
+    let b = serde_json::to_value(&b).unwrap();
+    let r = m.api.post("/api/v1/root/activity", &b).await.unwrap();
+    r.ok_json().unwrap();
+    let line = format!("/identities/{}/timeline", w.bot);
+    let all = w.page(&line).await;
+    at(&all, "Asked to log in over SSH as visitor");
+    at(&all, "account visitor, in an SSH visit");
+    at(&all, "before-it");
+    let one = w.page(&format!("{line}?visit={id}")).await;
+    at(&one, "in-the-visit");
+    at(&one, "Only what happened during the visit as");
+    assert!(!one.contains("elsewhere") && !one.contains("before-it"));
+    at(&w.page(&card_at).await, "timeline?visit=");
+
+    // Twice is as good as once.
+    for (from, back) in [("", "/"), ("settings", "/settings#removed-lent")] {
+        let to = format!("{card_at}/take-back");
+        let form = [("from", from)];
+        let r = w.owner.browser.post_form(&to, &form).await.unwrap();
+        assert_eq!(r.location(), back);
+    }
+    let card = w.page(&card_at).await;
+    at(&card, "Being ended.");
+    assert!(!card.contains("take-back\""));
+    post(&id, "report", json!({ "state": "stuck" })).await;
+    at(
+        &w.page("/").await,
+        "not ended yet, over in 30 min at the latest",
+    );
+    let ended = json!({ "state": "ended", "why": "taken_back", "programs_ended": 3 });
+    post(&id, "report", ended).await;
+    let card = w.page(&card_at).await;
+    at(&card, "Over: taken back, just now.");
+    at(&card, "ended 3 programs");
+    assert!(!w.page("/settings").await.contains(&listed));
+    assert!(!w.page("/").await.contains("data-visit"));
+    at(&w.page(&machine).await, "over: taken back");
+
+    // Declined with a plain form.
+    let id = ask(&w).await;
+    write(&id).await;
+    let to = format!("/visits/{id}/decline");
+    let r = w.owner.browser.post_form(&to, &[]).await.unwrap();
+    assert_eq!(r.location(), "/requests");
+    at(&w.page("/requests").await, "SSH to visitor on web");
+
+    // With another key than the pinned one, the page says what to do.
+    shows(&w, &key("B")).await;
+    let body = json!({ "machine": "web", "minutes": 5, "reason": why });
+    let r = w.agent.post("/api/v1/ssh/visits", &body).await.unwrap();
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let page = w.page(&machine).await;
+    at(&page, "made a new key since");
+    at(
+        &page,
+        "refused: your rules for that machine don&#39;t have the key",
+    );
 }

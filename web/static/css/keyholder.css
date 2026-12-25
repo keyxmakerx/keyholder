@@ -134,7 +134,7 @@ code, kbd, samp, pre, .kh-mono {
   font-family: var(--kh-mono);
   font-size: max(0.9em, 0.8125rem);
 }
-code { overflow-wrap: anywhere; }
+code, .kh-rule p { overflow-wrap: anywhere; }
 pre {
   margin: 0;
   padding: var(--kh-s3) var(--kh-s4);
@@ -386,7 +386,7 @@ pre {
 }
 .kh-facts > div:first-child dt, .kh-facts > div:first-child dd { border-top: 0; padding-top: 0; }
 .kh-facts dt { color: var(--kh-muted); font-size: var(--kh-t-sm); padding-right: var(--kh-s4); padding-top: calc(var(--kh-s3) + 2px); }
-.kh-facts dd { color: var(--kh-ink); }
+.kh-facts dd { color: var(--kh-ink); overflow-wrap: anywhere; }
 .kh-facts dd > .kh-muted, .kh-facts dd > .kh-sub { display: block; margin-top: var(--kh-s1); font-size: var(--kh-t-sm); }
 @media (max-width: 420px) {
   .kh-facts { grid-template-columns: 1fr; }

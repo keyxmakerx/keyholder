@@ -16,7 +16,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 
-use super::{chrome, fmt, folders, person_or_redirect, query};
+use super::{chrome, fmt, folders, person_or_redirect, query, visits};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
 use crate::web::{AppState, Chrome, page};
@@ -31,6 +31,7 @@ const KINDS: &[(&str, &str)] = &[
     ("request", "Requests with a key"),
     ("root", "Root commands"),
     ("folder", "Folders"),
+    ("visit", "SSH visits"),
     ("program", "Programs it started"),
     ("file", "Files in lent folders"),
     ("gap", "Gaps in the recording"),
@@ -60,6 +61,8 @@ struct Want<'a> {
     from: i64,
     /// Only this machine. Entries without one are left out then.
     host: Option<&'a str>,
+    /// Only what this account did there.
+    account: Option<&'a str>,
 }
 
 /// How many entries of each kind are read. Those of the same moment as the last one of the page before come again and
@@ -260,6 +263,22 @@ async fn lent(pool: &SqlitePool, w: &Want<'_>, now: i64, out: &mut Vec<Entry>) -
     Ok(())
 }
 
+async fn let_in(pool: &SqlitePool, w: &Want<'_>, now: i64, out: &mut Vec<Entry>) -> AppResult<()> {
+    for r in visits::asked(pool, w.identity, (w.from, w.until), w.host, SOME).await? {
+        out.push(Entry {
+            at: r.created_at,
+            kind: "visit",
+            what: format!("Asked to log in over SSH as {}", shown(&r.account)),
+            link: Some(format!("/visits/{}", r.id)),
+            text: Some(shown(&r.reason)),
+            notes: vec![visits::how(&r, now)],
+            machine: Some(r.machine),
+            key: r.id,
+        });
+    }
+    Ok(())
+}
+
 /// For what one account did under the login of another, which a process without a login can choose by itself.
 fn other_login(login: &str) -> String {
     format!(
@@ -282,12 +301,19 @@ async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppR
         ring: bool,
         login: Option<String>,
         machine: String,
+        visit: Option<String>,
     }
+    // An account has one visit at a time, and outside one nothing runs under it.
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT p.id, p.at, p.times, p.account, p.program, p.line, p.cut, p.as_root, p.ring, p.login,
-                h.name AS machine
+                h.name AS machine,
+                (SELECT v.request_id FROM ssh_requests r JOIN ssh_visits v ON v.request_id = r.id
+                  WHERE r.host_id = p.host_id AND r.account = p.account AND r.identity_id = p.identity_id
+                    AND p.at BETWEEN v.started_at AND coalesce(v.ended_at, 9223372036854775807)
+                  ORDER BY v.started_at DESC LIMIT 1) AS visit
            FROM activity_programs p JOIN hosts h ON h.id = p.host_id
           WHERE p.identity_id = ?1 AND p.at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR p.host_id = ?4)
+            AND (?6 IS NULL OR p.account = ?6)
           ORDER BY p.at DESC, p.id DESC LIMIT ?5",
     )
     .bind(w.identity)
@@ -295,10 +321,12 @@ async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppR
     .bind(w.until)
     .bind(w.host)
     .bind(SOME)
+    .bind(w.account)
     .fetch_all(pool)
     .await?;
     for r in rows {
         let mut notes = vec![format!("account {}", shown(&r.account))];
+        notes.extend(r.visit.is_some().then(|| "in an SSH visit".to_owned()));
         notes.extend(r.login.as_deref().map(other_login));
         if r.times > 1 {
             notes.push(format!("{} times within a minute or so", r.times));
@@ -314,7 +342,7 @@ async fn programs(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppR
             key: format!("a{:019}", r.id),
             kind: "program",
             machine: Some(r.machine),
-            link: None,
+            link: r.visit.map(|v| format!("/visits/{v}")),
             what: if r.ring {
                 format!(
                     "Used io_uring, whose work isn't recorded, in {}",
@@ -357,6 +385,7 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
                 f.as_root, f.login, f.refused, r.path AS folder, h.name AS machine
            FROM activity_files f JOIN hosts h ON h.id = f.host_id JOIN folder_requests r ON r.id = f.loan_id
           WHERE f.identity_id = ?1 AND f.at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR f.host_id = ?4)
+            AND (?6 IS NULL OR f.account = ?6)
           ORDER BY f.at DESC, f.id DESC LIMIT ?5",
     )
     .bind(w.identity)
@@ -364,6 +393,7 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
     .bind(w.until)
     .bind(w.host)
     .bind(SOME)
+    .bind(w.account)
     .fetch_all(pool)
     .await?;
     for r in rows {
@@ -513,7 +543,8 @@ async fn machines(pool: &SqlitePool, identity: &str) -> AppResult<BTreeMap<Strin
         "SELECT h.id, h.name FROM hosts h
           WHERE EXISTS (SELECT 1 FROM activity_programs p WHERE p.identity_id = ?1 AND p.host_id = h.id)
              OR EXISTS (SELECT 1 FROM root_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)
-             OR EXISTS (SELECT 1 FROM folder_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)",
+             OR EXISTS (SELECT 1 FROM folder_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)
+             OR EXISTS (SELECT 1 FROM ssh_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)",
     )
     .bind(identity)
     .fetch_all(pool)
@@ -576,6 +607,8 @@ struct TimelinePage {
     day: String,
     entries: Vec<Line>,
     narrowed: bool,
+    /// The visit that this is only about: its id, and where it was.
+    visit: Option<(String, String)>,
     older: Option<String>,
 }
 
@@ -588,6 +621,9 @@ pub struct Narrow {
     /// `2026-12-22`, in the owner's time zone.
     #[serde(default)]
     day: String,
+    /// Only what ran in this visit over SSH.
+    #[serde(default)]
+    visit: String,
     /// The last entry of the page before: its time and key.
     #[serde(default)]
     before: String,
@@ -623,20 +659,31 @@ pub async fn show(
     let hosts = machines(pool, &id).await?;
     // Anything that isn't one of the choices narrows nothing, and the form then shows that.
     let kind = KINDS.iter().map(|(v, _)| *v).find(|v| *v == n.kind);
-    let host = hosts.keys().find(|h| **h == n.machine).map(String::as_str);
+    let visit = match n.visit.as_str() {
+        "" => None,
+        v => visits::one_of(pool, &id, v).await?,
+    };
+    let visit = visit.and_then(|r| Some((r.started_at?, r)));
+    let machine = visit.as_ref().map_or(&n.machine, |(_, r)| &r.host_id);
+    let host = hosts.keys().find(|h| *h == machine).map(String::as_str);
     let offset = app.cfg.utc_offset_minutes;
     let day = day_start(&n.day, offset);
     let before = n
         .before
         .split_once('-')
         .and_then(|(at, key)| Some((at.parse::<i64>().ok()?, key)));
-    let from = day.unwrap_or(0);
-    let until = day.map_or(i64::MAX, |d| d + DAY_MS - 1);
+    let mut from = day.unwrap_or(0);
+    let mut until = day.map_or(i64::MAX, |d| d + DAY_MS - 1);
+    if let Some((started, r)) = &visit {
+        from = from.max(*started);
+        until = until.min(r.ended_at.unwrap_or(i64::MAX));
+    }
     let want = Want {
         identity: &id,
         from,
         until: before.map_or(until, |(at, _)| at.min(until)),
         host,
+        account: visit.as_ref().map(|(_, r)| r.account.as_str()),
     };
     let is = |k: &str| kind.is_none_or(|x| x == k);
     let mut all = Vec::new();
@@ -651,6 +698,9 @@ pub async fn show(
     }
     if is("folder") {
         lent(pool, &want, now, &mut all).await?;
+    }
+    if is("visit") {
+        let_in(pool, &want, now, &mut all).await?;
     }
     if is("program") {
         programs(pool, &want, &mut all).await?;
@@ -674,6 +724,7 @@ pub async fn show(
             ("kind", kind.unwrap_or_default()),
             ("machine", host.unwrap_or_default()),
             ("day", if day.is_some() { &n.day } else { "" }),
+            ("visit", visit.as_ref().map_or("", |(_, r)| &r.id)),
         ] {
             if !v.is_empty() {
                 q.append_pair(k, v);
@@ -743,6 +794,7 @@ pub async fn show(
         day: if day.is_some() { n.day } else { String::new() },
         entries,
         narrowed: kind.is_some() || host.is_some() || day.is_some(),
+        visit: visit.map(|(_, r)| (r.id.clone(), r.place())),
         older,
         id,
     })
