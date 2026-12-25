@@ -133,8 +133,10 @@ token, for the same reasons as the broker.
 - **The channel** is a Unix socket in a volume that only `kh-server` and `kh-watcher` mount. Each end checks the
   other's user id, as in decision 0002. The broker can't reach it.
 - **Connecting a service** is done on a settings page and needs a passkey (`watch.connect`). The terms name the
-  service's host and the model. The page says that records in the stricter form go there, and that the service keeps them
-  by its own terms. Every alert channel is told.
+  service's host and the model. The page says that records in the stricter form go there, and that the service keeps
+  them by its own terms. Every alert channel is told.
+- **Another host, model or key** is a new `watch.connect`, with the same passkey, terms and alerts. Changing the host is
+  how records could be led elsewhere, so there is no lighter way to do it.
 - **The service's key** is typed into that page and handed over the socket once. `kh-watcher` keeps it in its own
   volume. Keyholder never stores it, logs it, or puts it in an event, and no page shows it again. It isn't one of the
   keys that can be lent, and no agent route knows about it.
@@ -162,7 +164,7 @@ decides which models the documentation recommends.
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0103 findings and expected things, 0104 the connected service, 0105 reviews and what was sent. 0100 to 0102 are the login's; the range goes to 0109 |
+| Migrations | 0110-0119: 0110 findings and expected things, 0111 the connected service, 0112 reviews and what was sent |
 | Ids | `n_` a finding, `w_` a review |
 | Events | `watch.found`, `watch.seen`, `watch.expected`, `watch.reviewed`, `watch.failed`, `watch.connected`, `watch.disconnected` |
 | Step-ups | `watch.expect`, `watch.connect`, `watch.disconnect` |
@@ -184,7 +186,9 @@ that needs a key and costs money. The documentation gives for each tested model:
 caught, tries that fooled it, and false alarms for each day of normal work.
 
 **The AI review ships only when** the third security audit has closed every finding about secrets in arguments, and at
-least one model catches 95 of 100 planted lines, with and without text that tries to fool it.
+least one model was measured to catch 95 of 100 planted lines, with and without text that tries to fool it. This is
+counted for each kind of planted line, and every kind has to reach it, so that a good average can't hide a kind that is
+missed. The results are in the documentation before 0.2.0-beta.6 is released.
 
 ## What a break-in gives
 
