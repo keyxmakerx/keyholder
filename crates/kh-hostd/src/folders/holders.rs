@@ -9,17 +9,22 @@
 //! itself hangs on a disk. If the helper dies, the next one, or `kh-hostd folder close`, reads what was frozen.
 //!
 //! The account decides how many programs it has and what they hold, so it could make the look last. Whoever takes too
-//! long to look at is ended, and when all the rounds together take too long, every program of the account is. One
-//! account's look never waits for another's.
+//! long to look at is ended, and when all the rounds together take too long, every program of the account is. The same
+//! goes when some couldn't be frozen, or when one was gone before it could be looked at: it may have left a copy of
+//! itself behind that is on no list. One account's look never waits for another's.
 
 use super::reach::{Files, Look};
+use super::sweep::sweep;
 use crate::records::replace;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use rustix::fs::{Mode, OFlags, RawDir};
+use rustix::process::{
+    Pid, PidfdFlags, Signal, Uid, getpriority_user, pidfd_open, pidfd_send_signal,
+};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -27,7 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// How many rounds in a row must find nothing, if some programs couldn't be frozen.
+/// After how many rounds in a row that find nothing it gives up on seeing every program stand still.
 const CLEAN_ROUNDS: u32 = 5;
 /// How long to wait for a cgroup to freeze. A program that waits for a disk takes longer.
 const FREEZE_TIME: Duration = Duration::from_millis(500);
@@ -37,6 +42,10 @@ const FROZEN_AT_MOST: Duration = Duration::from_secs(2);
 pub const LOOK_AT_MOST: Duration = Duration::from_secs(5);
 /// How long the programs that were ended may take to be gone.
 const GONE_TIME: Duration = Duration::from_secs(5);
+/// How long to look for programs that show only by their traces, before they are ended without being counted.
+const SEEN_TIME: Duration = Duration::from_millis(500);
+/// How many processes that started during a look are looked at too.
+const NEW_AT_MOST: u32 = 64;
 /// How many rounds there are at most.
 const MAX_ROUNDS: u32 = 50;
 
@@ -305,12 +314,12 @@ impl Frozen<'_> {
     ///
     /// The processes can't be listed, or what is frozen can't be written down first.
     pub fn all_of(&self, uids: &Uids) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
-        let mut all = processes(uids)?;
+        let mut all = processes(uids)?.0;
         for _ in 0..MAX_ROUNDS {
             let still = self.freeze(&all, uids)?;
-            let now = processes(uids)?;
+            let (now, sure) = processes(uids)?;
             // Until no process is new, some may still start others.
-            let same = now.keys().eq(all.keys());
+            let same = sure && now.keys().eq(all.keys());
             all = now;
             if same || self.is_over() {
                 return Ok((all, still && same));
@@ -347,33 +356,87 @@ fn is_frozen(group: &Path) -> bool {
 }
 
 /// The uids a process has.
-fn uids_of(pid: i32) -> Option<Vec<u32>> {
+pub(super) fn uids_of(pid: i32) -> Option<Vec<u32>> {
     let text = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let line = text.lines().find_map(|l| l.strip_prefix("Uid:"))?;
     line.split_whitespace().map(|n| n.parse().ok()).collect()
 }
 
-/// The process of this name in `/proc`, if it runs as the account.
-fn process(name: &OsStr, uids: &Uids) -> Option<(i32, OwnedFd)> {
-    let pid = Pid::from_raw(name.to_str()?.parse().ok()?)?;
+/// This process, if it runs as the account. `Err` if it can't be said, mostly because it has just ended. One that had
+/// ended before, and only waits for its parent to ask, is nobody's.
+fn process(pid: Pid, uids: &Uids) -> Result<Option<OwnedFd>, ()> {
     // Held first, so that the number can't pass to another process after it was looked at.
-    let held = pidfd_open(pid, PidfdFlags::empty()).ok()?;
-    let pid = pid.as_raw_pid();
-    let theirs = uids_of(pid)?.iter().any(|u| uids.has(*u));
-    theirs.then_some((pid, held))
+    let held = pidfd_open(pid, PidfdFlags::empty()).map_err(|_| ())?;
+    if is_gone(&held) {
+        return Ok(None);
+    }
+    let theirs = uids_of(pid.as_raw_pid()).ok_or(())?;
+    Ok(theirs.iter().any(|u| uids.has(*u)).then_some(held))
 }
 
-/// Every process that runs as the account, by number.
-fn processes(uids: &Uids) -> io::Result<BTreeMap<i32, OwnedFd>> {
+/// Whether any process has this as its real uid. The kernel keeps its own list in the order in which they started, so
+/// this misses nobody, but it can't say who.
+fn is_there(uid: u32) -> bool {
+    getpriority_user(Uid::from_raw(uid)).is_ok()
+}
+
+/// The number that the newest process got.
+fn newest() -> io::Result<i32> {
+    let text = fs::read_to_string("/proc/loadavg")?;
+    let last = text.split_whitespace().last().and_then(|n| n.parse().ok());
+    last.ok_or_else(|| ErrorKind::InvalidData.into())
+}
+
+/// Every process that runs as the account, by number, and whether that is certain.
+///
+/// The list goes up by number, and a new process gets a higher one than all before it. So the list never misses a
+/// program that keeps starting a copy of itself and ending. It has one of the copies on it, which may be gone when it
+/// is looked at, and then this isn't certain. Only when the numbers start again from the bottom can a copy slip behind.
+/// It can't do that twice in a row, so this looks twice.
+fn processes(uids: &Uids) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
+    let (mut all, once) = listed(uids)?;
+    let (more, twice) = listed(uids)?;
+    all.extend(more);
+    Ok((all, once && twice))
+}
+
+/// One look. The list could run after a program that starts copies for long, so it doesn't follow for more than
+/// [`NEW_AT_MOST`].
+fn listed(uids: &Uids) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
     let mut all = BTreeMap::new();
-    for e in fs::read_dir("/proc")? {
-        all.extend(process(&e?.file_name(), uids));
+    let before = newest()?;
+    let mut sure = true;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let proc = rustix::fs::open("/proc", flags, Mode::empty())?;
+    // Room for a few names only, so that they are looked at right after they are listed.
+    let mut few = [MaybeUninit::<u8>::uninit(); 160];
+    let mut list = RawDir::new(&proc, &mut few);
+    let mut new = 0;
+    while let Some(e) = list.next() {
+        let name = e?.file_name().to_str().ok().and_then(|n| n.parse().ok());
+        let Some(pid) = name.and_then(Pid::from_raw) else {
+            continue;
+        };
+        if pid.as_raw_pid() > before {
+            new += 1;
+        }
+        if new > NEW_AT_MOST {
+            sure = false;
+            break;
+        }
+        match process(pid, uids) {
+            Ok(Some(held)) => {
+                all.insert(pid.as_raw_pid(), held);
+            }
+            Ok(None) => {}
+            Err(()) => sure = false,
+        }
     }
-    Ok(all)
+    Ok((all, sure && newest()? >= before))
 }
 
 /// Ends every process of the account that can still get at the folder `top` with these files in it. Returns how many.
-/// If that takes too long, it ends all of the account's processes.
+/// If that takes too long, or not every one of the account's processes could be held still, it ends them all.
 ///
 /// # Errors
 ///
@@ -406,7 +469,8 @@ pub fn end_holders(
             return r;
         }
         eprintln!(
-            "kh-hostd: it took too long to find who was still in a folder, so every program of uid {account} was ended"
+            "kh-hostd: not every program of uid {account} could be held still while kh-hostd looked who was still in a \
+             folder, so all of them were ended"
         );
         end_all(uids, ended, None).map(|()| true)
     });
@@ -415,7 +479,7 @@ pub fn end_holders(
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// Looks until nobody is found any more. Returns whether it got that far in time.
+/// Looks until nobody is found while all of them stand still. Returns whether it got that far.
 fn end_found(
     uids: &Uids,
     top: &OwnedFd,
@@ -448,8 +512,11 @@ fn end_found(
         drop(frozen);
         time = time.saturating_sub(began.elapsed());
         clean = if found { 0 } else { clean + 1 };
-        if clean == CLEAN_ROUNDS || (clean == 1 && still) {
+        if clean > 0 && still {
             return Ok(true);
+        }
+        if clean == CLEAN_ROUNDS {
+            return Ok(false);
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -479,28 +546,35 @@ fn is_in(pid: i32, group: &Path) -> bool {
     has(group) || inside.into_iter().any(|e| has(&e.path()))
 }
 
-/// Ends all of the account's processes, and waits until they are gone.
+/// Ends all of the account's processes, and waits until they are gone. Those in `spare` are only left alone while the
+/// helper runs a test there: see [`super::sweep::Turn`].
 fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>, spare: Option<&Path>) -> io::Result<()> {
-    let until = Instant::now() + GONE_TIME;
+    let account = uids.0.first().map_or(0, |u| u.0);
+    let began = Instant::now();
+    let mut swept = false;
     loop {
         // All of them first: some end by themselves once another is gone, and would be missing from the count.
-        let mut left = Vec::new();
-        for e in fs::read_dir("/proc")? {
-            if let Some((pid, held)) = process(&e?.file_name(), uids)
-                && !is_gone(&held)
-                && !spare.is_some_and(|s| is_in(pid, s))
-            {
-                left.push((pid, held));
-            }
-        }
-        if left.is_empty() {
+        let (mut left, sure) = processes(uids)?;
+        let found = left.len();
+        left.retain(|pid, _| !spare.is_some_and(|s| is_in(*pid, s)));
+        if left.is_empty() && swept {
             return Ok(());
         }
-        for (_, held) in &left {
+        for held in left.values() {
             let _ = pidfd_send_signal(held, Signal::KILL);
         }
-        locked(ended).extend(left.iter().map(|(pid, _)| *pid));
-        if Instant::now() > until {
+        // Someone may be there who hasn't been seen yet, so look again: the owner is told how many there were.
+        if found == 0 && !sure && is_there(account) {
+            if began.elapsed() < SEEN_TIME {
+                continue;
+            }
+            // Never seen, but it is there. It counts as one, under a number that no process has.
+            locked(ended).insert(0);
+        }
+        locked(ended).extend(left.into_keys());
+        sweep(account)?;
+        swept = true;
+        if began.elapsed() > SEEN_TIME + GONE_TIME {
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
                 "programs of the account don't end",

@@ -14,6 +14,7 @@ pub mod rules;
 pub mod x32;
 
 use crate::account;
+use crate::folders::sweep::turn;
 use crate::records;
 use crate::run::Runner;
 use crate::service::random;
@@ -901,6 +902,11 @@ impl Recorder {
     /// Starts a program as the account, and waits for the record of it. The account can send signals to that program, so
     /// one time limit covers all of it.
     fn probe(&self, a: &Account) -> Result<(), Stop> {
+        // The helper may be ending all that runs as this account, and that would end the test too.
+        turn(a.uid).test(|| self.probe_once(a))
+    }
+
+    fn probe_once(&self, a: &Account) -> Result<(), Stop> {
         let number = crate::program::hex(&random::<16>().map_err(unclear)?);
         let (_, gid) = account::numbers(&a.name).map_err(unclear)?;
         self.shared.told().probes.insert(number.clone());

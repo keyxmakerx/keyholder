@@ -189,14 +189,16 @@ At the end of the time, on `kh folder done`, "Take back", a pause, "Shut it all 
    in it is new. Only then does it restore what was left out. It freezes a cgroup only if the account is alone
    in it, or if it is a login session, where the owner's terminal then stands still for some milliseconds. It never
    freezes a service or its own cgroup. Nothing stays frozen for more than 2 seconds in one look: a thread of its own lets
-   everything go on, also when the look hangs on a disk, and the helper then looks five times without freezing. What is
+   everything go on, also when the look hangs on a disk, and the helper then looks again without freezing. What is
    frozen is written to a file of root's first. If the helper dies, its next start and `kh-hostd folder close`, which
    systemd runs then, let everything on that list go on.
 
    The AI decides how many programs it has and what they hold, so the look has limits. A program that takes more than a
    second to look at, or that has a folder open more than 4,096 levels deep, counts as inside. If one look takes more
-   than 5 seconds in all, **every program of the account is ended**, wherever it is. Accounts are looked at side by
-   side, so none waits for another.
+   than 5 seconds in all, or if it can't tell that every program of the account stood still for it, **every program of
+   the account is ended**, wherever it is. That takes one call: a thread of the helper takes on the account's uid, and
+   no other right, and sends the kill signal to everything that it may. Accounts are looked at side by side, so none
+   waits for another.
 4. Call `settle(loan)`, so that recording takes its last look while the files still show who made them.
 5. **Hand over what the AI made**, after a loan with write access. Each new entry owned by the account goes to the owner
    and group of the lent folder. Then its ACL and mode are written anew: no entry for the account, no setuid or setgid
@@ -284,8 +286,8 @@ checks it before each loan, and so does `kh-hostd doctor`.
 - **A full disk.** The AI can fill the file system that the folder is on. The helper has no quota.
 - **Programs that check modes.** During a loan a file shows its mask as the group's rights, so `0600` looks like
   `0660`. Some programs, such as `ssh`, then refuse the file. It is right again afterwards.
-- **A program that passes a file handle around, in a cgroup that isn't frozen**, such as a service that others share.
-  The helper looks five times then, but not at one moment.
+- **More programs ending than were in the folder.** Where the account's programs share a cgroup with others, such as
+  under cron or without systemd, the helper can't hold them still, and ends all of the account's programs.
 - **A file or folder that the owner moves out during a loan.** It keeps the entry for the account. The end of the loan
   says how many of the first files weren't found.
 - **A container that the account started before its range was removed.** It runs under uids that no longer lead back to

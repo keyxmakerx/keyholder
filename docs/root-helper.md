@@ -115,8 +115,9 @@ no task, service or timer on the machine may name it. The refusal says which.
 A folder ends when its time is up, when you press **Take back** on Now, when the AI gives it back, when Keyholder pauses
 the AI, when you shut everything down, and when the machine restarts. What the AI made with write access then goes to
 the folder's owner. A folder also closes, and opens again by itself, while recording has stopped, while the helper isn't
-running, and when Keyholder didn't answer for 5 minutes. The AI's programs in it are ended then too. Replacing or
-revoking the AI's token doesn't end a loan.
+running, and when Keyholder didn't answer for 5 minutes. The AI's programs in it are ended then too. If the helper
+can't tell which ones those are, it ends all of the AI's programs. That is always so where the AI doesn't run in a login
+session or a systemd service of its own, for example under cron. Replacing or revoking the AI's token doesn't end a loan.
 
 Git refuses to work in a folder of another account until the AI's account names it as safe:
 `git config --global --add safe.directory <the place that kh folder printed>`. It also fails on a commit that would

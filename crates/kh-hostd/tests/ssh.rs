@@ -15,6 +15,7 @@ use kh_core::root::Section;
 use kh_core::root::ssh::{SshKey, VisitDoc};
 use kh_hostd::console::{Console, Stopped};
 use kh_hostd::daemon::Place;
+use kh_hostd::folders::sweep::{sweep, turn};
 use kh_hostd::recording::{Ready, Stop};
 use kh_hostd::records::Records;
 use kh_hostd::service::Net;
@@ -92,6 +93,8 @@ impl Drop for Account {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        // The next test's account may get the same uid.
+        let _ = sweep(self.uid);
         let _ = Command::new("userdel")
             .args(["-f", "-r", &self.name])
             .output();
@@ -1092,18 +1095,12 @@ fn nothing_runs_under_the_account_outside_a_visit() {
         return;
     }
     let m = Machine::new();
-    // The helper's own test under the account is no stray.
-    let mut own = Machine::program(&m.visitor);
-    let group = m.cgroups.0.join("test-1");
-    fs::create_dir(&group).unwrap();
-    fs::write(group.join("cgroup.procs"), own.id().to_string()).unwrap();
     let mut stray = Machine::program(&m.visitor);
     let mut bystander = Machine::program(&m.owner);
     // A line that nobody opened a visit for goes as well.
     fs::write(m.w.server.keys.join(&m.visitor.name), "restrict\n").unwrap();
     m.round();
     assert!(!stray.wait().unwrap().success());
-    assert!(own.try_wait().unwrap().is_none());
     assert!(bystander.try_wait().unwrap().is_none());
     assert_eq!(fs::read_dir(&m.w.server.keys).unwrap().count(), 0);
     assert_eq!(m.strays(), 1);
@@ -1113,6 +1110,31 @@ fn nothing_runs_under_the_account_outside_a_visit() {
     later(3);
     m.round();
     assert!(!stray.wait().unwrap().success());
+    assert_eq!(m.strays(), 1);
+
+    // The helper's own test under the account is no stray, and is over before anything ends.
+    let group = m.cgroups.0.join("test-1");
+    fs::create_dir(&group).unwrap();
+    let (say, said) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let test = || {
+                let mut own = Machine::program(&m.visitor);
+                fs::write(group.join("cgroup.procs"), own.id().to_string()).unwrap();
+                say.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(own.try_wait().unwrap().is_none());
+                own.kill().unwrap();
+                own.wait().unwrap();
+                Ok::<_, ()>(())
+            };
+            turn(m.visitor.uid).test(test).unwrap();
+        });
+        said.recv().unwrap();
+        later(700);
+        m.round();
+    });
+    fs::remove_dir(group).unwrap();
     assert_eq!(m.strays(), 1);
 
     // It isn't there when a visit opens either.
@@ -1127,10 +1149,6 @@ fn nothing_runs_under_the_account_outside_a_visit() {
     ));
     m.net.work.lock().unwrap().clear();
     m.round();
-    assert!(own.try_wait().unwrap().is_none());
-    own.kill().unwrap();
-    own.wait().unwrap();
-    fs::remove_dir(group).unwrap();
 
     // An account that the SSH server isn't set up for is in use, for all the helper knows.
     m.w.server.remove().unwrap();
