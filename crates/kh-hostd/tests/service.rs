@@ -241,6 +241,18 @@ impl Ready for Gate {
         assert_eq!(self.unsent.lock().unwrap().remove(0).number, number);
         Ok(())
     }
+
+    fn lost(&self) -> io::Result<Option<u64>> {
+        Ok(Some(7))
+    }
+
+    fn seen(&self, at: u64) -> io::Result<bool> {
+        Ok(at == 7)
+    }
+
+    fn changes(&self, _: FolderLoanId) -> io::Result<kh_core::activity::Answer> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
 }
 
 /// Stands in for the record of what is done with files. It notes when it is called, and whether anyone had access

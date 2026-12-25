@@ -901,6 +901,86 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /api/v1/root/activity/orders:
+    get:
+      tags: [root]
+      operationId: hostActivityOrders
+      summary: What the owner signed for the recording on this machine
+      description: |
+        `activity.show` asks what changed in a lent folder, and `activity.gap_seen` says that the owner has looked after
+        records were lost. The machine checks each signature itself. An order stays in the list for 10 minutes, or until
+        it is answered. With `wait`, the call holds until there is one.
+      security:
+        - hostToken: []
+      parameters:
+        - name: wait
+          in: query
+          description: Seconds to wait for an order.
+          schema: { type: integer, minimum: 0, maximum: 30, default: 0 }
+      responses:
+        "200":
+          description: The orders, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orders]
+                properties:
+                  orders:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, action, proof]
+                      properties:
+                        id: { type: string }
+                        action: { type: string, enum: [activity.show, activity.gap_seen] }
+                        proof:
+                          $ref: "#/components/schemas/SignedProof"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/activity/orders/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The order's id.
+        schema: { type: string }
+    post:
+      tags: [root]
+      operationId: answerActivityOrder
+      summary: What the machine did about one of them
+      description: |
+        At most 1 MiB. What files hold is kept in memory for 10 minutes and shown only to the owner who signed. No route
+        returns it, and it is never stored. An order can be answered once.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivityAnswer"
+      responses:
+        "200":
+          description: Taken.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /api/v1/root/requests/{id}/result:
     parameters:
       - $ref: "#/components/parameters/RootRunId"
@@ -1234,6 +1314,37 @@ components:
             - lost
             - unsent
             - unclear
+        lost_at:
+          type: integer
+          minimum: 0
+          description: When records were lost, in Unix milliseconds, while that waits for the owner.
+    ActivityAnswer:
+      type: object
+      additionalProperties: false
+      required: [answer]
+      properties:
+        answer:
+          type: string
+          enum: [changes, seen, nothing, refused, failed]
+          description: "`refused`: the machine doesn't believe the signature."
+        files:
+          type: array
+          maxItems: 2000
+          description: Only with `changes`.
+          items:
+            type: object
+            additionalProperties: false
+            required: [path, was, now, programs, unexplained, same, lines, cut]
+            properties:
+              path: { type: string }
+              was: { type: [integer, "null"], description: Its size before the loan. }
+              now: { type: [integer, "null"], description: Its size at the last look. }
+              programs: { type: array, maxItems: 5, items: { type: string } }
+              unexplained: { type: boolean, description: Some of it was done by someone else or not known by whom. }
+              same: { type: boolean, description: It holds the same as before. }
+              lines: { type: [string, "null"], description: "The lines that differ, or null if the machine kept no text." }
+              cut: { type: boolean, description: Not all lines are here. }
+        more: { type: integer, minimum: 0, description: Only with `changes`. How many more files changed. }
     ActivityBatch:
       type: object
       additionalProperties: false

@@ -10,8 +10,9 @@ use crate::records::Records;
 use crate::run::Runner;
 use crate::service::{Service, boot_secs, clear_inputs};
 use crate::trust::TrustFile;
+use kh_core::id::FolderLoanId;
 use kh_core::root::talk::SOCKET;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -26,6 +27,8 @@ use std::time::Duration;
 const TICK: Duration = Duration::from_secs(60);
 /// The least time between two such rounds.
 const PAUSE: Duration = Duration::from_secs(5);
+/// How long to wait before Keyholder is asked again for orders, once it didn't answer.
+const ASK_AGAIN: Duration = Duration::from_secs(15);
 /// How often the lent folders are looked after.
 const FOLDERS: Duration = Duration::from_secs(1);
 /// How many connections may be open at once, over all accounts.
@@ -125,6 +128,12 @@ impl Place {
         Files::new(self.state.join("files"), self.places.clone())
     }
 
+    /// The part of it about one loan.
+    #[must_use]
+    pub fn files_of(&self, loan: FolderLoanId) -> PathBuf {
+        self.state.join("files").join(loan.to_string())
+    }
+
     /// The machine's records.
     ///
     /// # Errors
@@ -201,6 +210,19 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
             if rest {
                 recorder.wait(TICK.saturating_sub(PAUSE));
             }
+        }
+    })?;
+    let asker = service.clone();
+    std::thread::Builder::new().spawn(move || {
+        let mut done = BTreeSet::new();
+        loop {
+            let answered = asker.follow_orders(&mut done);
+            // Keyholder keeps an order in its list until it has the answer, and that may fail.
+            std::thread::sleep(if answered {
+                Duration::from_secs(1)
+            } else {
+                ASK_AGAIN
+            });
         }
     })?;
     let open = Arc::new(AtomicUsize::new(0));

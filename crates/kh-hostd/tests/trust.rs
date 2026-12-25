@@ -254,3 +254,54 @@ fn a_new_passkey_needs_a_trusted_one_and_the_console() {
     t.keep_passkeys(&[]);
     assert!(t.no_key_left().unwrap().contains("kh-hostd enrol"));
 }
+
+#[test]
+fn an_order_counts_for_one_machine_one_loss_and_a_short_time() {
+    use kh_core::id::FolderLoanId;
+    use kh_hostd::trust::Look;
+    let mut key = Key::new("pk_1");
+    let t = ready(&mut key);
+    let loan = FolderLoanId::from_parts(1, [1; 10]).unwrap();
+    let (here, now) = (t.host().to_string(), 1_000_000);
+    let show = |k: &mut Key, machine: &str, at: u64| {
+        let terms = k
+            .terms("activity.show")
+            .with("machine", machine)
+            .with("loan", loan.to_string())
+            .with("asked_at", at.to_string())
+            .text();
+        k.sign(&terms)
+    };
+    let s = show(&mut key, &here, now - 60);
+    assert_eq!(
+        t.take_order("activity.show", &s, now).unwrap(),
+        Look::Changes(loan)
+    );
+    // The same signature for something else, changed, later, or on another machine.
+    t.take_order("activity.gap_seen", &s, now).unwrap_err();
+    t.take_order("root.policy", &s, now).unwrap_err();
+    let mut other = s.clone();
+    other.terms = other.terms.replace("999940", "999941");
+    t.take_order("activity.show", &other, now).unwrap_err();
+    assert!(matches!(
+        t.take_order("activity.show", &s, now + 600),
+        Err(TrustError::Late)
+    ));
+    let there = show(&mut key, &host(9).to_string(), now);
+    t.take_order("activity.show", &there, now).unwrap_err();
+    let stranger = show(&mut Key::new("pk_1"), &here, now);
+    t.take_order("activity.show", &stranger, now).unwrap_err();
+
+    let terms = key
+        .terms("activity.gap_seen")
+        .with("machine", here)
+        .with("lost_at", "7");
+    let s = key.sign(&terms.text());
+    assert_eq!(
+        t.take_order("activity.gap_seen", &s, now).unwrap(),
+        Look::Seen(7)
+    );
+    // Something more in the terms isn't passed over.
+    let s = key.sign(&terms.with("also", "this").text());
+    t.take_order("activity.gap_seen", &s, now).unwrap_err();
+}

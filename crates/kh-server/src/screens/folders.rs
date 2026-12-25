@@ -4,10 +4,12 @@
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::Response;
+use kh_core::activity::{Change, NO_TEXT};
 use kh_core::id::FolderLoanId;
 use kh_core::root::folder::{FolderDoc, Listed};
 use kh_core::root::shown::{has_lookalike_risk, shown};
 use sqlx::SqlitePool;
+use std::time::{Duration, Instant};
 
 use super::now::Ask;
 use super::requests::{Decided, Fact, Flag, state_words};
@@ -15,6 +17,7 @@ use super::{chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
 use crate::root::actions::root_error;
+use crate::root::looks::{self, Said};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
 use crate::web::{AppState, Chrome, page, see_other};
@@ -125,6 +128,11 @@ impl FolderRow {
     /// The path, with nothing in it that could hide.
     pub fn shown(&self) -> String {
         shown(&self.path)
+    }
+
+    /// Whether it was open once, on a machine that can still be asked.
+    fn has_changes(&self) -> bool {
+        self.opened_at.is_some() && !self.machine_removed
     }
 
     fn is_out(&self) -> bool {
@@ -531,6 +539,8 @@ struct CardPage {
     /// What the end of the loan came to.
     counts: Vec<String>,
     take_back: bool,
+    /// Whether the machine can say what changed in it.
+    changes: bool,
     /// `None` when the machine refused before it wrote one.
     doc: Option<DocView>,
     flags: Vec<Flag>,
@@ -637,6 +647,7 @@ pub async fn card(
         outcome: (!pending).then_some(outcome),
         counts: counts.as_ref().map(counted).unwrap_or_default(),
         take_back: r.is_out() && !r.machine_removed && !r.is_recalled(now),
+        changes: r.has_changes(),
         flags: match &doc {
             Some(d) if pending => flags(d),
             _ => Vec::new(),
@@ -647,6 +658,149 @@ pub async fn card(
         who: r.identity,
         machine: r.machine,
         reason: r.reason,
+    })
+}
+
+/// How long the page waits for the machine before it says that there is no answer yet.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+/// One file on the page.
+struct Changed {
+    path: String,
+    how: String,
+    /// The lines that differ, each with its mark in front.
+    lines: Vec<String>,
+    note: Option<&'static str>,
+}
+
+impl Changed {
+    fn new(c: &Change) -> Self {
+        let mut how = match (c.was, c.now) {
+            (None, None) => "made and deleted again".to_owned(),
+            (None, Some(n)) => format!("new, {}", size(n)),
+            (Some(n), None) => format!("deleted, was {}", size(n)),
+            (Some(a), Some(b)) => format!("{} before, {} after", size(a), size(b)),
+        };
+        if !c.programs.is_empty() {
+            let names: Vec<_> = c.programs.iter().map(|p| shown(p)).collect();
+            how.push_str(&format!(", with {}", names.join(", ")));
+        }
+        how.push_str(match (c.unexplained, c.programs.is_empty()) {
+            (true, true) => ", by someone else or not known by whom",
+            (true, false) => ", and also by someone else or not known by whom",
+            _ => "",
+        });
+        Self {
+            path: shown(&c.path),
+            how,
+            lines: c.lines.iter().flat_map(|t| t.lines().map(shown)).collect(),
+            note: if c.same {
+                Some("It holds the same as before.")
+            } else if c.lines.is_none() {
+                Some(NO_TEXT)
+            } else if c.cut {
+                Some("Not all of it fits here. This shows the rest, on the machine:")
+            } else {
+                None
+            },
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "changes.html")]
+struct ChangesPage {
+    c: Chrome,
+    id: String,
+    who: String,
+    machine: String,
+    path: String,
+    /// What there is to say instead of a list.
+    says: Option<&'static str>,
+    /// Whether a new signature can help.
+    ask: bool,
+    /// Whether loading the page again can.
+    again: bool,
+    files: Vec<Changed>,
+    more: u32,
+}
+
+/// `GET /folders/{id}/changes`: what the machine sent for this person's passkey, for ten minutes.
+pub async fn changes(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let person = require_person(&s)?;
+    let id = FolderLoanId::parse(&id).map_err(|_| AppError::NotFound)?;
+    let pool = app.store.pool();
+    let r = rows(pool, "WHERE r.id = ?", &id.to_string())
+        .await?
+        .pop()
+        .filter(FolderRow::has_changes)
+        .ok_or(AppError::NotFound)?;
+    let asked = looks::asked(pool, person, id).await?;
+    let mut said = None;
+    if let Some(proof) = &asked {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            said = app.answers.get(proof);
+            if said.is_some() || Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    let again = asked.is_some() && said.is_none();
+    let (says, files, more) = match said {
+        None if again => (
+            Some(
+                "The machine hasn't answered yet. If it is on and connected, load this page again in a moment.",
+            ),
+            Vec::new(),
+            0,
+        ),
+        None => (None, Vec::new(), 0),
+        Some(Said::Changes(files, 0)) if files.is_empty() => (
+            Some("No file in it was found changed. Renames are only in what the AI did."),
+            Vec::new(),
+            0,
+        ),
+        Some(Said::Changes(files, more)) => (None, files.iter().map(Changed::new).collect(), more),
+        Some(Said::Nothing) => (
+            Some("The machine keeps nothing about this folder any more. It does for 90 days."),
+            Vec::new(),
+            0,
+        ),
+        Some(Said::Refused) => (
+            Some(
+                "The machine didn't accept your passkey's signature. Either it doesn't trust this passkey yet, or its \
+                 clock is wrong. Its log says which: journalctl -u kh-hostd",
+            ),
+            Vec::new(),
+            0,
+        ),
+        Some(Said::Failed) => (
+            Some("The machine couldn't put it together. Its log says why: journalctl -u kh-hostd"),
+            Vec::new(),
+            0,
+        ),
+    };
+    // Like every page, it is never stored by the browser.
+    page(&ChangesPage {
+        c: chrome(&app, "What changed", "changes", &s).await?,
+        id: id.to_string(),
+        path: r.shown(),
+        who: r.identity,
+        machine: r.machine,
+        ask: files.is_empty() && !again,
+        again,
+        says,
+        files,
+        more,
     })
 }
 

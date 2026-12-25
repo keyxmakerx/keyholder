@@ -6,7 +6,7 @@
 use crate::folders::walk::Pin;
 use crate::program::{hash, hex};
 use crate::records::{self, Approval};
-use kh_core::id::HostId;
+use kh_core::id::{FolderLoanId, HostId};
 use kh_core::root::folder::{FolderDoc, FolderError};
 use kh_core::root::{PolicyError, RunDoc, RunError, Section};
 use kh_proof::enrol::{Answer, TrustedKey};
@@ -55,6 +55,9 @@ pub enum TrustError {
     /// Someone else's account has this name now, or it was never added.
     #[error("the account {0:?} was not added at this machine's console")]
     Account(String),
+    /// The signature is for another time.
+    #[error("it was signed too long ago, or this machine's clock is wrong")]
+    Late,
     /// What is waiting isn't what was shown.
     #[error("what is waiting has changed since it was shown")]
     Changed,
@@ -72,6 +75,18 @@ pub struct Signed {
     pub nonce: String,
     /// The browser's answer.
     pub assertion: String,
+}
+
+/// How far the time in a signature may be from this machine's.
+const ORDER_SECS: u64 = 10 * 60;
+
+/// What the owner wants with the recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// They have looked at the records lost at that time.
+    Seen(u64),
+    /// They want to see what changed in a lent folder.
+    Changes(FolderLoanId),
 }
 
 /// Everything pinned on this machine. Kept in a file that only root can read or write.
@@ -317,6 +332,38 @@ impl Trust {
     /// The console accepts that these are the folders the owner means.
     pub fn pin_folders(&mut self, pins: BTreeMap<String, Pin>) {
         self.folders = pins;
+    }
+
+    /// Reads what the owner signed about the recording here.
+    ///
+    /// Each loss of records has a time of its own, so that a signature about one is good for no other. One that asks to
+    /// see what changed says when it was asked for, and is good for a short time only. `now` is in Unix seconds.
+    ///
+    /// # Errors
+    ///
+    /// It isn't believed.
+    pub fn take_order(&self, action: &str, s: &Signed, now: u64) -> Result<Look, TrustError> {
+        let said: Vec<(String, String)> = match action {
+            "activity.gap_seen" | "activity.show" => self.read(s, action)?.collect(),
+            _ => return Err(TrustError::Form),
+        };
+        let said: Vec<(&str, &str)> = said.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let host = self.host.to_string();
+        let number = |v: &str| v.parse::<u64>().map_err(|_| TrustError::Form);
+        match (action, said.as_slice()) {
+            ("activity.gap_seen", [("machine", h), ("lost_at", at)]) if *h == host => {
+                Ok(Look::Seen(number(at)?))
+            }
+            ("activity.show", [("machine", h), ("loan", loan), ("asked_at", at)]) if *h == host => {
+                if number(at)?.abs_diff(now) > ORDER_SECS {
+                    return Err(TrustError::Late);
+                }
+                FolderLoanId::parse(loan)
+                    .map(Look::Changes)
+                    .map_err(|_| TrustError::Form)
+            }
+            _ => Err(TrustError::Form),
+        }
     }
 
     /// Reads signed terms as `[key, value]` pairs, after checking who signed them and for what.

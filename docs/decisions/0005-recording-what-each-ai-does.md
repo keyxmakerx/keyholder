@@ -203,11 +203,15 @@ A folder with another file system mounted inside can't be watched as one, so it 
 
 The contents of a file stay on the machine until the owner asks:
 
-- at the console: `sudo kh-hostd activity show <loan or change>`;
-- on the web: "Show what changed" on a folder loan asks for a passkey (`activity.show`). The terms name the machine
-  and the loan. **The helper verifies the signature itself**, so a hacked Keyholder can't collect the contents of lent
-  folders on its own. The helper sends at most 1 MiB. Keyholder keeps it in memory for 10 minutes, never on disk, and
-  writes `activity.shown`.
+- at the console: `sudo kh-hostd activity show <loan>`;
+- on the web: "Show what changed" on a folder loan asks for a passkey (`activity.show`). The terms name the machine,
+  the loan and the time. **The helper verifies the signature itself**, and takes it once and within 10 minutes. So a
+  hacked Keyholder can't collect the contents of lent folders on its own. The helper sends the lines that differ, at
+  most 1 MiB. Keyholder keeps them in memory for 10 minutes, for the owner who signed, never on disk, and writes
+  `activity.shown`.
+
+The helper asks Keyholder for such signatures with a call that waits. The signature after lost records takes the same
+way. Its terms name the machine and the time of the loss, so that it is good for no later one.
 
 ## The AI's timeline
 
@@ -226,10 +230,10 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions, 0064 another account's login |
+| Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions, 0064 another account's login, 0065 the owner's signatures for a machine |
 | Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown` |
 | Step-ups | `activity.gap_seen`, `activity.show` |
-| Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch). Both only with the machine's `khh_` token |
+| Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch), `GET /api/v1/root/activity/orders` and `POST /api/v1/root/activity/orders/{id}` (what the owner signed, and the answer). All only with the machine's `khh_` token |
 
 Batches are numbered without gaps per machine. The same number twice with the same contents is accepted once, and
 anything else is refused and alerted. The machine names the account; Keyholder finds the identity from the policy.

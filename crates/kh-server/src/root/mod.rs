@@ -7,6 +7,7 @@ pub mod actions;
 mod activity;
 pub mod api;
 pub mod folders;
+pub mod looks;
 
 use std::collections::{BTreeMap, BTreeSet};
 

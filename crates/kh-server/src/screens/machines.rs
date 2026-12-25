@@ -40,6 +40,8 @@ pub struct MachineView {
     pub low_disk: Option<String>,
     /// Why what the AIs do there isn't known to be recorded, once the machine is added.
     pub unrecorded: Option<String>,
+    /// Since when lost records wait for the owner.
+    pub lost: Option<String>,
 }
 
 /// Whether the owner has to do something about recording, and in words what is wrong.
@@ -97,6 +99,7 @@ impl MachineView {
             enrolled: m.enrolled_at.is_some(),
             low_disk: m.low_disk_at.map(|t| fmt::ago(t, now)),
             unrecorded,
+            lost: m.lost_at.map(|t| fmt::ago(t, now)),
         }
     }
 }

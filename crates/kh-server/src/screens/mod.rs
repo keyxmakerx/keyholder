@@ -42,6 +42,7 @@ pub fn routes() -> Router<AppState> {
         .route("/runs/{id}", get(runs::card))
         .route("/runs/{id}/decline", post(runs::decline))
         .route("/folders/{id}", get(folders::card))
+        .route("/folders/{id}/changes", get(folders::changes))
         .route("/folders/{id}/decline", post(folders::decline))
         .route("/folders/{id}/take-back", post(folders::take_back))
         .route("/machines", get(machines::list))

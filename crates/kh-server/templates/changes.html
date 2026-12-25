@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-stack">
+  <p class="kh-eyebrow"><a href="/folders/{{ id }}">Folder request</a> / what changed</p>
+  <h1>What changed in the folder</h1>
+  <p class="kh-key" id="path">{{ path }}</p>
+  <p class="kh-muted">Lent to {{ who }} on {{ machine }}. This compares the first look, before the AI got in, with the latest one. A renamed file is listed only if it also changed; every rename the machine recorded is in what the AI did, and so is each file that couldn't be looked at.</p>
+</div>
+
+{% if let Some(t) = says %}<div class="kh-panel" id="says"><p>{{ t }}</p>
+  {% if again %}<p><a href="/folders/{{ id }}/changes" id="again">Load again</a></p>{% endif %}</div>{% endif %}
+
+{% if ask %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+<section class="kh-panel" aria-label="Ask the machine" id="ask">
+  <p>What the files held stays on the machine until you ask for it. Your passkey signs the question, and the machine checks the signature itself.</p>
+  <p class="kh-small kh-muted">The answer comes here once. Keyholder holds it in memory for 10 minutes, for you alone, and never writes it down.</p>
+  <dl class="kh-facts kh-small" id="look-terms-list"></dl>
+  <div class="kh-row"><button type="button" class="kh-btn kh-btn--solid" data-step-up="activity.show" data-subject="{{ id }}">Show what changed</button></div>
+</section>
+{% endif %}
+
+{% for f in files %}
+<section class="kh-panel kh-file" aria-label="{{ f.path }}">
+  <h2 class="kh-h"><code>{{ f.path }}</code></h2>
+  <p class="kh-small kh-muted">{{ f.how }}</p>
+  {% if !f.lines.is_empty() %}<pre><code>{% for l in f.lines %}{{ l }}
+{% endfor %}</code></pre>{% endif %}
+  {% if let Some(n) = f.note %}<p class="kh-small">{{ n }}{% if n.ends_with(':') %} <code>sudo kh-hostd activity show {{ id }}</code>{% endif %}</p>{% endif %}
+</section>
+{% endfor %}
+{% if more > 0 %}<p id="more">{{ more }} more changed than fit here. This shows all of them, on the machine: <code>sudo kh-hostd activity show {{ id }}</code></p>{% endif %}
+{% endblock %}

@@ -185,6 +185,95 @@
       }
     },
     "schemas": {
+      "ActivityAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "description": "`refused`: the machine doesn't believe the signature.",
+            "enum": [
+              "changes",
+              "seen",
+              "nothing",
+              "refused",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "files": {
+            "description": "Only with `changes`.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "cut": {
+                  "description": "Not all lines are here.",
+                  "type": "boolean"
+                },
+                "lines": {
+                  "description": "The lines that differ, or null if the machine kept no text.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "now": {
+                  "description": "Its size at the last look.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "programs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 5,
+                  "type": "array"
+                },
+                "same": {
+                  "description": "It holds the same as before.",
+                  "type": "boolean"
+                },
+                "unexplained": {
+                  "description": "Some of it was done by someone else or not known by whom.",
+                  "type": "boolean"
+                },
+                "was": {
+                  "description": "Its size before the loan.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "was",
+                "now",
+                "programs",
+                "unexplained",
+                "same",
+                "lines",
+                "cut"
+              ],
+              "type": "object"
+            },
+            "maxItems": 2000,
+            "type": "array"
+          },
+          "more": {
+            "description": "Only with `changes`. How many more files changed.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "type": "object"
+      },
       "ActivityBatch": {
         "additionalProperties": false,
         "properties": {
@@ -813,6 +902,11 @@
         "additionalProperties": false,
         "properties": {
           "accepted_serial": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lost_at": {
+            "description": "When records were lost, in Unix milliseconds, while that waits for the owner.",
             "minimum": 0,
             "type": "integer"
           },
@@ -2336,6 +2430,146 @@
           }
         ],
         "summary": "One summary of what the AIs' accounts did on the machine",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/activity/orders": {
+      "get": {
+        "description": "`activity.show` asks what changed in a lent folder, and `activity.gap_seen` says that the owner has looked after\nrecords were lost. The machine checks each signature itself. An order stays in the list for 10 minutes, or until\nit is answered. With `wait`, the call holds until there is one.\n",
+        "operationId": "hostActivityOrders",
+        "parameters": [
+          {
+            "description": "Seconds to wait for an order.",
+            "in": "query",
+            "name": "wait",
+            "schema": {
+              "default": 0,
+              "maximum": 30,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "orders": {
+                      "items": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "activity.show",
+                              "activity.gap_seen"
+                            ],
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "proof": {
+                            "$ref": "#/components/schemas/SignedProof"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "action",
+                          "proof"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "orders"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The orders, oldest first."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "What the owner signed for the recording on this machine",
+        "tags": [
+          "root"
+        ]
+      }
+    },
+    "/api/v1/root/activity/orders/{id}": {
+      "parameters": [
+        {
+          "description": "The order's id.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "At most 1 MiB. What files hold is kept in memory for 10 minutes and shown only to the owner who signed. No route\nreturns it, and it is never stored. An order can be answered once.\n",
+        "operationId": "answerActivityOrder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivityAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Taken."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "summary": "What the machine did about one of them",
         "tags": [
           "root"
         ]
