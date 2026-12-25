@@ -572,13 +572,13 @@ fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>, spare: Option<&Path>) -> i
             locked(ended).insert(0);
         }
         locked(ended).extend(left.into_keys());
-        sweep(account)?;
-        swept = true;
+        // It fails when no thread can be started, as when there are too many processes. What was just ended may make room.
+        let r = sweep(account);
+        swept |= r.is_ok();
         if began.elapsed() > SEEN_TIME + GONE_TIME {
-            return Err(io::Error::new(
-                ErrorKind::TimedOut,
-                "programs of the account don't end",
-            ));
+            return Err(r.err().unwrap_or_else(|| {
+                io::Error::new(ErrorKind::TimedOut, "programs of the account don't end")
+            }));
         }
         thread::sleep(Duration::from_millis(5));
     }

@@ -826,6 +826,91 @@ fn a_program_that_never_keeps_its_number_ends_with_the_account() {
     others.wait().unwrap();
 }
 
+/// A cgroup that can limit how many threads there are, if this machine has any.
+fn thread_limit() -> Option<Cgroups> {
+    let name = format!("kh-test-threads-{}", std::process::id());
+    [cgroup_mount(), "/sys/fs/cgroup/pids".into()]
+        .into_iter()
+        .find_map(|m| {
+            let c = Cgroups(m.join(&name));
+            fs::create_dir(&c.0).ok()?;
+            c.0.join("pids.max").exists().then_some(c)
+        })
+}
+
+/// Not a test of its own: the next one starts it, since the limit counts for the whole process.
+#[test]
+#[ignore = "started by another test"]
+fn a_helper_that_gets_no_threads() {
+    let Some(ai) = std::env::var_os("KH_TEST_AI") else {
+        return;
+    };
+    let uids = Uids::of("agent", ai.to_str().unwrap().parse().unwrap()).unwrap();
+    let limit = thread_limit().unwrap();
+    let set = |name: &str, v: &str| fs::write(limit.0.join(name), v).unwrap();
+    set("cgroup.procs", &std::process::id().to_string());
+    let (go, gone) = channel::<Duration>();
+    let max = limit.0.join("pids.max");
+    let later = std::thread::spawn(move || {
+        for after in gone {
+            std::thread::sleep(after);
+            fs::write(&max, "max").unwrap();
+        }
+    });
+    let hold = || {
+        let now = fs::read_to_string(limit.0.join("pids.current")).unwrap();
+        set("pids.max", now.trim());
+        assert!(std::thread::Builder::new().spawn(|| ()).is_err());
+    };
+    // There is room again before it gives up.
+    hold();
+    go.send(Duration::from_secs(1)).unwrap();
+    let began = Instant::now();
+    end_account(&uids, Path::new("/nonexistent")).unwrap();
+    assert!(began.elapsed() >= Duration::from_millis(900));
+    // There is none, and it says so rather than that all is well.
+    hold();
+    let began = Instant::now();
+    let e = end_account(&uids, Path::new("/nonexistent")).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::WouldBlock, "{e}");
+    assert!(began.elapsed() >= Duration::from_secs(5));
+    go.send(Duration::ZERO).unwrap();
+    drop(go);
+    later.join().unwrap();
+    // A cgroup goes only when nobody is in it.
+    let up = limit.0.parent().unwrap().join("cgroup.procs");
+    fs::write(up, std::process::id().to_string()).unwrap();
+    println!("\nDONE");
+}
+
+#[test]
+fn an_account_ends_also_when_there_is_no_thread_for_it_at_first() {
+    if !root() {
+        return;
+    }
+    if thread_limit().is_none() {
+        assert!(
+            !Path::new("/run/systemd/system").exists(),
+            "systemd has a limit"
+        );
+        return;
+    }
+    let w = World::new();
+    let (mut c, said) = hop(w.dir.path(), &[&w.ai.to_string(), "2"]);
+    let o = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_helper_that_gets_no_threads"])
+        .args(["--ignored", "--nocapture"])
+        .env("KH_TEST_AI", w.ai.to_string())
+        .output()
+        .unwrap();
+    // It never stops by itself, so it may not outlive a failure here.
+    let left = end_account(&Uids::of("agent", w.ai).unwrap(), Path::new("/nonexistent"));
+    let all = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && all.contains("DONE"), "{o:?}");
+    assert_eq!(left.unwrap(), 0);
+    is_gone(&mut c, &said);
+}
+
 /// In a cgroup of its own, which the helper freezes, and in the helper's, which it never does.
 #[test]
 fn a_program_that_never_keeps_its_number_ends_with_the_loan() {
