@@ -14,7 +14,7 @@ use kh_server::auth::people;
 use kh_server::config::Config;
 use kh_server::db::{self, settings};
 use kh_server::events::{Actor, ev};
-use kh_server::{alerts, anchor, recovery, setup};
+use kh_server::{alerts, anchor, recovery, restored, setup};
 
 #[derive(Parser)]
 #[command(
@@ -63,6 +63,9 @@ enum Command {
     /// Start over when every passkey and the recovery sheet are lost. Takes back every loan, pauses every
     /// identity, removes every person, passkey and recovery code, and prints a fresh setup code.
     ResetOwner,
+    /// Run this after you put a backup of Keyholder's database back. It ends every AI token and loan, pauses every AI,
+    /// signs everyone out, and lists the passkeys for you to check.
+    Restored,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -109,6 +112,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::NoPin { restore } => no_pin(&cfg, restore).await,
         Command::Verify => verify(&cfg).await,
         Command::ResetOwner => reset_owner(&cfg).await,
+        Command::Restored => restored(&cfg).await,
     }
 }
 
@@ -166,6 +170,12 @@ async fn alert(cfg: &Config, store: &kh_server::events::Store, title: &str, mess
 
 async fn recover(cfg: &Config, who: Option<String>) -> anyhow::Result<()> {
     let store = open(cfg).await?;
+    // The code on an old sheet may work again in an older copy.
+    if restored::state(&store).await?.behind_at.is_some() {
+        anyhow::bail!(
+            "This is an older copy of Keyholder's database. Run keyholder restored first."
+        );
+    }
     let all = people::all(store.pool()).await?;
     let person = match (&who, all.as_slice()) {
         (_, []) => anyhow::bail!("Nobody has been set up yet. Use keyholder setup-code instead."),
@@ -329,6 +339,112 @@ async fn reset_owner(cfg: &Config) -> anyhow::Result<()> {
         cfg.origin_str()
     );
     println!("AI identities stay paused until an owner resumes them.");
+    Ok(())
+}
+
+async fn restored(cfg: &Config) -> anyhow::Result<()> {
+    let store = open(cfg).await?;
+    let Some(vc) = &cfg.vault else {
+        anyhow::bail!(
+            "Keyholder has no vault set, so there is nothing to compare its database with."
+        );
+    };
+    let vault = kh_vault::VaultClient::new(vc)?;
+    let known = restored::known(&store, &vault).await?;
+    println!("Run this after you put a backup of Keyholder's database back.");
+    match (&restored::state(&store).await?.finding, &known) {
+        (Some(what), _) => println!("{what}"),
+        (None, Some(m)) => match restored::differs(&store, m).await? {
+            Some(what) => println!("{what}"),
+            None => println!(
+                "The vault does not know of anything newer than this database. That is also so if the vault was put back \
+                 with it."
+            ),
+        },
+        (None, None) => println!("The vault has no note of an earlier database."),
+    }
+    println!(
+        "It ends every AI token and loan, pauses every AI identity and signs everyone out. Keys, limits, machines and the \
+         event history stay as they are in this copy."
+    );
+    let keys = restored::trusted(&store).await?;
+    println!();
+    let remove = if keys.is_empty() {
+        println!("This copy has no passkeys.");
+        Vec::new()
+    } else {
+        println!(
+            "These passkeys can log in and approve in this copy, also ones you removed after it was made:"
+        );
+        for (i, k) in keys.iter().enumerate() {
+            println!(
+                "  {}. {}, {}, added {}",
+                i + 1,
+                k.person,
+                k.nickname,
+                k.created_at
+            );
+        }
+        let typed = prompt("Numbers of the passkeys to remove, or Enter to keep them all: ")?;
+        restored::picked(&typed, &keys)
+            .ok_or_else(|| anyhow::anyhow!("Type numbers from the list. Nothing was changed."))?
+    };
+    if prompt("Type restored to confirm: ")? != "restored" {
+        anyhow::bail!("Nothing was changed.");
+    }
+    let s = restored::restore(&store, known.as_ref(), &remove).await?;
+    let files = kh_vault::tokenfile::TokenFiles::open(
+        cfg.data_dir.join("loan-tokens"),
+        vault.token_file_key(),
+    )?;
+    for l in &s.loans {
+        if let Err(e) = files.delete(*l) {
+            println!("Could not delete the token file of loan {l}: {e}");
+        }
+    }
+    alert(
+        cfg,
+        &store,
+        "Keyholder: running on a restored database",
+        &format!(
+            "keyholder restored was run. {} AI token(s) ended, {} identity(ies) paused, {} loan(s) taken back, {} \
+             passkey(s) removed. If this was not you, shut Keyholder down now.",
+            s.tokens,
+            s.identities,
+            s.loans.len(),
+            s.passkeys
+        ),
+    )
+    .await;
+    println!(
+        "Done: {} AI token(s) ended, {} identity(ies) paused, {} loan(s) and {} request(s) ended, {} browser(s) signed \
+         out, {} passkey(s) removed.",
+        s.tokens,
+        s.identities,
+        s.loans.len(),
+        s.requests,
+        s.sessions,
+        s.passkeys
+    );
+    if s.codes > 0 {
+        println!(
+            "The recovery code in this copy was used or replaced since, so it no longer works. Make a new one in Settings."
+        );
+    } else {
+        println!(
+            "If you used or replaced your recovery code after the backup was made, make a new one in Settings now."
+        );
+    }
+    if !settings::require_uv(store.pool()).await? {
+        println!(
+            "In this copy, passkey taps need no PIN or fingerprint. Turn that back on with keyholder no-pin --restore."
+        );
+    }
+    println!("Then log in at {} and:", cfg.origin_str());
+    println!(
+        "  - look through each AI's limits, the machines and where each key may be sent: changes after the backup are gone;"
+    );
+    println!("  - give each AI a new token, and resume it.");
     Ok(())
 }
 

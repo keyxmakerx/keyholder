@@ -250,6 +250,7 @@ impl FromRequestParts<AppState> for Agent {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim);
+        may_be_older_copy(app, &parts.method).await?;
         let identity = identify(app, caller, token, "api").await?;
         let lending = app
             .lending
@@ -257,6 +258,21 @@ impl FromRequestParts<AppState> for Agent {
             .ok_or_else(|| ApiError::halted(Halt::VaultUnreachable))?;
         Ok(Self { identity, lending })
     }
+}
+
+/// Refuses agents while this database is an older copy: it may still know a token that was revoked since. Until that was
+/// checked after a start, an agent may look, such as at why nothing is lent, but change nothing.
+async fn may_be_older_copy(app: &AppState, method: &axum::http::Method) -> Result<(), ApiError> {
+    let s = async { kh_lend::store_state(&mut *app.store.pool().acquire().await?).await }
+        .await
+        .map_err(|e: sqlx::Error| lend_error(e.into()))?;
+    if s.behind {
+        return Err(ApiError::halted(Halt::StoreBehind));
+    }
+    if s.waiting && method != axum::http::Method::GET {
+        return Err(ApiError::halted(Halt::StoreUnchecked));
+    }
+    Ok(())
 }
 
 /// Refuses a call before its token is looked up: from a token that made too many calls or was refused too often, or

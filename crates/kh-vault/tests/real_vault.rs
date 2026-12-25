@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use kh_vault::layout::{LOAN_POLICY, Layout, loan_policy};
 use kh_vault::{
-    KeyId, LoanId, LoanTerms, Revoked, SecretValue, UseId, VaultClient, VaultConfig, VaultError,
+    KeyId, LoanId, LoanTerms, Mark, Revoked, SecretValue, UseId, VaultClient, VaultConfig,
+    VaultError,
 };
 use serde_json::{Value, json};
 
@@ -701,4 +702,32 @@ async fn drift_catches_a_key_entity_whose_alias_is_not_a_key_id() {
         "{report:#?}"
     );
     assert!(e.observer.check_layout(&layout(&e).await).await.is_clean());
+}
+
+#[tokio::test]
+async fn a_mark_is_left_and_read_back_without_a_new_right() {
+    let Some(e) = env() else { return };
+    let before = e.kh.newest_mark().await.unwrap();
+    let epoch = before.map_or(0, |m| m.epoch) + 1;
+    let mark = |seq: i64, code: Option<&str>| Mark {
+        epoch,
+        seq,
+        hash: format!("{seq:064x}"),
+        code: code.map(str::to_owned),
+    };
+    for m in [
+        mark(9, None),
+        mark(10, Some("rc_01jfq2z8x3m4n5p6q7r8s9t0vw")),
+    ] {
+        e.kh.leave_mark(&m).await.unwrap();
+        assert_eq!(e.kh.newest_mark().await.unwrap(), Some(m));
+    }
+    // Only the newest is kept.
+    let (status, list) = raw(&e, &e.root, "LIST", "kv/metadata/kh/mark", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(list["data"]["keys"].as_array().unwrap().len(), 1, "{list}");
+    // The layout is the one it was, and neither token can read or write what it should not.
+    assert!(e.observer.check_layout(&layout(&e).await).await.is_clean());
+    assert!(e.observer.leave_mark(&mark(11, None)).await.is_err());
+    assert!(e.observer.newest_mark().await.is_err());
 }

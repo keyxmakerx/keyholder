@@ -240,6 +240,7 @@ async fn recover_finish(
         .finish_registration(&body.credential, &state, require_uv)?;
 
     let mut tx = app.store.begin_write().await?;
+    crate::auth::routes::newest_copy(tx.conn(), "").await?;
     let person: Option<String> = sqlx::query_scalar(
         "UPDATE recovery_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
          RETURNING person_id",

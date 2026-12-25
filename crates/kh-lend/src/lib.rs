@@ -26,6 +26,7 @@ mod keys;
 pub use kh_core::redact;
 mod recording;
 mod requests;
+mod restored;
 mod retry;
 pub mod root;
 pub mod ssh;
@@ -49,6 +50,7 @@ pub use folder::{
 pub use keys::{AddKey, DESTINATION_ACTION, REPLACE_ACTION};
 pub use recording::{Recorded, recorded};
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
+pub use restored::{Ended, RESTORED_PAUSE, end_everything_in};
 pub use retry::{REPORT_WINDOW_MS, RETRY_INVITE_MS, RetryInvitation};
 pub use root::{
     ROOT_APPROVE_ACTION, ROOT_TTL_MS, RootAsk, RootOutcome, RootRefusal, RootResult, RootState,
@@ -212,6 +214,10 @@ pub(crate) async fn halted_in(
     vault: VaultState,
     now: i64,
 ) -> Result<Option<Halt>, LendError> {
+    let store = store_state(&mut *conn).await?;
+    if store.behind {
+        return Ok(Some(Halt::StoreBehind));
+    }
     let switch: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
         "SELECT shut_down_at, drift_at, (SELECT halted_at FROM anchor_state WHERE id = 1)
          FROM lending_state WHERE id = 1",
@@ -245,10 +251,33 @@ pub(crate) async fn halted_in(
         return Ok(Some(Halt::RevocationsPending));
     }
     Ok(match vault {
+        VaultState::Ready if store.waiting => Some(Halt::StoreUnchecked),
         VaultState::Ready => None,
         VaultState::Sealed => Some(Halt::Sealed),
         VaultState::Unreachable => Some(Halt::VaultUnreachable),
     })
+}
+
+/// Whether this database may be an older copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct StoreState {
+    /// It is older than the one the vault knows, and nobody has run `keyholder restored`.
+    pub behind: bool,
+    /// It was not compared with the vault's note since Keyholder started.
+    pub waiting: bool,
+}
+
+/// Whether this database may be an older copy.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn store_state(conn: &mut SqliteConnection) -> Result<StoreState, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT behind_at IS NOT NULL AS behind, waiting_since IS NOT NULL AS waiting FROM store_state WHERE id = 1",
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// An identity as the lending core needs it.
