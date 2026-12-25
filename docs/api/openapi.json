@@ -1756,6 +1756,30 @@
         ],
         "type": "object"
       },
+      "SshKey": {
+        "properties": {
+          "fingerprint": {
+            "description": "As `ssh-keygen -l` shows it.",
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+            "type": "string"
+          },
+          "public_key": {
+            "description": "The key with no comment, as the owner puts it in a machine's rules.",
+            "pattern": "^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48}$",
+            "type": "string"
+          },
+          "set_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "fingerprint",
+          "set_at"
+        ],
+        "type": "object"
+      },
       "Status": {
         "properties": {
           "lending": {
@@ -3352,6 +3376,64 @@
         "summary": "Record that a run is about to start",
         "tags": [
           "root"
+        ]
+      }
+    },
+    "/api/v1/ssh/key": {
+      "post": {
+        "description": "The key takes the place of the one before. The same key again changes nothing. Setting one gives no access: a\nmachine lets a key in only once the owner has put it in that machine's rules and accepted them at its console.\n\nOnly Ed25519 keys are taken. A comment after the key is dropped. An identity may send 10 new keys a day; past\nthat the answer is `429 rate_limited`.\n",
+        "operationId": "setSshKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "public_key": {
+                    "description": "The one line of the public key file. Never the private key.",
+                    "maxLength": 1024,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "public_key"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshKey"
+                }
+              }
+            },
+            "description": "The identity's key."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Send the public half of the identity's own SSH key",
+        "tags": [
+          "identity"
         ]
       }
     },

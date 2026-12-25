@@ -949,6 +949,7 @@ fn an_open_file_on_its_way_through_a_socket_counts() {
                    f=os.open(sys.argv[1],os.O_RDWR)\n\
                    socket.send_fds(a,[b'x'],[f])\n\
                    os.close(f)\n\
+                   print('sent',flush=True)\n\
                    time.sleep(60)\n";
     fs::write(w.dir.path().join("send.py"), program).unwrap();
     let file = w.folders.places.join("agent/site/index.html");
@@ -957,10 +958,15 @@ fn an_open_file_on_its_way_through_a_socket_counts() {
         .args([&w.dir.path().join("send.py"), &file])
         .uid(w.ai)
         .gid(w.ai)
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-    assert!(c.try_wait().unwrap().is_none());
+    // However long Python takes to start on a busy machine.
+    let mut said = String::new();
+    BufReader::new(c.stdout.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert_eq!(said, "sent\n");
     assert_eq!(end(&mut u).programs_ended, 1);
     assert_eq!(c.wait().unwrap().signal(), Some(9));
 }

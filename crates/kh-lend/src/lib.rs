@@ -28,6 +28,7 @@ mod recording;
 mod requests;
 mod retry;
 pub mod root;
+pub mod ssh;
 mod takeback;
 pub mod tokens;
 mod vault;
@@ -52,6 +53,7 @@ pub use root::{
     ROOT_APPROVE_ACTION, ROOT_TTL_MS, RootAsk, RootOutcome, RootRefusal, RootResult, RootState,
     RootView,
 };
+pub use ssh::IdentityKey;
 pub use takeback::{DrainReport, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
 pub use tokens::{AuthOutcome, Caller, TokenFacts, TokenTerms};
 pub use vault::VaultBackend;

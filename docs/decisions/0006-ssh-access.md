@@ -1,6 +1,6 @@
 # 0006: Letting an AI into another machine over SSH
 
-- Status: proposed (2026-12-25)
+- Status: accepted (2026-12-25)
 - Date: 2026-12-25
 - Planned for 0.2.0-beta.4. It builds on the root helper (decision 0003), folder access (0004) and recording (0005).
 
@@ -153,7 +153,8 @@ opened**, and the answer names the setting. `kh-hostd doctor` shows the same, an
 **OpenSSH 9.1 or newer is needed.** The end time in a key line exists since 7.7, but only since 9.1 can it be given in
 UTC. Before, it is in the machine's own time zone, and is an hour off or ambiguous when the clocks change. The helper
 reads the version from the greeting of the running server, not from the installed file. An older one, or another SSH
-server, is refused with a message that says so.
+server, is refused with a message that names the version it found and the one it needs. This leaves out Ubuntu 22.04,
+which has 8.9, and RHEL, Rocky and Alma 9 before 9.8, which have 8.7.
 
 ## Opening
 
@@ -279,7 +280,9 @@ sessions only.
 - **Smallstep** gives certificates that last hours and relies mostly on their end for revocation. That fits many people
   and many machines. Here a visit must also end early, and end what runs.
 - **Trust in certificates has been a place for mistakes.** Teleport had a bypass through certificates nested in each
-  other (CVE-2025-49825). OpenSSH had one in how it compares names in certificates (CVE-2026-35414).
+  other ([CVE-2025-49825](https://github.com/gravitational/teleport/security/advisories/GHSA-8cqv-pj7f-pwpc)).
+  OpenSSH had one in how it compares names in certificates
+  ([CVE-2026-35414](https://www.openwall.com/lists/oss-security/2026/04/02/3)).
 
 We take from them the end time inside what the server checks, and host keys that the client gets beforehand. The code is
 our own.
@@ -308,5 +311,6 @@ Each step is its own pull request, with its part of the threat model and the doc
 3. Opening and ending in the helper, the look for stray processes, and what happens after a crash or a restart. Tested
    as root with a real SSH server.
 4. The server's flow, `kh ssh`, and the no-leak suite.
-5. The pages: the card, the Now page and the timeline.
+5. The pages: the card, the Now page, the timeline, and fields for the `ssh` entry on the rules page. Until then the
+   rules page keeps an entry as it is.
 6. A run from end to end on two machines, with a real vault and real recording, and with the target offline.

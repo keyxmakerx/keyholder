@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use kh_core::id::{IdentityId, LoanId, RequestId};
 use kh_core::model::KeyKind;
+use kh_core::root::ssh::SshKey;
 use kh_core::text::{TextError, TextField};
 use kh_lend::{AuthOutcome, Caller, Halt, KeyRequest, LendError, NewKeyRequest};
 use serde::Deserialize;
@@ -51,6 +52,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/requests/new", post(request_new))
         .route("/v1/requests/{id}", get(get_request).delete(cancel_request))
         .route("/v1/read", post(read_gone))
+        .route("/v1/ssh/key", post(set_ssh_key))
         .route("/v1/loans/{id}/return", post(return_loan))
         .route("/v1/loans/{id}/report", post(report_loan))
         .route("/v1/client", get(client))
@@ -180,6 +182,11 @@ pub(crate) fn lend_error(e: LendError) -> ApiError {
             ApiError::new(status, "internal", "something went wrong inside Keyholder")
         }
         LendError::Halted(h) => ApiError::halted(h),
+        LendError::TooManyKeys => {
+            let mut err = ApiError::new(status, "rate_limited", e.to_string());
+            err.retry_after = Some(3600);
+            err
+        }
         LendError::Refused { refusal, request } => {
             let message = refusal.to_string();
             ApiError::new(status, "refused", message.clone())
@@ -474,6 +481,28 @@ async fn status(a: Agent) -> ApiResult {
         None
     };
     Ok(ok(json::status(&s, c.as_ref())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshKeyBody {
+    public_key: String,
+}
+
+async fn set_ssh_key(a: Agent, Body16(b): Body16<SshKeyBody>) -> ApiResult {
+    let key = SshKey::parse(&b.public_key).ok_or_else(|| {
+        ApiError::bad("public_key must be one line with an Ed25519 key: ssh-ed25519 AAAA…")
+    })?;
+    let set = a
+        .lending
+        .set_ssh_key(a.identity, key)
+        .await
+        .map_err(lend_error)?;
+    Ok(ok(json!({
+        "public_key": set.key.to_string(),
+        "fingerprint": set.key.fingerprint(),
+        "set_at": json::time(set.set_ms),
+    })))
 }
 
 #[derive(Deserialize)]

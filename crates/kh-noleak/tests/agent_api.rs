@@ -301,6 +301,29 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     d.see("POST /api/v1/read as a stranger", &r);
     assert_eq!(vault.reads(), 0, "the vault was read for an agent");
 
+    // The AI's own SSH key: a good one, and a private key sent by mistake, which no answer repeats.
+    let private = d.h.plant("an AI's private SSH key", Shape::Secret);
+    let good = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43));
+    for (line, status) in [
+        (good.as_str(), reqwest::StatusCode::OK),
+        (private.value(), reqwest::StatusCode::BAD_REQUEST),
+        (
+            &format!("ssh-ed25519 {}", private.value()),
+            reqwest::StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let r = d
+            .call(
+                &agent,
+                "POST /api/v1/ssh/key",
+                Method::POST,
+                "/api/v1/ssh/key",
+                Some(&json!({ "public_key": line })),
+            )
+            .await;
+        assert_eq!(r.status, status, "{}", r.body);
+    }
+
     // Cancel the pending request, then try to cancel a decided one.
     for rid in [&pending, &api_rid] {
         d.call(

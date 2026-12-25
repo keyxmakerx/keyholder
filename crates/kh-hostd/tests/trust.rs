@@ -5,9 +5,10 @@
 mod common;
 
 use common::{Key, ORIGIN, UID, approval, host, root, safe_dir};
-use kh_core::id::{IdentityId, RootRunId};
+use kh_core::id::{IdentityId, RootRunId, SshVisitId};
 use kh_core::root::run::{RUN_VERSION, plan_task};
-use kh_core::root::{ProgramFact, RunDoc, Section};
+use kh_core::root::ssh::VISIT_VERSION;
+use kh_core::root::{ProgramFact, RunDoc, Section, SshRule, VisitDoc};
 use kh_hostd::records::Approval;
 use kh_hostd::trust::{Trust, TrustError};
 use kh_proof::enrol::{Answer, TrustedKey};
@@ -124,6 +125,64 @@ fn only_the_owners_signature_over_this_very_run_starts_it() {
         };
         assert!(t.check_run(&d, &bad).is_err());
     }
+}
+
+#[test]
+fn only_the_owners_signature_over_this_very_visit_lets_the_ai_in() {
+    let mut key = Key::new("pk_1");
+    let mut t = enrolled(&key);
+    t.add_account("agent", UID);
+    let mut s = section(1, false, 60);
+    let rule = SshRule {
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGjfC5B3eTTgI015cQlZU2FXKHk9/jJxMFy/WSwk06Tq"
+            .to_owned(),
+        max_minutes: 60,
+        from: [].into(),
+    };
+    let print = rule.key().unwrap().fingerprint();
+    s.accounts.get_mut("agent").unwrap().ssh = Some(rule);
+    let doc = VisitDoc {
+        v: VISIT_VERSION,
+        id: SshVisitId::from_parts(1, [3; 10]).unwrap(),
+        host: host(1),
+        nonce: "ab".repeat(32),
+        account: "agent".to_owned(),
+        uid: UID,
+        identity: IdentityId::from_parts(1, [1; 10]).unwrap(),
+        serial: 1,
+        key: print,
+        from: [].into(),
+        minutes: 30,
+    };
+    t.take_policy(&key.policy(&[&s]), Some(&s.text())).unwrap();
+    let mut sign = |action: &'static str, doc: &VisitDoc, minutes: &str| {
+        let t = key.terms(action).with("visit", doc.text());
+        approval(key.sign(&t.with("minutes", minutes).text()))
+    };
+    let good = sign("ssh.approve", &doc, "30");
+    // The entry waits for the console first.
+    t.check_visit(&doc, 30, &good).unwrap_err();
+    let mark = t.pending_mark();
+    t.accept_policy(&mark).unwrap();
+    t.check_visit(&doc, 30, &good).unwrap();
+    t.check_visit(&doc, 5, &sign("ssh.approve", &doc, "5"))
+        .unwrap();
+
+    let refused = |r: Result<(), TrustError>| r.unwrap_err();
+    // Other minutes than were signed, or more than were asked for.
+    refused(t.check_visit(&doc, 29, &good));
+    refused(t.check_visit(&doc, 31, &sign("ssh.approve", &doc, "31")));
+    // A tap for something else.
+    refused(t.check_visit(&doc, 30, &sign("grant.approve", &doc, "30")));
+    // A signature for another visit, and a visit for another key or uid.
+    let mut other = doc.clone();
+    other.nonce = "cd".repeat(32);
+    refused(t.check_visit(&other, 30, &good));
+    other.key = "SHA256:other".to_owned();
+    refused(t.check_visit(&other, 30, &sign("ssh.approve", &other, "30")));
+    let mut other = doc.clone();
+    other.uid += 1;
+    refused(t.check_visit(&other, 30, &sign("ssh.approve", &other, "30")));
 }
 
 #[test]

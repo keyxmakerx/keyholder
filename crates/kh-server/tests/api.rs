@@ -524,3 +524,75 @@ async fn didnt_work_report_and_one_invited_retry() {
     s.store.verify(&[]).await.unwrap();
     let _ = std::fs::remove_dir_all(&s.dir);
 }
+
+#[tokio::test]
+async fn an_ai_sends_its_public_ssh_key_and_the_owner_puts_it_in_a_machines_rules() {
+    let s = server().await;
+    let (mut owner, agent, id) = owner_and_agent(&s).await;
+    let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43));
+    let body = json!({ "public_key": format!("{key} me@here\n") });
+    let set = agent
+        .post("/api/v1/ssh/key", &body)
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(set["public_key"], key);
+    assert!(set["fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+    for bad in [
+        json!({ "public_key": "ssh-rsa AAAAB3NzaC1yc2E" }),
+        json!({ "public_key": format!("restrict {key}") }),
+        json!({ "public_key": key, "comment": "x" }),
+        json!({}),
+    ] {
+        let r = agent.post("/api/v1/ssh/key", &bad).await.unwrap();
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    }
+    // More than ten in a day.
+    let mut last = StatusCode::OK;
+    for c in 'B'..='K' {
+        let k = format!(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA{}",
+            c.to_string().repeat(42)
+        );
+        let r = agent
+            .post("/api/v1/ssh/key", &json!({ "public_key": k }))
+            .await
+            .unwrap();
+        last = r.status;
+        if last != StatusCode::OK {
+            assert_eq!(r.json().unwrap()["error"]["code"], "rate_limited");
+            assert!(r.headers.contains_key("retry-after"));
+        }
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+
+    // The key goes into a machine's rules, as the owner signs them.
+    let (_, r) = owner
+        .step_up("host.enrol", None, json!({ "name": "web" }), None)
+        .await
+        .unwrap();
+    let code = r.ok_json().unwrap()["code"].as_str().unwrap().to_owned();
+    let m = kh_testkit::machine::Machine::enrol(&s.base, &code)
+        .await
+        .unwrap();
+    let rules = |key: &str| {
+        json!({ "machines": { m.answer.host.to_string(): { "accounts": { "visitor": {
+            "identity": id, "ssh": { "key": key, "max_minutes": 30, "from": ["192.0.2.10"] } } } } } })
+    };
+    owner
+        .step_up("root.policy", None, rules(&key), None)
+        .await
+        .unwrap()
+        .1
+        .ok_json()
+        .unwrap();
+    let section = m.section().await.unwrap();
+    let ssh = section.accounts["visitor"].ssh.as_ref().unwrap();
+    assert_eq!((ssh.key.as_str(), ssh.max_minutes), (key.as_str(), 30));
+    // Anything that isn't the one plain form of a key is refused.
+    let refused = owner
+        .step_up("root.policy", None, rules(&format!("{key} me")), None)
+        .await;
+    assert!(!refused.is_ok_and(|(_, r)| r.status.is_success()));
+}

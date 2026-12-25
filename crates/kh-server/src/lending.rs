@@ -16,11 +16,13 @@ use kh_core::id::{
 };
 use kh_core::root::folder::FolderDoc;
 use kh_core::root::run::RunDoc;
+use kh_core::root::ssh::SshKey;
 use kh_lend::{
     AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk, Caller,
-    DrainReport, FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt, KeyRequest,
-    LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
-    RootAsk, RootRefusal, RootResult, RootView, ShutdownReport, Status, WhoAmI,
+    DrainReport, FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt,
+    IdentityKey, KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView,
+    RetryInvitation, Revocation, RootAsk, RootRefusal, RootResult, RootView, ShutdownReport,
+    Status, WhoAmI,
 };
 use kh_store::WriteTx;
 use kh_vault::auditlog::{Batch, Cursor};
@@ -42,6 +44,8 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     fn whoami(&self, identity: IdentityId) -> R<'_, WhoAmI>;
     /// `GET /api/v1/status`.
     fn status(&self, identity: IdentityId) -> R<'_, Status>;
+    /// `POST /api/v1/ssh/key`.
+    fn set_ssh_key(&self, identity: IdentityId, key: SshKey) -> R<'_, IdentityKey>;
     /// `POST /api/v1/requests/key`.
     fn request_key(&self, identity: IdentityId, req: KeyRequest) -> R<'_, RequestView>;
     /// `POST /api/v1/requests/new`.
@@ -233,6 +237,9 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     }
     fn status(&self, identity: IdentityId) -> R<'_, Status> {
         Box::pin(Lender::status(self, identity))
+    }
+    fn set_ssh_key(&self, identity: IdentityId, key: SshKey) -> R<'_, IdentityKey> {
+        Box::pin(Lender::set_ssh_key(self, identity, key))
     }
     fn request_key(&self, identity: IdentityId, req: KeyRequest) -> R<'_, RequestView> {
         Box::pin(Lender::request_key(self, identity, req))

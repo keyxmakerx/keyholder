@@ -265,3 +265,81 @@ fn retry_of_is_sent_and_an_uninvited_retry_is_explained() {
     ]);
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// The key pair, and what of it leaves the machine.
+#[cfg(unix)]
+#[test]
+fn the_ssh_key_is_made_once_and_only_its_public_half_is_sent() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join(".config/keyholder/ssh_ed25519");
+    let kh = |m: &Mock, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_kh"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home.path())
+            .env("KH_URL", &m.url)
+            .env("KH_TOKEN", TOKEN)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let m = Mock::start(common::behaviour());
+    let out = kh(&m, &["ssh", "key"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let shown = text(&out.stdout);
+    let (line, print) = shown.trim().split_once('\n').unwrap();
+    assert!(line.starts_with("ssh-ed25519 AAAA") && print.starts_with("SHA256:"));
+    assert_ne!(
+        print, "SHA256:other",
+        "it shows its own key, not the server's word"
+    );
+
+    // What was made is private, and `ssh-keygen` reads it as the same key.
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&path), mode(path.parent().unwrap())), (0o600, 0o700));
+    let own = std::process::Command::new("ssh-keygen")
+        .args(["-l", "-f"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(text(&own.stdout).contains(print), "{}", text(&own.stdout));
+    let private = std::fs::read_to_string(&path).unwrap();
+    let sent = m.calls();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body, json!({ "public_key": line }));
+    for out in [&out.stdout, &out.stderr] {
+        assert!(!text(out).contains(private.lines().nth(1).unwrap()));
+    }
+
+    // The same one the next time.
+    assert_eq!(text(&kh(&m, &["ssh", "key"]).stdout), shown);
+    // If Keyholder refuses another one, the old pair stays.
+    let refuses = Mock::start(Behaviour {
+        read_error: Some((
+            429,
+            json!({"error": {"code": "rate_limited", "message": "too many"}}),
+        )),
+        ..common::behaviour()
+    });
+    assert_eq!(
+        kh(&refuses, &["ssh", "key", "--new"]).status.code(),
+        Some(77)
+    );
+    assert_eq!(text(&kh(&m, &["ssh", "key"]).stdout), shown);
+    // Another one on request, as JSON.
+    let out = kh(&m, &["ssh", "key", "--new", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(v["fingerprint"], print);
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
+
+    // One that others can read isn't used.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let before = m.calls().len();
+    assert_eq!(kh(&m, &["ssh", "key"]).status.code(), Some(78));
+    assert_eq!(m.calls().len(), before);
+}

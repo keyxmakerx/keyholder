@@ -1798,6 +1798,7 @@ dependencies = [
 name = "kh-core"
 version = "0.2.0-beta.3"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "sha2",

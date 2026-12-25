@@ -13,7 +13,7 @@ use kh_core::root::folder::FolderDoc;
 use kh_core::root::talk::{
     Ask, LentFolder, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send,
 };
-use kh_core::root::{RunDoc, Section};
+use kh_core::root::{RunDoc, Section, SshRule};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::Folders;
@@ -1214,6 +1214,90 @@ fn a_folder_stays_closed_unless_everything_is_right() {
     w.later(1);
     fs::remove_dir(&top).unwrap();
     fs::rename(&aside, &top).unwrap();
+}
+
+#[test]
+fn the_owner_compares_the_ais_key_at_the_console() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let ai = Cell::new(w.net.section.accounts["nobody"].identity);
+    let wants = |serial: u64, minutes: u32, from: &[&str]| {
+        let mut s = w.net.section.clone();
+        s.serial = serial;
+        s.accounts.get_mut("nobody").unwrap().identity = ai.get();
+        s.accounts.get_mut("nobody").unwrap().ssh = Some(SshRule {
+            key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGjfC5B3eTTgI015cQlZU2FXKHk9/jJxMFy/WSwk06Tq"
+                .to_owned(),
+            max_minutes: minutes,
+            from: from.iter().map(ToString::to_string).collect(),
+        });
+        let signed = w.net.key.lock().unwrap().policy(&[&s]);
+        let took = (w.service.trust).with(|t| t.take_policy(&signed, Some(&s.text())));
+        assert!(took.unwrap().unwrap());
+        s.accounts["nobody"].ssh.clone().unwrap()
+    };
+    let console = |typed: &str| {
+        let mut out = Vec::new();
+        let r = Console {
+            from: &mut typed.as_bytes(),
+            to: &mut out,
+        }
+        .policy_accept(&w.place());
+        (String::from_utf8(out).unwrap(), r.is_ok())
+    };
+    let in_force = || {
+        let s = w.service.trust.with(|t| t.section()).unwrap();
+        s.accounts.get("nobody").and_then(|g| g.ssh.clone())
+    };
+
+    let rule = wants(2, 60, &["192.0.2.10"]);
+    let print = rule.key().unwrap().fingerprint();
+    // It isn't the same key.
+    let (text, ok) = console("no\nyes\n");
+    assert!(!ok && text.contains(&print), "{text}");
+    assert_eq!(in_force(), None);
+    let (text, ok) = console("yes\nyes\n");
+    assert!(ok && text.contains("from 192.0.2.10, for 60"), "{text}");
+    assert_eq!(in_force(), Some(rule));
+
+    // The same key from anywhere needs one yes, and says so.
+    let rule = wants(3, 60, &[]);
+    let (text, ok) = console("yes\n");
+    assert!(ok && text.contains("from ANY address"), "{text}");
+    assert_eq!(in_force(), Some(rule));
+
+    // The same key for another AI is compared again.
+    ai.set(IdentityId::from_parts(2, [2; 10]).unwrap());
+    let rule = wants(4, 60, &[]);
+    let (text, ok) = console("yes\n");
+    assert!(!ok && text.contains("Does it show the same key?"), "{text}");
+    assert_eq!(in_force(), None);
+    let (text, ok) = console("yes\nyes\n");
+    assert!(ok && text.contains(&print), "{text}");
+    assert_eq!(in_force(), Some(rule));
+
+    // A key that can't be read has no fingerprint to compare. The helper takes no such rules, so one is written into
+    // its file here.
+    wants(5, 90, &[]);
+    let file = state(&w.dir).join("trust.json");
+    let good = fs::read_to_string(&file).unwrap();
+    let bad = good.replace("ssh-ed25519 AAAA", "ssh-ed25519 AAAB");
+    assert_ne!(good, bad);
+    fs::write(&file, bad).unwrap();
+    let mut out = Vec::new();
+    let e = Console {
+        from: &mut &b"yes\nyes\n"[..],
+        to: &mut out,
+    }
+    .policy_accept(&w.place())
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("can't be read: nothing was accepted"), "{e}");
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("Its key:"), "{text}");
+    assert!(w.service.trust.with(|t| t.pending().is_some()).unwrap());
 }
 
 #[test]

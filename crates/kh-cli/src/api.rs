@@ -6,6 +6,7 @@
 use std::io::Read;
 use std::time::Duration;
 
+use kh_core::root::SshKey;
 use kh_core::{KeyKind, LoanId, LoanState, RequestId, RequestState};
 use reqwest::Method;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
@@ -168,6 +169,16 @@ impl Api {
     /// Any refusal or transport failure.
     pub fn whoami(&self) -> Result<Value, Error> {
         Ok(self.json(Method::GET, "api/v1/whoami", None)?)
+    }
+
+    /// `POST /api/v1/ssh/key`.
+    ///
+    /// # Errors
+    /// Any refusal or transport failure.
+    pub fn set_ssh_key(&self, key: &SshKey) -> Result<(), Error> {
+        let body = to_body(&serde_json::json!({ "public_key": key.to_string() }))?;
+        self.json(Method::POST, "api/v1/ssh/key", Some(body))?;
+        Ok(())
     }
 
     /// `GET /api/v1/status`, as it came.

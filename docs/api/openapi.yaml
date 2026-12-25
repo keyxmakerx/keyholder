@@ -378,6 +378,48 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /api/v1/ssh/key:
+    post:
+      tags: [identity]
+      operationId: setSshKey
+      summary: Send the public half of the identity's own SSH key
+      description: |
+        The key takes the place of the one before. The same key again changes nothing. Setting one gives no access: a
+        machine lets a key in only once the owner has put it in that machine's rules and accepted them at its console.
+
+        Only Ed25519 keys are taken. A comment after the key is dropped. An identity may send 10 new keys a day; past
+        that the answer is `429 rate_limited`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [public_key]
+              properties:
+                public_key:
+                  type: string
+                  maxLength: 1024
+                  description: The one line of the public key file. Never the private key.
+      responses:
+        "200":
+          description: The identity's key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SshKey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /api/v1/client:
     get:
       tags: [meta]
@@ -1704,6 +1746,22 @@ components:
           oneOf:
             - $ref: "#/components/schemas/TokenInfo"
             - type: "null"
+
+    SshKey:
+      type: object
+      required: [public_key, fingerprint, set_at]
+      properties:
+        public_key:
+          type: string
+          description: The key with no comment, as the owner puts it in a machine's rules.
+          pattern: "^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48}$"
+        fingerprint:
+          type: string
+          description: As `ssh-keygen -l` shows it.
+          pattern: "^SHA256:[A-Za-z0-9+/]{43}$"
+        set_at:
+          type: string
+          format: date-time
 
     TokenInfo:
       type: object

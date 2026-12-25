@@ -764,12 +764,19 @@ document.addEventListener("DOMContentLoaded", () => {
         for (const d of rows(g, "folder")) {
           put(folders, f(d, "path").value.trim(), { write: f(d, "write").checked, max_minutes: whole(f(d, "minutes"), "The minutes for a folder") }, "folder");
         }
-        put(rules.accounts, f(g, "account").value.trim(), {
-          identity: f(g, "identity").value,
+        const account = f(g, "account").value.trim();
+        const identity = f(g, "identity").value;
+        const grant = {
+          identity,
           tasks: Array.from(f(g, "may").querySelectorAll("input:checked"), (i) => i.value),
           one_off: f(g, "one-off").checked,
           folders,
-        }, "account");
+        };
+        // The form has no fields for an SSH entry yet, so it goes back as it came. Its key belongs to one AI and opens
+        // one account, so it doesn't move to another.
+        const { ssh, sshAccount, sshIdentity } = g.dataset;
+        if (ssh && account === sshAccount && identity === sshIdentity) grant.ssh = JSON.parse(ssh);
+        put(rules.accounts, account, grant, "account");
       }
       return rules;
     };
@@ -809,6 +816,8 @@ document.addEventListener("DOMContentLoaded", () => {
           li.append(make("code", l));
           return li;
         }));
+        $("ssh-kept").replaceChildren(...r.ssh_kept.map((a) =>
+          make("p", `SSH entry for ${a} kept. This page can't change it yet. Removing the account here takes it away.`)));
         for (const t of r.tasks) {
           ask(`${t.name}: does ${t.command} run or install anything the AI can change?`,
             [...t.warnings, "Think of scripts, settings and folders its account can write to. If it can change one, it can become root with this task."],
