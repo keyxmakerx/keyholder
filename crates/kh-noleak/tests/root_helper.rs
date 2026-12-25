@@ -244,15 +244,49 @@ async fn delivered_key(w: &mut World, value: &str) -> String {
         .unwrap()
 }
 
-/// A stand-in for systemd, with one service. Nothing else runs as `bin`. `scripts/test-deliver-systemd.sh` has the real one.
-fn systemd(dir: &Path) -> Systemd {
+/// The service's user, gone after the test. An own one, because the helper refuses one that anything else runs as, and in a
+/// container that shares the machine's processes the same number is another user there.
+struct SiteUser(String);
+
+impl SiteUser {
+    /// Its number, which no system gives to an account by itself.
+    const UID: u32 = 58_231;
+
+    fn new() -> Self {
+        let name = format!("khsite{}", std::process::id());
+        let run = |program: &str, args: &[&str]| {
+            let o = Command::new(program).args(args).output();
+            o.is_ok_and(|o| o.status.success())
+        };
+        let id = Self::UID.to_string();
+        // Alpine has no `useradd`.
+        let made = run("useradd", &["-U", "-M", "-u", &id, &name])
+            || (run("addgroup", &["-g", &id, &name])
+                && run("adduser", &["-D", "-H", "-u", &id, "-G", &name, &name]));
+        assert!(made, "no account could be made");
+        Self(name)
+    }
+}
+
+impl Drop for SiteUser {
+    fn drop(&mut self) {
+        for program in ["userdel", "deluser"] {
+            if Command::new(program).arg(&self.0).output().is_ok() {
+                return;
+            }
+        }
+    }
+}
+
+/// A stand-in for systemd, with one service. `scripts/test-deliver-systemd.sh` has the real one.
+fn systemd(dir: &Path, user: &str) -> Systemd {
     for d in ["units", "cgroups", "etc", "app"] {
         fs::create_dir(dir.join(d)).unwrap();
     }
     let unit = dir.join("units/site.service");
     fs::write(&unit, "[Service]\n").unwrap();
     let show = format!(
-        "Id=site.service\nLoadState=loaded\nNeedDaemonReload=no\nDynamicUser=no\nUser=bin\nFragmentPath={}\n\
+        "Id=site.service\nLoadState=loaded\nNeedDaemonReload=no\nDynamicUser=no\nUser={user}\nFragmentPath={}\n\
          WorkingDirectory={}\nExecStart={{ path=/bin/sh ; argv[]=/bin/sh ; ignore_errors=no ; start_time=[n/a] ; pid=0 }}\n",
         unit.display(),
         dir.join("app").display()
@@ -325,8 +359,11 @@ async fn deliver(
     r.unwrap();
     assert!(shown.contains("https://old.example") && shown.contains(&broker));
     assert_eq!(pinned().unwrap(), broker);
-    let run = agent.deliver(&["site-db", "--why", WHY]);
-    let id = delivery_is(w, "pending").await;
+    let mut run = agent.deliver(&["site-db", "--why", WHY]);
+    let id = tokio::select! {
+        id = delivery_is(w, "pending") => id,
+        o = &mut run => panic!("it was refused: {:?}", o.unwrap()),
+    };
     let (_, r) = w
         .owner
         .step_up("delivery.approve", Some(&id), json!({}), None)
@@ -341,12 +378,8 @@ async fn deliver(
     h.observe("kh deliver's standard error", &o.stderr);
     // The service's user has it, and nobody else but root.
     assert_eq!(fs::read_to_string(file).unwrap(), value);
-    // Its number isn't the same everywhere.
-    let users = fs::read_to_string("/etc/passwd").unwrap();
-    let bin = users.lines().find_map(|l| l.strip_prefix("bin:x:"));
-    let bin = bin.unwrap().split(':').next().unwrap().parse().unwrap();
     let m = fs::metadata(file).unwrap();
-    assert_eq!((m.uid(), m.mode() & 0o777), (bin, 0o400));
+    assert_eq!((m.uid(), m.mode() & 0o777), (SiteUser::UID, 0o400));
     assert_eq!(
         fs::read_to_string(file.parent().unwrap().parent().unwrap().join("ran")).unwrap(),
         "try-restart --no-block -- site.service\n"
@@ -419,7 +452,7 @@ fn end(o: &Output) -> (Option<i32>, Value) {
 }
 
 /// The machine: its folder, its programs and how to reach them.
-fn machine(dir: &Path) -> (Place, Agent) {
+fn machine(dir: &Path, user: &str) -> (Place, Agent) {
     for name in ["kh", "kh-hostd-net", "kh-hostd"] {
         copy(&built(name), &dir.join(name));
     }
@@ -433,7 +466,7 @@ fn machine(dir: &Path) -> (Place, Agent) {
         program: dir.join("kh-hostd"),
         net_program: dir.join("kh-hostd-net"),
         net_ids: Some((NOBODY - 1, NOBODY - 1)),
-        systemd: Some(systemd(dir)),
+        systemd: Some(systemd(dir, user)),
         beside_keyholder: true,
     };
     let agent = Agent {
@@ -498,7 +531,8 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     let value = h.plant("a value that is delivered", Shape::Secret);
     let key = delivered_key(&mut w, value.value()).await;
     let dir = safe_dir();
-    let (place, agent) = machine(dir.path());
+    let site = SiteUser::new();
+    let (place, agent) = machine(dir.path(), &site.0);
     let host = enrol(&mut w, &ca, &place).await;
 
     let (_, r) = at_console(&place, String::new(), |c, p| c.account_add(p, "root")).await;
@@ -543,7 +577,7 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
             "inputs": { "who": { "type": "name" } }, "timeout_secs": 20 } },
         "alarms": [],
         "deliveries": { "site-db": { "key": key, "key_name": "db-password", "service": "site.service",
-            "to": { "as": "file", "path": dir.path().join("etc/db"), "reader": { "user": "bin" } },
+            "to": { "as": "file", "path": dir.path().join("etc/db"), "reader": { "user": site.0 } },
             "restart": true } },
     });
     save_policy(&mut w, &host, &rules).await;
