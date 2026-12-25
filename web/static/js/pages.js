@@ -751,7 +751,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return { type };
     };
     const read = () => {
-      const rules = { accounts: Object.create(null), tasks: Object.create(null), alarms: lines($("alarms")).map((l) => l.trim()), leave_out: lines($("leave-out")).map((l) => l.trim()) };
+      const rules = { accounts: Object.create(null), tasks: Object.create(null), alarms: lines($("alarms")).map((l) => l.trim()), leave_out: lines($("leave-out")).map((l) => l.trim()), deliveries: JSON.parse(form.dataset.deliveries) };
       for (const t of rows($("tasks"), "task")) {
         const inputs = Object.create(null);
         for (const i of rows(t, "input")) put(inputs, f(i, "iname").value.trim(), readInput(i), "blank");
@@ -791,6 +791,8 @@ document.addEventListener("DOMContentLoaded", () => {
             from: lines(f(g, "ssh-from")).map((l) => l.trim()),
           };
         }
+        // The form has no fields for deliveries yet, so they go back as they came, but not to another AI.
+        if (g.dataset.deliveries && identity === g.dataset.deliveriesIdentity) grant.deliveries = JSON.parse(g.dataset.deliveries);
         put(rules.accounts, account, grant, "account");
       }
       return rules;

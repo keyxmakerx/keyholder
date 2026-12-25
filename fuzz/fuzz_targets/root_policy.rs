@@ -2,7 +2,7 @@
 //! The parsers and rules that `kh-hostd` runs as root on text Keyholder or an agent can influence.
 
 use kh_core::id::RootRunId;
-use kh_core::root::{RunDoc, Section, SshKey, VisitDoc, run};
+use kh_core::root::{DeliveryDoc, RunDoc, Section, SshKey, VisitDoc, run};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: (&str, &str, Vec<String>)| {
@@ -11,6 +11,9 @@ fuzz_target!(|data: (&str, &str, Vec<String>)| {
         assert_eq!(d.text(), a);
     }
     if let Ok(d) = VisitDoc::parse(a) {
+        assert_eq!(d.text(), a);
+    }
+    if let Ok(d) = DeliveryDoc::parse(a) {
         assert_eq!(d.text(), a);
     }
     if let Some(k) = SshKey::parse(a) {
@@ -30,7 +33,12 @@ fuzz_target!(|data: (&str, &str, Vec<String>)| {
         }
         if let Ok(new) = Section::parse(b) {
             let now = old.in_force(&new);
+            assert!(now.deliveries.iter().all(|(n, r)| {
+                let was = &old.deliveries[n];
+                r.key == was.key && r.service == was.service && r.to == was.to && (was.restart || !r.restart)
+            }));
             for (name, g) in &now.accounts {
+                assert!(g.deliveries.is_subset(&old.accounts[name].deliveries));
                 assert!(g.tasks.is_subset(&old.accounts[name].tasks));
                 assert!(old.accounts[name].one_off || !g.one_off);
                 if let Some(now) = &g.ssh {

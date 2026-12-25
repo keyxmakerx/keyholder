@@ -13,7 +13,7 @@ pub mod visits;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kh_core::id::{HostId, PersonId};
-use kh_core::root::policy::{Grant, Section, Task};
+use kh_core::root::{DeliveryRule, Grant, Section, Task};
 use kh_proof::enrol::{Answer, Code, HOST_TOKEN_PREFIX, TrustedKey};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -402,6 +402,9 @@ pub struct Rules {
     /// Additions to the names that are left out of a lent folder.
     #[serde(default)]
     pub leave_out: BTreeSet<String>,
+    /// The keys whose values may be delivered to services.
+    #[serde(default)]
+    pub deliveries: BTreeMap<String, DeliveryRule>,
 }
 
 /// The newest policy's serial, 0 before the first.
@@ -450,6 +453,7 @@ pub(crate) async fn next_policy(
                     tasks: r.tasks.clone(),
                     alarms: r.alarms.clone(),
                     leave_out: r.leave_out.clone(),
+                    deliveries: r.deliveries.clone(),
                 }
             }
             None => kh_lend::root::newest_section(conn, host)
