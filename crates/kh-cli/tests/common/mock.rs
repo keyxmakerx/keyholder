@@ -18,6 +18,10 @@ pub const TOKEN: &str = "kh_test-token-for-the-mock";
 pub const REQUEST_ID: &str = "r_01jfz3q8w2k7m4n6p8r0s2t4v6";
 pub const LOAN_ID: &str = "l_01jfz3q8w2k7m4n6p8r0s2t4v7";
 
+pub const VISIT_ID: &str = "s_01jfz3q8w2k7m4n6p8r0s2t4vb";
+pub const HOST_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEl8n1PGz2ztjPDkPOgFkpEsPuVFTOvWKzlqZrrAkcSe";
+
 /// One call the mock received.
 #[derive(Debug, Clone)]
 pub struct Call {
@@ -43,6 +47,12 @@ pub struct Behaviour {
     pub retry_invited: bool,
     /// Whether the loan has been reported.
     pub reported: bool,
+    /// What a visit over SSH becomes once it stops waiting.
+    pub visit_state: &'static str,
+    /// Whether a visit is there before one is asked for.
+    pub visit_there: bool,
+    /// The host key that the visit names.
+    pub visit_host_key: String,
 }
 
 impl Default for Behaviour {
@@ -58,6 +68,9 @@ impl Default for Behaviour {
             token: TOKEN.to_owned(),
             retry_invited: false,
             reported: false,
+            visit_state: "open",
+            visit_there: false,
+            visit_host_key: HOST_KEY.to_owned(),
         }
     }
 }
@@ -122,6 +135,24 @@ fn request(state: &str) -> Value {
         r["decision_note"] = json!("not today");
     }
     r
+}
+
+fn visit(b: &Behaviour, state: &str) -> Value {
+    let mut v = json!({
+        "id": VISIT_ID, "machine": "web", "account": "visitor", "state": state, "minutes": 30,
+        "asked_at": "2026-12-19T18:00:00.000Z",
+    });
+    match state {
+        "open" => {
+            v["ends_at"] = json!("2026-12-19T18:30:00.000Z");
+            v["port"] = json!(2222);
+            v["host_keys"] = json!([b.visit_host_key]);
+        }
+        "refused" => v["refusal"] = json!({"rule": "time_too_long", "message": "at most 20"}),
+        "ended" => v["ended_why"] = json!("time_over"),
+        _ => {}
+    }
+    v
 }
 
 fn handle(stream: TcpStream, calls: &Mutex<Vec<Call>>, state: &Mutex<(Behaviour, usize)>) {
@@ -195,6 +226,21 @@ fn handle(stream: TcpStream, calls: &Mutex<Vec<Call>>, state: &Mutex<(Behaviour,
                 200,
                 json!({"public_key": "ssh-ed25519 OTHER", "fingerprint": "SHA256:other"}),
             ),
+            ("GET", "/api/v1/ssh/visits") => {
+                let all = if b.visit_there {
+                    vec![visit(b, "open")]
+                } else {
+                    vec![]
+                };
+                (200, json!({ "visits": all }))
+            }
+            ("POST", "/api/v1/ssh/visits") => (201, visit(b, "waiting")),
+            ("GET", p) if p == format!("/api/v1/ssh/visits/{VISIT_ID}") => {
+                (200, visit(b, b.visit_state))
+            }
+            ("DELETE", p) if p == format!("/api/v1/ssh/visits/{VISIT_ID}") => {
+                (200, visit(b, "ending"))
+            }
             ("GET", "/api/v1/status") => (200, json!({"requests": [], "loans": [loan(5)]})),
             ("POST", "/api/v1/requests/key")
                 if body.get("retry_of").is_some() && !b.retry_invited =>

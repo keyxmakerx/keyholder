@@ -6,6 +6,7 @@
 use std::io::Read;
 use std::time::Duration;
 
+use kh_core::id::SshVisitId;
 use kh_core::root::SshKey;
 use kh_core::{KeyKind, LoanId, LoanState, RequestId, RequestState};
 use reqwest::Method;
@@ -179,6 +180,39 @@ impl Api {
         let body = to_body(&serde_json::json!({ "public_key": key.to_string() }))?;
         self.json(Method::POST, "api/v1/ssh/key", Some(body))?;
         Ok(())
+    }
+
+    /// `GET /api/v1/ssh/visits`, as it came.
+    ///
+    /// # Errors
+    /// Any refusal or transport failure.
+    pub fn visits(&self) -> Result<Value, Error> {
+        Ok(self.json(Method::GET, "api/v1/ssh/visits", None)?)
+    }
+
+    /// `POST /api/v1/ssh/visits`, as it came.
+    ///
+    /// # Errors
+    /// Any refusal or transport failure.
+    pub fn ask_visit(&self, body: &Value) -> Result<Value, Error> {
+        Ok(self.json(Method::POST, "api/v1/ssh/visits", Some(to_body(body)?))?)
+    }
+
+    /// `GET /api/v1/ssh/visits/{id}?wait=…`, as it came.
+    ///
+    /// # Errors
+    /// Any refusal or transport failure, with `Retry-After` kept for 429.
+    pub fn visit(&self, id: SshVisitId, wait_secs: u32) -> Result<Value, CallError> {
+        let path = format!("api/v1/ssh/visits/{id}?wait={}", wait_secs.min(30));
+        self.json(Method::GET, &path, None)
+    }
+
+    /// `DELETE /api/v1/ssh/visits/{id}`, as it came.
+    ///
+    /// # Errors
+    /// Any refusal or transport failure.
+    pub fn visit_done(&self, id: SshVisitId) -> Result<Value, Error> {
+        Ok(self.json(Method::DELETE, &format!("api/v1/ssh/visits/{id}"), None)?)
     }
 
     /// `GET /api/v1/status`, as it came.

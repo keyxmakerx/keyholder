@@ -66,6 +66,8 @@ tags:
     description: Asking for a key, waiting for the answer, and cancelling.
   - name: loans
     description: Using a loan and giving it back.
+  - name: ssh
+    description: Getting into another machine for some time. The connection itself doesn't go through Keyholder.
   - name: root
     description: What a machine's root helper calls, with the machine's own token. Agents never call these.
   - name: meta
@@ -420,6 +422,118 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /api/v1/ssh/visits:
+    get:
+      tags: [ssh]
+      operationId: listVisits
+      summary: The identity's requests and visits that aren't over
+      description: |
+        The oldest first.
+      responses:
+        "200":
+          description: The visits.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SshVisits"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    post:
+      tags: [ssh]
+      operationId: askVisit
+      summary: Ask to get into a machine over SSH
+      description: |
+        The machine's helper looks at the request first, and then the owner approves it. The owner's rules for that machine
+        have to name this identity, with its current key.
+
+        A machine that doesn't exist and one whose rules don't name this identity get the same `403 refused` with the rule
+        `machine_not_listed`. Nothing is stored then, and neither for `machine_away` and `already_open`. Other refusals are
+        stored and count towards the same brakes as a key request. An account has one visit at a time.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SshVisitAsk"
+      responses:
+        "201":
+          description: The request, now `waiting`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SshVisit"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/InvalidText"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/ssh/visits/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SshVisitId"
+    get:
+      tags: [ssh]
+      operationId: getVisit
+      summary: Where a request or visit stands
+      description: |
+        With `wait`, the call is held open while the state is `waiting` or `opening`, or until the wait runs out.
+
+        A request of another identity's, and one that does not exist, both get `404 not_found`.
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: Seconds to wait for something to do. 0 answers at once.
+          schema: { type: integer, minimum: 0, maximum: 30, default: 0 }
+      responses:
+        "200":
+          description: The request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SshVisit"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      tags: [ssh]
+      operationId: endVisit
+      summary: Give up a request, or end a visit early
+      description: |
+        Works while the identity is paused. The state is `ending` until the machine says that everything is ended. Once it is
+        over, this changes nothing.
+      responses:
+        "200":
+          description: The request as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SshVisit"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /api/v1/client:
     get:
       tags: [meta]
@@ -737,6 +851,215 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/ssh/work:
+    get:
+      tags: [root]
+      operationId: visitWork
+      summary: Wait for something to do about visits over SSH
+      description: |
+        The answer names every visit of this machine's that isn't over. One that is open there and isn't named has to end. The
+        call is held open while there is only `keep` to say.
+
+        `look`: check the request and send the visit document, or a refusal. `open`: check the owner's signature and let the AI
+        in. The helper builds the signed terms from its own document and never from this answer. `keep`: it goes on. `end`: end it,
+        and report that.
+      security:
+        - hostToken: []
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: Seconds to wait for something to do. 0 answers at once.
+          schema: { type: integer, minimum: 0, maximum: 30, default: 0 }
+      responses:
+        "200":
+          description: What to do.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SshWork"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/ssh/strays:
+    post:
+      tags: [root]
+      operationId: reportStrays
+      summary: Record programs that ran under an account outside a visit
+      description: |
+        The machine ended them already. The owner hears of it, at most once an hour for each machine.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SshStray"
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/ssh/{id}/visit:
+    parameters:
+      - $ref: "#/components/parameters/SshVisitId"
+    post:
+      tags: [root]
+      operationId: writeVisit
+      summary: Pass on the visit document for a request
+      description: |
+        `visit` is the document, exactly as the helper wrote it. Keyholder checks it against the newest policy before a person
+        sees it. If it doesn't fit, the request is refused. The same document again changes nothing.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SshVisitDoc"
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/ssh/{id}/refusal:
+    parameters:
+      - $ref: "#/components/parameters/SshVisitId"
+    post:
+      tags: [root]
+      operationId: refuseVisit
+      summary: Record that the machine refused a request
+      description: |
+        The request is over.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SshVisitRefused"
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/root/ssh/{id}/start:
+    parameters:
+      - $ref: "#/components/parameters/SshVisitId"
+    post:
+      tags: [root]
+      operationId: startVisit
+      summary: Record that a visit is about to open
+      description: |
+        The helper lets nobody in unless this succeeds. A visit opens once, at most 15 minutes after it was asked for, and only
+        while the machine says that it records. Otherwise the code is `recording_stopped`.
+      security:
+        - hostToken: []
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
+  /api/v1/root/ssh/{id}/report:
+    parameters:
+      - $ref: "#/components/parameters/SshVisitId"
+    post:
+      tags: [root]
+      operationId: reportVisit
+      summary: Record what the machine did with a visit
+      description: |
+        Works while lending is halted, so that a visit can always be ended. The same report twice is recorded once.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SshVisitReport"
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/root/folders:
     post:
@@ -1078,6 +1401,12 @@ components:
         agent's `kh_` token gets a 401 on the root routes, and this one gets a 401 on every other route.
 
   parameters:
+    SshVisitId:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/SshVisitId"
     FolderLoanId:
       name: id
       in: path
@@ -1762,6 +2091,114 @@ components:
         set_at:
           type: string
           format: date-time
+
+    SshVisitId:
+      type: string
+      pattern: "^s_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    SshHostKey:
+      type: string
+      description: A public host key of an SSH server, with no comment.
+      maxLength: 2100
+      pattern: "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+) [A-Za-z0-9+/=]+$"
+    SshVisitAsk:
+      type: object
+      additionalProperties: false
+      required: [machine, minutes, reason]
+      properties:
+        machine: { type: string, description: The machine's name in Keyholder. }
+        account: { type: string, description: The account there. Needed only if the rules name several for this identity. }
+        minutes: { type: integer, minimum: 1, maximum: 1440 }
+        reason: { $ref: "#/components/schemas/Reason" }
+    SshVisits:
+      type: object
+      required: [visits]
+      properties:
+        visits:
+          type: array
+          items: { $ref: "#/components/schemas/SshVisit" }
+    SshVisit:
+      type: object
+      required: [id, machine, account, state, minutes, asked_at, ends_at, port, host_keys, refusal, ended_why]
+      properties:
+        id: { $ref: "#/components/schemas/SshVisitId" }
+        machine: { type: string }
+        account: { type: string }
+        state:
+          type: string
+          description: |
+            `waiting`: for the machine's check and then the owner. `opening`: approved, and the machine is about to let
+            the identity in. `open`: it can log in. `ending`: someone wants it over, and the machine hasn't said that it is.
+            `ended`: over, or approved and never opened. `ended_why` says which.
+          enum: [waiting, opening, open, ending, ended, declined, refused, cancelled, expired]
+        minutes: { type: integer, description: "What was asked for, and once approved what the owner gave." }
+        asked_at: { type: string, format: date-time }
+        ends_at: { type: [string, "null"], format: date-time }
+        port: { type: [integer, "null"], description: The SSH server's port on that machine. }
+        host_keys:
+          type: array
+          description: What the machine's SSH server proves itself with. Accept no other.
+          items: { $ref: "#/components/schemas/SshHostKey" }
+        refusal:
+          oneOf:
+            - type: object
+              required: [rule, message]
+              properties:
+                rule: { type: string }
+                message: { type: string }
+            - type: "null"
+        ended_why: { type: [string, "null"], description: "Such as `time_up`, `taken_back` or `recording_stopped`." }
+    SshWork:
+      type: object
+      required: [work]
+      properties:
+        work:
+          type: array
+          items:
+            type: object
+            required: [order, id]
+            properties:
+              order: { type: string, enum: [look, open, keep, end] }
+              id: { $ref: "#/components/schemas/SshVisitId" }
+              account: { type: string, description: Only with `look`. }
+              minutes: { type: integer, description: "With `look`, what was asked for. With `open`, what the owner gave." }
+              proof: { $ref: "#/components/schemas/SignedProof" }
+    SshVisitDoc:
+      type: object
+      additionalProperties: false
+      required: [visit]
+      properties:
+        visit: { type: string, maxLength: 65536 }
+    SshVisitRefused:
+      type: object
+      additionalProperties: false
+      required: [rule]
+      properties:
+        rule: { type: string, pattern: "^[a-z0-9_]{1,64}$" }
+    SshVisitReport:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [opened, stuck, ended]
+          description: "`stuck`: nobody new gets in, but something that ran in it can't be ended yet."
+        host_keys:
+          type: array
+          description: Only with `opened`.
+          minItems: 1
+          maxItems: 8
+          items: { $ref: "#/components/schemas/SshHostKey" }
+        port: { type: integer, minimum: 1, maximum: 65535, description: Only with `opened`. }
+        why: { type: string, pattern: "^[a-z0-9_]{1,64}$", description: Only with `ended`. }
+        programs_ended: { type: integer, minimum: 0, description: Only with `ended`. }
+    SshStray:
+      type: object
+      additionalProperties: false
+      required: [account, programs_ended]
+      properties:
+        account: { type: string }
+        programs_ended: { type: integer, minimum: 0 }
 
     TokenInfo:
       type: object

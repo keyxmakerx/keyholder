@@ -278,7 +278,7 @@ async fn pending(conn: &mut SqliteConnection, id: FolderLoanId) -> Result<Folder
 }
 
 /// A name that a helper made up, such as a rule or a reason: it goes into events and onto pages.
-fn is_rule(s: &str) -> bool {
+pub(crate) fn is_rule(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')

@@ -8,6 +8,7 @@ mod activity;
 pub mod api;
 pub mod folders;
 pub mod looks;
+pub mod visits;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,11 +152,12 @@ pub(crate) fn alert(app: &AppState, title: &'static str, message: &'static str) 
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Ends enrolment codes that ran out, and alerts when a run started and never said how it ended or a
-/// folder didn't close.
+/// folder didn't close or a visit didn't end.
 pub fn watch(app: AppState) {
     tokio::spawn(async move {
         let mut since = kh_store::now_ms();
         let mut stuck_since = since;
+        let mut visit_since = since;
         let mut tick = tokio::time::interval(WATCH_EVERY);
         loop {
             tick.tick().await;
@@ -183,6 +185,25 @@ pub fn watch(app: AppState) {
                 }
                 Ok(None) => {}
                 Err(e) => tracing::warn!(error = %e, "could not look for silent root runs"),
+            }
+            let stuck: Result<Option<i64>, _> = sqlx::query_scalar(
+                "SELECT max(stuck_at) FROM ssh_visits WHERE state <> 'ended' AND stuck_at > ?",
+            )
+            .bind(visit_since)
+            .fetch_one(app.store.pool())
+            .await;
+            match stuck {
+                Ok(Some(at)) => {
+                    visit_since = at;
+                    alert(
+                        &app,
+                        "Keyholder: an SSH visit may not be over",
+                        "The time of an AI's visit is up, or you took it back, and the machine has not said that all of it \
+                         ended. sudo kh-hostd ssh end all, at that machine, ends it there.",
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(error = %e, "could not look for visits that didn't end"),
             }
             let stuck: Result<Option<i64>, _> = sqlx::query_scalar(
                 "SELECT max(stuck_at) FROM folder_loans WHERE state <> 'ended' AND stuck_at > ?",

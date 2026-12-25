@@ -57,6 +57,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/loans/{id}/report", post(report_loan))
         .route("/v1/client", get(client))
         .route("/v1/openapi.json", get(openapi))
+        .merge(crate::root::visits::agent_routes())
         .merge(crate::root::api::routes())
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route") })
 }

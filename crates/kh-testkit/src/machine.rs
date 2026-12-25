@@ -1,10 +1,11 @@
 //! A stand-in for `kh-hostd` on one machine: it enrols with a code and speaks the host API.
 
 use anyhow::{Context as _, bail};
-use kh_core::id::{FolderLoanId, IdentityId, RootRunId};
+use kh_core::id::{FolderLoanId, IdentityId, RootRunId, SshVisitId};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_core::root::policy::{ONE_OFF, Section};
 use kh_core::root::run::{FileFact, ProgramFact, RUN_VERSION, RunDoc, plan_one_off, plan_task};
+use kh_core::root::ssh::{VISIT_VERSION, VisitDoc};
 use kh_proof::enrol::{Answer, Code};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -191,6 +192,35 @@ impl Machine {
         })
     }
 
+    /// The document for a visit over SSH, as a helper would write it for `account` with the pinned key.
+    ///
+    /// # Errors
+    ///
+    /// The section doesn't let anyone in there.
+    pub fn visit(
+        &self,
+        section: &Section,
+        id: SshVisitId,
+        account: &str,
+        minutes: u32,
+    ) -> anyhow::Result<VisitDoc> {
+        let grant = section.accounts.get(account).context("no such account")?;
+        let rule = grant.ssh.as_ref().context("no visits there")?;
+        Ok(VisitDoc {
+            v: VISIT_VERSION,
+            id,
+            host: self.answer.host,
+            nonce: hex(&random::<32>()),
+            account: account.to_owned(),
+            uid: 1002,
+            identity: grant.identity,
+            serial: section.serial,
+            key: rule.key().context("no key")?.fingerprint(),
+            from: rule.from.clone(),
+            minutes,
+        })
+    }
+
     /// Passes a request on to Keyholder.
     ///
     /// # Errors
@@ -272,4 +302,14 @@ pub fn rules(identity: IdentityId, one_off: bool) -> Value {
         },
         "alarms": [],
     })
+}
+
+/// The same rules, and `visitor` may be visited over SSH with this key.
+#[must_use]
+pub fn rules_with_ssh(identity: IdentityId, one_off: bool, key: &str) -> Value {
+    let mut r = rules(identity, one_off);
+    r["accounts"]["visitor"] = json!({
+        "identity": identity.to_string(), "ssh": { "key": key, "max_minutes": 60 },
+    });
+    r
 }
