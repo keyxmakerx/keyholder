@@ -15,6 +15,7 @@
 
 use super::reach::{Files, Look};
 use super::sweep::sweep;
+use crate::procs;
 use crate::records::replace;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags, RawDir};
@@ -357,9 +358,9 @@ fn is_frozen(group: &Path) -> bool {
 
 /// The uids a process has.
 pub(super) fn uids_of(pid: i32) -> Option<Vec<u32>> {
-    let text = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let line = text.lines().find_map(|l| l.strip_prefix("Uid:"))?;
-    line.split_whitespace().map(|n| n.parse().ok()).collect()
+    let status = procs::read(u32::try_from(pid).ok()?, "status").ok()??;
+    let uids = procs::numbers(&status, "Uid:");
+    (!uids.is_empty()).then_some(uids)
 }
 
 /// This process, if it runs as the account. `Err` if it can't be said, mostly because it has just ended. One that had

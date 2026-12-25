@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{Cgroups, Key, ORIGIN, host, root, safe_dir};
+use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir};
 use kh_core::activity::Batch;
 use kh_core::id::{FolderLoanId, HostId, IdentityId, SshVisitId};
 use kh_core::root::Section;
@@ -29,9 +29,11 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -430,6 +432,25 @@ fn a_key_left_behind_opens_nothing_until_the_owner_lets_the_account_go() {
     assert_eq!(w.server.accounts().unwrap(), known);
     assert!(!gets_in(&w, &visitor));
 
+    // The owner's own settings may look for this account's keys elsewhere, or let nobody in with one.
+    let other = Path::new("/home").join(&visitor.name).join(".ssh/other");
+    let own = other.with_file_name("authorized_keys");
+    fs::rename(&own, &other).unwrap();
+    let block = format!("Match User {}\n  AuthorizedKeysFile", visitor.name);
+    w.conf("50-mine.conf", &format!("{block} .ssh/other\n"));
+    let (r, seen) = release(Some(&visitor), "no\n");
+    r.unwrap_err();
+    assert!(seen.contains(key.trim()), "{seen}");
+    w.conf("50-mine.conf", &format!("{block} none\n"));
+    let (r, seen) = release(Some(&visitor), "no\n");
+    r.unwrap_err();
+    assert!(seen.contains("no keys now"), "{seen}");
+    // The question didn't take the file away for anyone.
+    assert_eq!(w.server.accounts().unwrap(), known);
+    assert!(!gets_in(&w, &visitor));
+    w.conf("50-mine.conf", "");
+    fs::rename(&other, &own).unwrap();
+
     // Something in the list's place that only root can read isn't shown, and nothing waits for it.
     let list = Path::new("/home")
         .join(&second.name)
@@ -524,7 +545,15 @@ fn an_account_that_is_more_than_a_visitor_is_refused() {
     let a = Account::new("v", keys.path());
     let look = || check_account(&a.name, &[]).map_err(|e| e.to_string());
     assert_eq!(look().unwrap().uid, a.uid);
+    // Another program's name that is no text is no reason to give up.
+    let odd = keys.path().join(OsStr::from_bytes(b"odd\xff"));
+    copy(Path::new("/usr/bin/sleep"), &odd);
+    let mut other = Command::new(&odd).arg("60").spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(running(0).unwrap().iter().any(|p| p.contains("(odd")));
     assert!(running(a.uid).unwrap().is_empty());
+    other.kill().unwrap();
+    other.wait().unwrap();
 
     run("usermod", &["-p", "$y$j9T$abc$def", &a.name]);
     assert!(look().unwrap_err().contains("passwd -l"));

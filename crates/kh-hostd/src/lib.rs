@@ -11,6 +11,7 @@ pub mod deliver;
 pub mod folders;
 pub mod netproc;
 pub mod paths;
+pub mod procs;
 pub mod program;
 pub mod recording;
 pub mod records;

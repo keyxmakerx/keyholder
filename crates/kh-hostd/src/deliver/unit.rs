@@ -4,6 +4,7 @@ use super::{Ai, Systemd, changeable, check_groups, check_path, unclear};
 use crate::account::{self, gid_of, name_of, uid_of};
 use crate::folders::survey::Refusal;
 use crate::paths::{could_change_args, could_change_inside};
+use crate::procs;
 use crate::program::hex;
 use kh_core::root::command::base_name;
 use kh_core::root::delivery::{MAX_FACTS, ServiceFile};
@@ -364,7 +365,11 @@ impl Unit {
             };
             for pid in pids.lines() {
                 let proc = Path::new("/proc").join(pid);
-                let Ok(status) = fs::read_to_string(proc.join("status")) else {
+                let pid = pid
+                    .parse()
+                    .map_err(|_| unclear("a cgroup lists no number"))?;
+                // Only one that has ended has none.
+                let Some(status) = procs::read(pid, "status").map_err(unclear)? else {
                     continue;
                 };
                 self.check_process(&status, ais)?;
@@ -390,13 +395,7 @@ impl Unit {
     }
 
     fn check_process(&self, status: &str, ais: &[Ai]) -> Result<(), Refusal> {
-        let line = |name: &str| {
-            let l = status.lines().find_map(|l| l.strip_prefix(name));
-            l.unwrap_or_default()
-                .split_whitespace()
-                .filter_map(|n| n.parse::<u32>().ok())
-                .collect::<Vec<_>>()
-        };
+        let line = |name: &str| procs::numbers(status, name);
         let uids = line("Uid:");
         if let Some(ai) = ais.iter().find(|ai| uids.iter().any(|u| ai.uids.has(*u))) {
             return Err(own_service(&self.name, ai));

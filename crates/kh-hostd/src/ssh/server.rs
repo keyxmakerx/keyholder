@@ -166,6 +166,18 @@ fn closed_doors(effective: &str, account: &str, groups: &[String]) -> Vec<String
         .collect()
 }
 
+/// Who connects, as the server's program is asked about it. A `Match` that asks for something that isn't given here would
+/// be an error.
+fn who(account: &str, from: IpAddr) -> String {
+    format!("user={account},host={from},addr={from},laddr=127.0.0.1,lport=22,rdomain=")
+}
+
+/// The values of a setting in what the server prints.
+fn values(effective: &str, name: &str) -> Vec<String> {
+    let of = |l: &str| Some(l.strip_prefix(name)?.strip_prefix(' ')?.to_owned());
+    effective.lines().filter_map(of).collect()
+}
+
 impl Server {
     /// The one that the system came with.
     ///
@@ -245,10 +257,16 @@ impl Server {
     }
 
     fn sshd(&self, args: &[&str]) -> Result<String, Trouble> {
+        self.answer(&self.program, &[], args)
+    }
+
+    /// Runs the server's program, or `first` with the words `before` and then that program.
+    fn answer(&self, first: &Path, before: &[&str], args: &[&str]) -> Result<String, Trouble> {
         let settings = self.settings.to_string_lossy();
-        let mut all = vec!["-f", &settings];
+        let mut all = before.to_vec();
+        all.extend(["-f", &settings]);
         all.extend(args);
-        let o = ask(&self.program, &all)?;
+        let o = ask(first, &all)?;
         if !o.status.success() {
             let why = String::from_utf8_lossy(&o.stderr).trim().to_owned();
             return trouble(format!("the SSH server doesn't take its settings: {why}"));
@@ -258,10 +276,39 @@ impl Server {
 
     /// What the server would do for an account that comes from an address.
     fn effective(&self, account: &str, from: IpAddr) -> Result<String, Trouble> {
-        // A `Match` that asks for something that isn't given here would be an error.
-        let who =
-            format!("user={account},host={from},addr={from},laddr=127.0.0.1,lport=22,rdomain=");
-        self.sshd(&["-T", "-C", &who])
+        self.sshd(&["-T", "-C", &who(account, from)])
+    }
+
+    /// The same once the helper's own file is gone. The owner's own settings may have a block for this account, which
+    /// that file hides now. The file stays where it is for everyone else: only this one question doesn't see it.
+    fn effective_without_ours(&self, account: &str) -> Result<String, Trouble> {
+        if self.old()?.is_none() {
+            return self.effective(account, Ipv4Addr::LOCALHOST.into());
+        }
+        let (Some(unshare), Some(sh)) = (tool("unshare")?, tool("sh")?) else {
+            return trouble("this needs the program unshare, from util-linux");
+        };
+        let (sh, program) = (sh.to_string_lossy(), self.program.to_string_lossy());
+        let file = self.file.to_string_lossy();
+        let hide = r#"mount --bind /dev/null "$1" && shift && exec "$@""#;
+        let before = [
+            "--mount",
+            "--propagation",
+            "private",
+            &sh,
+            "-c",
+            hide,
+            "hide",
+            &file,
+            &program,
+        ];
+        let from = Ipv4Addr::LOCALHOST.into();
+        let text = self.answer(&unshare, &before, &["-T", "-C", &who(account, from)])?;
+        let ours = format!("{}/", self.keys.display()).to_ascii_lowercase();
+        if text.to_ascii_lowercase().contains(&ours) {
+            return trouble("the SSH server's settings can't be read without Keyholder's own");
+        }
+        Ok(text)
     }
 
     /// Whether the server would do for a visiting account exactly what a visit needs, also for one that comes from each
@@ -590,7 +637,7 @@ impl Server {
             return Ok(Vec::new());
         };
         let (uid, home) = (user[2], Path::new(user[5]));
-        let lists = self.general("authorizedkeysfile")?;
+        let lists = values(&self.effective_without_ours(account)?, "authorizedkeysfile");
         let names = lists.iter().flat_map(|l| l.split_whitespace());
         Ok(names
             .filter(|n| *n != "none")
@@ -640,8 +687,7 @@ impl Server {
     /// The server's settings that are the same for everyone, each with its value.
     fn general(&self, name: &str) -> Result<Vec<String>, Trouble> {
         let text = self.effective(ANYONE_ELSE, Ipv4Addr::LOCALHOST.into())?;
-        let of = |l: &str| Some(l.strip_prefix(name)?.strip_prefix(' ')?.to_owned());
-        Ok(text.lines().filter_map(of).collect())
+        Ok(values(&text, name))
     }
 
     /// The server's public host keys, each as its kind and the key, so that an AI needn't trust whoever answers.

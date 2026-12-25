@@ -5,6 +5,7 @@ use super::unit::parse;
 use super::{ReaderId, Systemd, unclear};
 use crate::account::{gid_of, gids, uid_of};
 use crate::folders::survey::Refusal;
+use crate::procs;
 use kh_core::root::shown::shown;
 use std::collections::BTreeMap;
 use std::fs;
@@ -131,22 +132,15 @@ impl Alone<'_> {
 
     fn processes(&self, cgroups: &Path) -> Result<(), Refusal> {
         for e in fs::read_dir("/proc").map_err(unclear)? {
-            let e = e.map_err(unclear)?;
-            let name = e.file_name();
-            let Some(pid) = name.to_str().filter(|n| n.parse::<u32>().is_ok()) else {
+            let name = e.map_err(unclear)?.file_name();
+            let Some(pid) = name.to_str().and_then(|n| n.parse().ok()) else {
                 continue;
             };
-            // One that has ended reads nothing.
-            let Ok(status) = fs::read_to_string(e.path().join("status")) else {
+            // Only one that has ended reads nothing.
+            let Some(status) = procs::read(pid, "status").map_err(unclear)? else {
                 continue;
             };
-            let numbers = |name: &str| {
-                let l = status.lines().find_map(|l| l.strip_prefix(name));
-                l.unwrap_or_default()
-                    .split_whitespace()
-                    .filter_map(|n| n.parse::<u32>().ok())
-                    .collect::<Vec<_>>()
-            };
+            let numbers = |name: &str| procs::numbers(&status, name);
             let uids = numbers("Uid:");
             let hit = match self.reader {
                 ReaderId::User(u) => uids.contains(&u),
@@ -155,9 +149,8 @@ impl Alone<'_> {
                         && (numbers("Gid:").contains(&g) || numbers("Groups:").contains(&g))
                 }
             };
-            if hit && !self.is_the_services(pid, cgroups) {
-                let program = status.lines().find_map(|l| l.strip_prefix("Name:"));
-                let program = shown(program.unwrap_or_default().trim());
+            if hit && !self.is_the_services(pid, cgroups)? {
+                let program = shown(procs::field(&status, "Name:"));
                 return Err(self.shared(&format!("the program {program} (process {pid})")));
             }
         }
@@ -165,21 +158,21 @@ impl Alone<'_> {
     }
 
     /// Whether a process is in the service's cgroup or one inside it.
-    fn is_the_services(&self, pid: &str, cgroups: &Path) -> bool {
+    fn is_the_services(&self, pid: u32, cgroups: &Path) -> Result<bool, Refusal> {
         let group = self.group.trim_matches('/');
-        let proc = Path::new("/proc").join(pid);
-        let Ok(text) = fs::read_to_string(proc.join("cgroup")) else {
+        let Some(text) = procs::read(pid, "cgroup").map_err(unclear)? else {
             // It ended meanwhile.
-            return !proc.exists();
+            return Ok(true);
         };
         if group.is_empty() {
-            return false;
+            return Ok(false);
         }
         let below = |at: &str| Path::new(at.trim_start_matches('/')).starts_with(group);
-        text.lines()
+        Ok(text
+            .lines()
             .filter_map(|l| l.strip_prefix("0::"))
             .any(below)
-            || is_listed(&cgroups.join(group), pid)
+            || is_listed(&cgroups.join(group), &pid.to_string()))
     }
 }
 

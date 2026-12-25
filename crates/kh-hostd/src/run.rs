@@ -242,7 +242,9 @@ fn started(from: &mut (impl Read + std::os::fd::AsFd)) -> Result<(), RunFailed> 
 /// The folder for this service's own cgroups, inside the one that it runs in.
 fn own_cgroups() -> io::Result<PathBuf> {
     let none = || io::Error::new(ErrorKind::Unsupported, "this machine has no cgroup v2");
-    let mounts = std::fs::read_to_string("/proc/self/mounts")?;
+    // Someone's own file system may be at a place whose name is no text.
+    let mounts = std::fs::read("/proc/self/mounts")?;
+    let mounts = String::from_utf8_lossy(&mounts);
     let base = mounts
         .lines()
         .map(|l| l.split(' ').collect::<Vec<_>>())

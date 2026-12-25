@@ -9,6 +9,7 @@ mod folders;
 use crate::account::{self, AccountError};
 use crate::folders::keeper::{Around, Keeper};
 use crate::paths::{Who, could_change_args};
+use crate::procs;
 use crate::program::{self, Program, hash};
 use crate::recording::Ready;
 use crate::recording::log::now_ms;
@@ -101,7 +102,8 @@ impl Caller {
         let cred = rustix::net::sockopt::socket_peercred(s)?;
         // Held while reading, so that the number can't pass to another process in between.
         let held = pidfd_open(cred.pid, PidfdFlags::empty())?;
-        let status = fs::read_to_string(format!("/proc/{}/status", cred.pid.as_raw_pid()))?;
+        let pid = u32::try_from(cred.pid.as_raw_pid()).map_err(io::Error::other)?;
+        let status = procs::read(pid, "status")?.ok_or(ErrorKind::NotFound)?;
         let ended = poll(
             &mut [PollFd::new(&held, PollFlags::IN)],
             Some(&Timespec::default()),
