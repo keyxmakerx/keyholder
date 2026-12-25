@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use kh_core::id::HostId;
 use kh_core::root::command::{Warning, base_name, check_command};
 use kh_core::root::policy::{Grant, Input, Section, Task};
+use kh_core::root::ssh::SshRule;
 use kh_lend::Recorded;
 use kh_proof::enrol::fingerprint;
 use serde::Deserialize;
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 
 use super::folders::{self, FolderRow};
 use super::root_query::{self, MachineRow, RunRow};
+use super::visits::{self, Open, VisitRow};
 use super::{chrome, fmt, person_or_redirect, runs};
 use crate::auth::people;
 use crate::auth::routes::require_person;
@@ -210,6 +212,16 @@ impl Asked {
             when: fmt::ago(r.created_at, now),
         }
     }
+
+    fn visit(r: &VisitRow, now: i64) -> Self {
+        Self {
+            href: format!("/visits/{}", r.id),
+            who: r.identity.clone(),
+            task: format!("SSH as {}", r.account),
+            how: visits::how(r, now),
+            when: fmt::ago(r.created_at, now),
+        }
+    }
 }
 
 /// Who may ask for what, in a line.
@@ -221,6 +233,32 @@ struct MayAsk {
     one_off: bool,
     /// Each folder, and how.
     folders: Vec<(String, String)>,
+    ssh: Option<SshLine>,
+}
+
+/// How an AI may log in, for the machine's page.
+#[derive(Debug)]
+struct SshLine {
+    how: String,
+    fingerprint: String,
+    /// The AI has another key now, so it is refused.
+    old_key: bool,
+}
+
+impl SshLine {
+    fn new(rule: &SshRule, now: Option<&String>) -> Self {
+        let from: Vec<&str> = rule.from.iter().map(String::as_str).collect();
+        let from = match from[..] {
+            [] => "any address".to_owned(),
+            _ => from.join(", "),
+        };
+        let most = fmt::duration(i64::from(rule.max_minutes) * 60);
+        Self {
+            how: format!("{most} at most, from {from}"),
+            fingerprint: rule.key().map(|k| k.fingerprint()).unwrap_or_default(),
+            old_key: now.is_some_and(|k| *k != rule.key),
+        }
+    }
 }
 
 /// A task, in the lines the machine's page shows.
@@ -249,6 +287,7 @@ struct ShowPage {
     tasks: Vec<TaskLine>,
     alarms: Vec<String>,
     leave_out: Vec<String>,
+    visits: Vec<Open>,
     asked: Vec<Asked>,
     asked_line: String,
 }
@@ -300,10 +339,13 @@ pub async fn show(
         .collect();
     let runs = root_query::on_machine(pool, &id).await?;
     let lent = folders::on_machine(pool, &id).await?;
+    let let_in = visits::on_machine(pool, &id).await?;
+    let keys = root_query::ssh_keys(pool).await?;
     let mut asked: Vec<(i64, Asked)> = runs
         .iter()
         .map(|r| (r.created_ms, Asked::new(r, now)))
         .chain(lent.iter().map(|r| (r.created_at, Asked::folder(r, now))))
+        .chain(let_in.iter().map(|r| (r.created_at, Asked::visit(r, now))))
         .collect();
     asked.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     asked.truncate(50);
@@ -335,6 +377,10 @@ pub async fn show(
                         (path.clone(), format!("{how}, {most} at most"))
                     })
                     .collect(),
+                ssh: g
+                    .ssh
+                    .as_ref()
+                    .map(|s| SshLine::new(s, keys.get(&g.identity.to_string()))),
             })
             .collect(),
         tasks: newest
@@ -348,6 +394,7 @@ pub async fn show(
             .collect(),
         alarms: newest.alarms.into_iter().collect(),
         leave_out: newest.leave_out.into_iter().collect(),
+        visits: Open::all(pool, now, |r| r.host_id == id).await?,
         asked_line: runs::asked_line(asked.len()),
         asked: asked.into_iter().map(|(_, a)| a).collect(),
     })
@@ -434,8 +481,46 @@ struct GrantForm {
     tasks: String,
     one_off: bool,
     folders: Vec<FolderForm>,
-    /// Its SSH entry as JSON, or empty. The form has no fields for it yet, and sends it back as it is.
-    ssh: String,
+    ssh: SshForm,
+}
+
+/// How an AI may log in, as the form shows it. The addresses are one to a line.
+#[derive(Debug)]
+struct SshForm {
+    on: bool,
+    key: String,
+    minutes: u32,
+    from: String,
+}
+
+impl Default for SshForm {
+    fn default() -> Self {
+        Self {
+            on: false,
+            key: String::new(),
+            minutes: 60,
+            from: String::new(),
+        }
+    }
+}
+
+impl SshForm {
+    fn new(r: &SshRule) -> Self {
+        Self {
+            on: true,
+            key: r.key.clone(),
+            minutes: r.max_minutes,
+            from: r.from.iter().cloned().collect::<Vec<_>>().join("\n"),
+        }
+    }
+}
+
+/// An AI identity to choose, with the SSH key it showed Keyholder, if any.
+#[derive(Debug)]
+struct Who {
+    id: String,
+    name: String,
+    ssh_key: String,
 }
 
 /// A folder on the owner's list, as the form shows it.
@@ -462,11 +547,7 @@ impl GrantForm {
                     minutes: r.max_minutes,
                 })
                 .collect(),
-            ssh: g
-                .ssh
-                .as_ref()
-                .map(|s| json!(s).to_string())
-                .unwrap_or_default(),
+            ssh: g.ssh.as_ref().map(SshForm::new).unwrap_or_default(),
         }
     }
 }
@@ -478,7 +559,7 @@ struct RulesPage {
     id: String,
     name: String,
     serial: i64,
-    identities: Vec<(String, String)>,
+    identities: Vec<Who>,
     grants: Vec<GrantForm>,
     tasks: Vec<TaskForm>,
     alarms: String,
@@ -507,12 +588,21 @@ pub async fn rules_page(
     // The serial first: if a policy lands in between, the check refuses this page's change.
     let serial = newest_serial(&mut *pool.acquire().await?).await?;
     let now = section(&app, host).await?;
+    let mut keys = root_query::ssh_keys(pool).await?;
     page(&RulesPage {
         c: chrome(&app, format!("Rules for {}", row.name), "machine-rules", &s).await?,
         id,
         name: row.name,
         serial,
-        identities: root_query::identity_names(pool).await?,
+        identities: root_query::identity_names(pool)
+            .await?
+            .into_iter()
+            .map(|(id, name)| Who {
+                ssh_key: keys.remove(&id).unwrap_or_default(),
+                id,
+                name,
+            })
+            .collect(),
         grants: now
             .accounts
             .iter()
@@ -586,6 +676,10 @@ pub async fn check(
         .find(|(_, s)| s.host == host)
         .ok_or(AppError::NotFound)?;
     let old = section(&app, host).await?;
+    let names: BTreeMap<String, String> = root_query::identity_names(app.store.pool())
+        .await?
+        .into_iter()
+        .collect();
     let lines = old.difference(&new);
     let tasks: Vec<_> = new
         .tasks
@@ -613,11 +707,19 @@ pub async fn check(
         })
         .map(|(a, p, _)| json!({ "account": a, "path": p }))
         .collect();
-    let ssh_kept: Vec<&String> = new
+    // The key is the AI's whole way in, so the owner compares each new one.
+    let ssh_keys: Vec<_> = new
         .accounts
         .iter()
-        .filter(|(a, g)| g.ssh.is_some() && old.accounts.get(*a).is_some_and(|o| o.ssh == g.ssh))
-        .map(|(a, _)| a)
+        .filter_map(|(a, g)| Some((a, g.identity, g.ssh.as_ref()?)))
+        .filter(|(a, who, r)| {
+            let was = old.accounts.get(*a);
+            !was.is_some_and(|o| o.identity == *who && o.ssh.as_ref().is_some_and(|o| o.key == r.key))
+        })
+        .map(|(a, who, r)| {
+            let who = names.get(&who.to_string());
+            json!({ "account": a, "identity": who, "fingerprint": r.key().map(|k| k.fingerprint()) })
+        })
         .collect();
     let widens = !old.in_force(&new).difference(&new).is_empty();
     Ok(Json(json!({
@@ -626,7 +728,7 @@ pub async fn check(
         "tasks": tasks,
         "one_off": one_off,
         "writes": writes,
-        "ssh_kept": ssh_kept,
+        "ssh_keys": ssh_keys,
     }))
     .into_response())
 }

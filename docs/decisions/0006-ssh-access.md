@@ -238,6 +238,9 @@ written anew, so that no text of the AI reaches the key file.
 - Requests count towards the same flood and decline brakes as the others.
 - The Now page lists open visits beside open loans, each with "Take back". So do the AI's page and the machine's page.
 - The AI's timeline shows what ran during a visit under that visit.
+- The rules page fills in the key that the AI showed last. For each new key it shows the fingerprint and asks whether
+  `kh ssh key` shows the same, before the passkey. The machine's console asks again.
+- If the AI makes a new key, the machine's page says that it doesn't match the rules any more.
 - Keyholder holds no private key for any of this, so nothing new goes into the vault, and its vault token gets no new
   right. Existing installs need no change there.
 - All new routes for agents and machines go into the no-leak suite in the pull request that adds them.
@@ -325,6 +328,5 @@ Each step is its own pull request, with its part of the threat model and the doc
 3. Opening and ending in the helper, the look for stray processes, and what happens after a crash or a restart. Tested
    as root with a real SSH server.
 4. The server's flow, `kh ssh`, and the no-leak suite.
-5. The pages: the card, the Now page, the timeline, and fields for the `ssh` entry on the rules page. Until then the
-   rules page keeps an entry as it is.
+5. The pages: the card, the Now page, the timeline, and fields for the `ssh` entry on the rules page.
 6. A run from end to end on two machines, with a real vault and real recording, and with the target offline.

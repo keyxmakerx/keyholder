@@ -2,6 +2,7 @@
 
 use kh_core::root::Section;
 use sqlx::{Row, SqlitePool};
+use std::collections::BTreeMap;
 
 use crate::web::error::AppResult;
 
@@ -225,6 +226,16 @@ pub async fn identity_names(pool: &SqlitePool) -> AppResult<Vec<(String, String)
             .fetch_all(pool)
             .await?,
     )
+}
+
+/// The SSH key that each AI showed last, by identity.
+pub async fn ssh_keys(pool: &SqlitePool) -> AppResult<BTreeMap<String, String>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT identity_id, public_key FROM identity_ssh_keys WHERE ended_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// The passkeys that another passkey vouched for.
