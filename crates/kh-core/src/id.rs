@@ -280,6 +280,11 @@ prefixed_id!(
     FolderLoanId,
     "g_"
 );
+prefixed_id!(
+    /// One request to log in to a machine over SSH, and the visit it becomes.
+    SshVisitId,
+    "s_"
+);
 
 #[cfg(test)]
 mod tests {

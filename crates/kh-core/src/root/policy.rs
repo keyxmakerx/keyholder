@@ -6,6 +6,7 @@
 use super::command::{Alarm, CommandRefusal, alarm, check_command, clean_path};
 use super::folder::{self, FolderRule};
 use super::shown::{ShownError, check_line, shown};
+use super::ssh::SshRule;
 use crate::id::{HostId, IdentityId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +115,9 @@ pub struct Grant {
     /// allows more.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folders: BTreeMap<String, FolderRule>,
+    /// Lets the identity ask to log in to this account from another machine. Then the account is only for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshRule>,
 }
 
 /// The policy for one machine.
@@ -149,6 +153,13 @@ pub enum PolicyError {
     Folder {
         /// Which one.
         path: String,
+        /// What is wrong.
+        problem: &'static str,
+    },
+    /// The SSH entry of an account is not valid.
+    Ssh {
+        /// Which account.
+        account: String,
         /// What is wrong.
         problem: &'static str,
     },
@@ -193,6 +204,7 @@ impl fmt::Display for PolicyError {
             Self::Form => f.write_str("the policy is not in the expected form"),
             Self::Entry(e) => write!(f, "{e:?} is not valid"),
             Self::Folder { path, problem } => write!(f, "the folder {path:?}: {problem}"),
+            Self::Ssh { account, problem } => write!(f, "SSH for {account:?}: {problem}"),
             Self::Task { task, problem } => {
                 write!(f, "task {task:?}: ")?;
                 match problem {
@@ -467,6 +479,12 @@ impl Section {
                     problem,
                 })?;
             }
+            if let Some(rule) = &g.ssh {
+                rule.check().map_err(|problem| PolicyError::Ssh {
+                    account: account.clone(),
+                    problem,
+                })?;
+            }
         }
         if let Some(n) = self.leave_out.iter().find(|n| !folder::is_name_rule(n)) {
             return Err(PolicyError::Entry(n.clone()));
@@ -475,7 +493,7 @@ impl Section {
     }
 
     /// What applies at once when `new` arrives while `self` is accepted at the console: the tasks, accounts and
-    /// permissions `new` removes, its narrower folders, its shorter timeouts, and its added alarms and left-out
+    /// permissions `new` removes, its narrower folders and SSH entries, its shorter timeouts, and its added alarms and left-out
     /// names. Nothing it adds applies yet. A task changed in any other way keeps its old form, even where the new one
     /// allows less, because telling narrower from wider for every input is easy to get wrong. `new` waits for the
     /// console if the result differs from it.
@@ -513,6 +531,11 @@ impl Section {
                         .iter()
                         .filter_map(|(p, r)| Some((p.clone(), r.narrower(g.folders.get(p)?))))
                         .collect(),
+                    ssh: old
+                        .ssh
+                        .as_ref()
+                        .zip(g.ssh.as_ref())
+                        .and_then(|(o, n)| o.narrower(n)),
                 },
             );
         }

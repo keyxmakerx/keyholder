@@ -60,6 +60,12 @@ impl Net {
             && (bits(ip).0 ^ bits(self.addr).0) & mask(self.prefix) == 0
     }
 
+    /// Whether every address in `other` is in this range too.
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
+        self.prefix <= other.prefix && self.contains(other.addr)
+    }
+
     /// Whether this can stand for one machine: a single unicast address, or one IPv6 /64, which
     /// is what a machine with changing privacy addresses has.
     #[must_use]
@@ -133,6 +139,15 @@ mod tests {
         assert!(one.contains(ip("10.0.0.5")) && !one.contains(ip("10.0.0.4")));
         let v6 = Net::parse("fd00:1:2:3::/64").unwrap();
         assert!(v6.contains(ip("fd00:1:2:3:ffff::1")) && !v6.contains(ip("fd00:1:2:4::1")));
+    }
+
+    #[test]
+    fn covers() {
+        let net = |s| Net::parse(s).unwrap();
+        let n = net("10.0.0.0/24");
+        assert!(n.covers(&n) && n.covers(&net("10.0.0.7")) && n.covers(&net("10.0.0.128/25")));
+        assert!(!n.covers(&net("10.0.0.0/23")) && !n.covers(&net("10.0.1.1")));
+        assert!(!n.covers(&net("fd00::/64")));
     }
 
     #[test]

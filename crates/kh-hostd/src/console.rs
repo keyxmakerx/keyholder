@@ -412,6 +412,40 @@ impl Console<'_> {
         for line in &look.lines {
             self.say(format!("  {line}"))?;
         }
+        for (account, identity, ssh) in new
+            .accounts
+            .iter()
+            .filter_map(|(a, g)| Some((a, g.identity, g.ssh.as_ref()?)))
+        {
+            // The owner compared the old key as one AI's. For another AI, nothing was compared yet.
+            let old = (t.in_force().accounts.get(account))
+                .filter(|g| g.identity == identity)
+                .and_then(|g| g.ssh.as_ref());
+            if old == Some(ssh) {
+                continue;
+            }
+            let from = if ssh.from.is_empty() {
+                "ANY address".to_owned()
+            } else {
+                Vec::from_iter(ssh.from.iter().map(String::as_str)).join(", ")
+            };
+            let Some(print) = ssh.key().map(|k| k.fingerprint()) else {
+                return stop(format!(
+                    "the SSH key for {account} can't be read: nothing was accepted"
+                ));
+            };
+            self.say(format!(
+                "\nAn AI may ask to log in as {account} over SSH, from {from}, for {} minutes at most.\n  Its key: {print}",
+                ssh.max_minutes
+            ))?;
+            // A hacked Keyholder could have put its own key there. This is where that shows.
+            if old.is_none_or(|o| o.key != ssh.key)
+                && !self
+                    .yes("Run \"kh ssh key\" on the AI's machine. Does it show the same key?")?
+            {
+                return stop("nothing was accepted");
+            }
+        }
         if !self.yes("\nAllow this on this machine?")? {
             return stop("nothing was accepted");
         }

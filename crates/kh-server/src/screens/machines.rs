@@ -434,6 +434,8 @@ struct GrantForm {
     tasks: String,
     one_off: bool,
     folders: Vec<FolderForm>,
+    /// Its SSH entry as JSON, or empty. The form has no fields for it yet, and sends it back as it is.
+    ssh: String,
 }
 
 /// A folder on the owner's list, as the form shows it.
@@ -460,6 +462,11 @@ impl GrantForm {
                     minutes: r.max_minutes,
                 })
                 .collect(),
+            ssh: g
+                .ssh
+                .as_ref()
+                .map(|s| json!(s).to_string())
+                .unwrap_or_default(),
         }
     }
 }
@@ -606,6 +613,12 @@ pub async fn check(
         })
         .map(|(a, p, _)| json!({ "account": a, "path": p }))
         .collect();
+    let ssh_kept: Vec<&String> = new
+        .accounts
+        .iter()
+        .filter(|(a, g)| g.ssh.is_some() && old.accounts.get(*a).is_some_and(|o| o.ssh == g.ssh))
+        .map(|(a, _)| a)
+        .collect();
     let widens = !old.in_force(&new).difference(&new).is_empty();
     Ok(Json(json!({
         "changes": lines,
@@ -613,6 +626,7 @@ pub async fn check(
         "tasks": tasks,
         "one_off": one_off,
         "writes": writes,
+        "ssh_kept": ssh_kept,
     }))
     .into_response())
 }

@@ -8,7 +8,8 @@ use crate::program::{hash, hex};
 use crate::records::{self, Approval};
 use kh_core::id::{FolderLoanId, HostId};
 use kh_core::root::folder::{FolderDoc, FolderError};
-use kh_core::root::{PolicyError, RunDoc, RunError, Section};
+use kh_core::root::ssh::SSH_APPROVE_ACTION;
+use kh_core::root::{PolicyError, RunDoc, RunError, Section, VisitDoc, VisitError};
 use kh_proof::enrol::{Answer, TrustedKey};
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::{Terms, terms_hash};
@@ -52,6 +53,9 @@ pub enum TrustError {
     /// The folder isn't allowed.
     #[error(transparent)]
     Folder(#[from] FolderError),
+    /// The visit isn't allowed.
+    #[error(transparent)]
+    Visit(#[from] VisitError),
     /// Someone else's account has this name now, or it was never added.
     #[error("the account {0:?} was not added at this machine's console")]
     Account(String),
@@ -306,6 +310,37 @@ impl Trust {
         let terms = Terms::new("grant.approve")
             .with("person", key.person.to_string())
             .with("folder", doc.text())
+            .with("minutes", minutes.to_string());
+        self.signer(&a.passkey, &terms.text(), &a.nonce, &a.assertion)?;
+        Ok(())
+    }
+
+    /// The same for a visit over SSH and the minutes the owner gave.
+    ///
+    /// # Errors
+    ///
+    /// Nobody may be let in.
+    pub fn check_visit(
+        &self,
+        doc: &VisitDoc,
+        minutes: u32,
+        a: &Approval,
+    ) -> Result<(), TrustError> {
+        if doc.host != self.host || !(1..=doc.minutes).contains(&minutes) {
+            return Err(TrustError::Form);
+        }
+        if self.accounts.get(&doc.account) != Some(&doc.uid) {
+            return Err(TrustError::Account(doc.account.clone()));
+        }
+        doc.check(&self.section())?;
+        let key = self
+            .keys
+            .iter()
+            .find(|k| k.id == a.passkey)
+            .ok_or(TrustError::UnknownKey)?;
+        let terms = Terms::new(SSH_APPROVE_ACTION)
+            .with("person", key.person.to_string())
+            .with("visit", doc.text())
             .with("minutes", minutes.to_string());
         self.signer(&a.passkey, &terms.text(), &a.nonce, &a.assertion)?;
         Ok(())

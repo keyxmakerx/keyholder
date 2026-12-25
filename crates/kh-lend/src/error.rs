@@ -150,6 +150,9 @@ pub enum LendError {
         "what the accounts on this machine do isn't known to be recorded, so nothing starts there"
     )]
     NotRecorded,
+    /// The identity sent too many new SSH keys.
+    #[error("too many new SSH keys in one day; use the one you have")]
+    TooManyKeys,
     /// An approver's terms were refused.
     #[error("{0}")]
     Approval(ApprovalError),
@@ -193,6 +196,7 @@ impl LendError {
             Self::RequestNotAllowed(d) => d.rule(),
             Self::Halted(_) => "lending_halted",
             Self::NotRecorded => "recording_stopped",
+            Self::TooManyKeys => "rate_limited",
             Self::Vault(_) => "vault_failed",
             Self::Store(_) => "internal",
         }
@@ -220,6 +224,7 @@ impl LendError {
             | Self::NotRecorded
             | Self::LoanPaused { .. } => 409,
             Self::InvalidText { .. } => 422,
+            Self::TooManyKeys => 429,
             Self::Vault(_) => 502,
             Self::Halted(_) => 503,
             Self::Store(_) => 500,
