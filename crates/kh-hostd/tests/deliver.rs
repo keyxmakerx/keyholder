@@ -1180,16 +1180,193 @@ fn a_file_goes_when_it_is_no_longer_right() {
     symlink(w.at("other"), w.at("etc")).unwrap();
     k.tick();
     assert_eq!(fs::read(w.at("other/db")).unwrap(), b"mine");
-    assert_eq!(k.hears(), [DeliveryReport::Stuck]);
-    k.tick();
-    assert_eq!(k.hears(), []);
-    fs::remove_file(w.at("etc")).unwrap();
-    fs::rename(w.at("etc.old"), w.at("etc")).unwrap();
+    assert!(!w.at("etc.old/db").exists());
+    assert_eq!(k.hears(), gone("moved"));
+    assert_eq!(k.stand(), []);
+}
+
+/// A value for a file that the service's user may read.
+fn file_desk(w: &World) -> Desk {
+    let to = json!({ "as": "file", "path": w.text("etc/db"), "reader": { "user": w.site.name } });
+    Desk::new(w, w.s.clone(), &rule("site.service", &to))
+}
+
+#[test]
+fn a_value_goes_when_more_could_read_it() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    w.ready();
+    // New files in this folder would be the AI's to read.
+    let ai = format!("d:u:{}:r", w.ai.name);
+    run("setfacl", &["-m", &ai, &w.text("etc")]);
+    let mut k = file_desk(&w);
+    let (at, uid) = (w.at("etc/db"), w.site.uid);
+    let gid = w.ai.uid.to_string();
+    let changes: [(&str, &[&str]); 5] = [
+        ("chmod", &["444"]),
+        ("setfacl", &["-m", &format!("u:{}:r", w.ai.name)]),
+        ("chown", &[&w.ai.name]),
+        ("chgrp", &[&gid]),
+        // Narrower is fine.
+        ("chmod", &["0"]),
+    ];
+    for (n, (program, args)) in (1..).zip(changes) {
+        k.deliver(n, VALUE).unwrap();
+        assert_eq!(mode(&at), (uid, 0, 0o400));
+        let list = Command::new("getfacl")
+            .arg("-cp")
+            .arg(&at)
+            .output()
+            .unwrap();
+        let list = String::from_utf8(list.stdout).unwrap();
+        assert!(!list.contains(&w.ai.name), "{list}");
+        k.tick();
+        assert_eq!(k.hears(), written(false));
+        let args = [args, &[at.to_str().unwrap()]].concat();
+        run(program, &args);
+        later(31);
+        k.tick();
+        if n < 5 {
+            assert_eq!(k.hears(), gone("rights_changed"), "{program}");
+        }
+        assert_eq!(at.exists(), n == 5, "{program}");
+    }
+}
+
+#[test]
+fn a_value_that_was_moved_is_found_or_said_to_be_left() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    w.ready();
+    let mut k = file_desk(&w);
+    let (etc, away) = (w.at("etc"), w.at("away"));
+    let swap = |from: &Path, to: &Path| {
+        fs::rename(from, to).unwrap();
+        fs::create_dir(from).unwrap();
+    };
+    // While the helper runs, also when the file has a second name.
+    k.deliver(1, VALUE).unwrap();
+    k.hears();
+    fs::hard_link(w.at("etc/db"), w.at("app/copy")).unwrap();
+    swap(&etc, &away);
+    fs::write(w.at("etc/db"), "mine").unwrap();
     later(31);
     k.tick();
-    assert!(!at.exists());
+    assert_eq!(k.hears(), gone("moved"));
+    assert_eq!(fs::read(w.at("etc/db")).unwrap(), b"mine");
+    assert!(!holds(w.dir.path(), VALUE));
+    fs::remove_dir_all(&away).unwrap();
+    fs::remove_file(w.at("etc/db")).unwrap();
+
+    // Another name in the same folder, while no helper ran.
+    k.deliver(2, VALUE).unwrap();
+    k.hears();
+    fs::rename(w.at("etc/db"), w.at("etc/db.bak")).unwrap();
+    k.again(&w, w.s.clone());
+    k.tick();
+    assert_eq!(k.hears(), gone("moved"));
+    assert!(!holds(w.dir.path(), VALUE));
+
+    // It was deleted while no helper ran, and other files got its number. They are the owner's.
+    k.deliver(6, VALUE).unwrap();
+    k.hears();
+    let number = fs::metadata(w.at("etc/db")).unwrap().ino();
+    // This one holds no files.
+    let files = Files::new(w.at("state/files"), w.at("places"));
+    k.d = Deliveries::start(k.records.clone(), None, files, clock).unwrap();
+    fs::remove_file(w.at("etc/db")).unwrap();
+    let theirs: Vec<PathBuf> = (0..200).map(|n| w.at(&format!("etc/set{n}"))).collect();
+    theirs.iter().for_each(|p| fs::write(p, "mine").unwrap());
+    let again = |p: &PathBuf| fs::metadata(p).unwrap().ino() == number;
+    println!("the number was used again: {}", theirs.iter().any(again));
+    k.again(&w, w.s.clone());
+    k.tick();
+    assert_eq!(k.hears(), gone("gone"));
+    for p in theirs {
+        assert_eq!(fs::read(&p).unwrap(), b"mine");
+        fs::remove_file(p).unwrap();
+    }
+
+    // The folder went while no helper ran, so nobody knows where. A new value has to wait.
+    k.deliver(3, VALUE).unwrap();
+    k.hears();
+    swap(&etc, &away);
+    k.again(&w, w.s.clone());
+    k.tick();
+    assert_eq!(k.hears(), [DeliveryReport::Stuck]);
+    assert_eq!(k.deliver(4, VALUE).unwrap_err().rule, "cannot_write");
+    assert_eq!(k.hears(), gone("cannot_write"));
+    // It is found once the folder is back.
+    fs::remove_dir(&etc).unwrap();
+    fs::rename(&away, &etc).unwrap();
+    later(31);
+    k.tick();
     assert_eq!(k.hears().len(), 1);
+    assert!(k.stand().is_empty() && !holds(w.dir.path(), VALUE));
+
+    // Or the owner says that it is gone, which counts only after they were told.
+    k.deliver(5, VALUE).unwrap();
+    k.hears();
+    swap(&etc, &away);
+    k.again(&w, w.s.clone());
+    let ids = k.stand();
+    keeper::ask_to_remove(&k.records, ids[0]).unwrap();
+    k.tick();
+    later(31);
+    k.tick();
+    assert_eq!(k.hears(), [DeliveryReport::Stuck]);
+    fs::remove_dir_all(&away).unwrap();
+    keeper::ask_to_remove(&k.records, ids[0]).unwrap();
+    later(31);
+    k.tick();
+    assert_eq!(k.hears(), gone("console"));
     assert_eq!(k.stand(), []);
+}
+
+#[test]
+fn a_failed_delivery_leaves_the_value_before_it() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    w.ready();
+    let mut k = Desk::new(&w, w.s.clone(), &rule("site.service", &credential()));
+    k.deliver(1, VALUE).unwrap();
+    k.hears();
+    let (kept, conf) = (w.at("store/site-db"), w.dropin());
+    let was = (fs::read(&kept).unwrap(), fs::read(&conf).unwrap());
+    let is = || (fs::read(&kept).unwrap(), fs::read(&conf).unwrap());
+    let works = fs::read(w.at("creds")).unwrap();
+    // One that fails, and one that hangs and leaves something running.
+    for (n, script) in [(2, "exit 1"), (3, "sleep 30 &\nsleep 30")] {
+        fs::write(w.at("creds"), format!("#!/bin/sh\n{script}\n")).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(k.deliver(n, b"next").unwrap_err().rule, "cannot_write");
+        assert!(t.elapsed().as_secs() < 20);
+        assert_eq!(k.hears(), gone("cannot_write"));
+        assert_eq!(is(), was);
+    }
+    later(31);
+    k.tick();
+    assert_eq!((k.hears(), k.stand().len()), (vec![], 1));
+    fs::write(w.at("creds"), works).unwrap();
+
+    // It failed after the new value took the place of the old one, so both are over.
+    let next = DeliveryId::from_parts(1, [4; 10]).unwrap();
+    let in_the_way = conf.with_file_name(format!(".keyholder-{next}"));
+    fs::create_dir(&in_the_way).unwrap();
+    let e = k.deliver(4, b"next").unwrap_err();
+    assert_eq!(k.hears(), [DeliveryReport::Stuck]);
+    fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(e.rule, "cannot_write");
+    later(31);
+    k.tick();
+    assert_eq!(k.hears().len(), 2);
+    assert!(k.stand().is_empty() && !kept.exists() && !conf.exists());
 }
 
 #[test]
@@ -1254,11 +1431,17 @@ fn nothing_is_written_without_the_owners_signature_and_the_right_value() {
     k.hears();
     let file = k.records.join(format!("{}.delivery", k.stand()[0]));
     let text = fs::read_to_string(&file).unwrap();
-    let half = text.replace("\"written\":true", "\"written\":false");
-    assert_ne!(text, half);
-    fs::write(&file, half).unwrap();
+    let mut half: Value = serde_json::from_str(&text).unwrap();
+    assert!(half["placed"].take().is_object());
+    fs::write(&file, half.to_string()).unwrap();
+    let parts = ["store", "units/site.service.d"]
+        .map(|d| w.at(d).join(format!(".keyholder-{}", k.stand()[0])));
+    parts.iter().for_each(|p| fs::write(p, VALUE).unwrap());
     k.again(&w, w.s.clone());
-    k.tick();
+    // As when the service has stopped.
+    k.d.close().unwrap();
+    k.d.close().unwrap();
+    assert!(!parts.iter().any(|p| p.exists()));
     assert!(!w.at("store/site-db").exists() && !w.dropin().exists());
     assert_eq!(k.hears(), gone("helper_restarted"));
 

@@ -790,7 +790,24 @@ impl Console<'_> {
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        stop("it isn't removed wholly yet. The service goes on: see journalctl -u kh-hostd")
+        stop(
+            "it isn't removed wholly yet, and the service goes on. To see why: journalctl -u kh-hostd",
+        )
+    }
+
+    /// Removes what the service left half written of a delivery, if it was killed.
+    ///
+    /// # Errors
+    ///
+    /// Something is left.
+    pub fn delivery_close(&mut self, place: &Place) -> Done {
+        let Some(_lock) = place.folders().lock()? else {
+            return stop("the service runs, and looks after the deliveries itself");
+        };
+        if deliver::keeper::all(&place.deliveries())?.is_empty() {
+            return Ok(());
+        }
+        Ok(place.take_deliveries(place.files())?.close()?)
     }
 
     /// Takes back all access until the service runs again.

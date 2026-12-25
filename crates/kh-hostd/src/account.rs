@@ -3,10 +3,12 @@
 use crate::paths::Who;
 use kh_core::root::account::{doas_names, root_group, sudo_denied};
 use kh_core::root::policy::is_account;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 /// Where the machine's own tools are looked for.
 const TOOL_DIRS: &[&str] = &[
@@ -65,19 +67,34 @@ pub(crate) fn tool(name: &str) -> io::Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Runs one of the machine's tools in the C locale. One that prints more than a pipe holds runs into the time limit.
+/// Runs one of the machine's tools in the C locale.
 pub(crate) fn ask(program: &Path, args: &[&str]) -> io::Result<Output> {
+    ask_with(program, args, &[])
+}
+
+/// Runs one of the machine's tools and lets it read `input`. Whatever hangs, this ends in time.
+pub(crate) fn ask_with(program: &Path, args: &[&str], input: &[u8]) -> io::Result<Output> {
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("LC_ALL", "C")
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let until = Instant::now() + TOOL_TIME;
+    if let Some(mut to) = child.stdin.take() {
+        let input = Zeroizing::new(input.to_vec());
+        // One that doesn't read it all has failed, or doesn't need it.
+        std::thread::spawn(move || to.write_all(&input));
+    }
+    let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break s;
@@ -89,18 +106,28 @@ pub(crate) fn ask(program: &Path, args: &[&str]) -> io::Result<Output> {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let read = |from: Option<&mut dyn Read>| -> io::Result<Vec<u8>> {
-        let mut v = Vec::new();
-        if let Some(f) = from {
-            f.take(MOST_READ as u64).read_to_end(&mut v)?;
-        }
-        Ok(v)
+    // Something that it left running may hold on to them.
+    let read = |from: Receiver<io::Result<Vec<u8>>>| {
+        let left = until.saturating_duration_since(Instant::now());
+        from.recv_timeout(left)
+            .map_err(|_| io::Error::from(ErrorKind::TimedOut))?
     };
     Ok(Output {
         status,
-        stdout: read(child.stdout.as_mut().map(|s| s as &mut dyn Read))?,
-        stderr: read(child.stderr.as_mut().map(|s| s as &mut dyn Read))?,
+        stdout: read(out)?,
+        stderr: read(err)?,
     })
+}
+
+fn read_all(from: Option<impl Read + Send + 'static>) -> Receiver<io::Result<Vec<u8>>> {
+    let (to, all) = channel();
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let r = from.map_or(Ok(0), |f| f.take(MOST_READ as u64).read_to_end(&mut v));
+        // Nobody waits any longer if it took too long.
+        let _ = to.send(r.map(|_| v));
+    });
+    all
 }
 
 /// The words `id` prints, or `None` if it knows no such account.

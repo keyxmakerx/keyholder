@@ -10,6 +10,7 @@ use kh_core::root::shown::shown;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 /// The kinds of unit that start programs.
 const KINDS: &str = "--type=service,socket,mount,swap";
@@ -48,20 +49,7 @@ impl Alone<'_> {
             return Ok(());
         }
         self.units(s)?;
-        let first = self.processes(cgroups);
-        if first.is_ok() {
-            return first;
-        }
-        // The service may have started after systemd was asked for its cgroup, and the process be its own.
-        let has = s.show(self.service, &["ControlGroup"])?;
-        let group = has
-            .get("ControlGroup")
-            .and_then(|v| v.first())
-            .map_or("", String::as_str);
-        if group == self.group {
-            return first;
-        }
-        Alone { group, ..*self }.processes(cgroups)
+        self.processes(s, cgroups)
     }
 
     fn units(&self, s: &Systemd) -> Result<(), Refusal> {
@@ -130,7 +118,8 @@ impl Alone<'_> {
         })
     }
 
-    fn processes(&self, cgroups: &Path) -> Result<(), Refusal> {
+    fn processes(&self, s: &Systemd, cgroups: &Path) -> Result<(), Refusal> {
+        let mut group = self.group.to_owned();
         for e in fs::read_dir("/proc").map_err(unclear)? {
             let name = e.map_err(unclear)?.file_name();
             let Some(pid) = name.to_str().and_then(|n| n.parse().ok()) else {
@@ -149,7 +138,7 @@ impl Alone<'_> {
                         && (numbers("Gid:").contains(&g) || numbers("Groups:").contains(&g))
                 }
             };
-            if hit && !self.is_the_services(pid, cgroups)? {
+            if hit && self.is_a_stranger(s, cgroups, pid, &mut group)? {
                 let program = shown(procs::field(&status, "Name:"));
                 return Err(self.shared(&format!("the program {program} (process {pid})")));
             }
@@ -157,23 +146,70 @@ impl Alone<'_> {
         Ok(())
     }
 
-    /// Whether a process is in the service's cgroup or one inside it.
-    fn is_the_services(&self, pid: u32, cgroups: &Path) -> Result<bool, Refusal> {
-        let group = self.group.trim_matches('/');
-        let Some(text) = procs::read(pid, "cgroup").map_err(unclear)? else {
-            // It ended meanwhile.
-            return Ok(true);
+    /// Whether a process isn't the service's. A service that starts just now gets a cgroup that systemd didn't name when it
+    /// was asked, so it is asked again.
+    fn is_a_stranger(
+        &self,
+        s: &Systemd,
+        cgroups: &Path,
+        pid: u32,
+        group: &mut String,
+    ) -> Result<bool, Refusal> {
+        let now = || -> Result<_, Refusal> {
+            let at = procs::read(pid, "cgroup").map_err(unclear)?;
+            let since = procs::started(pid).map_err(unclear)?;
+            Ok(at.zip(since))
         };
-        if group.is_empty() {
+        let Some((first, since)) = now()? else {
+            return Ok(false);
+        };
+        if is_inside(&first, group, cgroups, pid) {
             return Ok(false);
         }
-        let below = |at: &str| Path::new(at.trim_start_matches('/')).starts_with(group);
-        Ok(text
-            .lines()
-            .filter_map(|l| l.strip_prefix("0::"))
-            .any(below)
-            || is_listed(&cgroups.join(group), &pid.to_string()))
+        for _ in 0..LOOKS {
+            std::thread::sleep(BETWEEN);
+            let has = s.show(self.service, &["ControlGroup"])?;
+            *group = has
+                .get("ControlGroup")
+                .and_then(|v| v.first())
+                .cloned()
+                .unwrap_or_default();
+            match now()? {
+                Some((at, t)) if t == since => {
+                    if is_inside(&at, group, cgroups, pid) {
+                        return Ok(false);
+                    }
+                }
+                // It has ended. One that never lives long is a stranger all the same, if it was in a cgroup of another name.
+                _ => return Ok(!may_be_of(&first, self.service)),
+            }
+        }
+        Ok(true)
     }
+}
+
+/// How often a process that seems to be a stranger is looked at again, and how long after the last time.
+const LOOKS: u32 = 3;
+const BETWEEN: Duration = Duration::from_millis(50);
+
+/// Where a process is in the only kind of cgroup that systemd 247 and later can't do without.
+fn unified(text: &str) -> Option<&str> {
+    let at = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    Some(at.strip_suffix(" (deleted)").unwrap_or(at))
+}
+
+/// Whether a process that has ended may have been the service's, by the name of its cgroup.
+fn may_be_of(text: &str, service: &str) -> bool {
+    unified(text).is_none_or(|at| at.split('/').any(|n| n == service))
+}
+
+/// Whether a process is in the service's cgroup or one inside it. `text` is what the kernel says of it.
+fn is_inside(text: &str, group: &str, cgroups: &Path, pid: u32) -> bool {
+    let group = group.trim_matches('/');
+    !group.is_empty()
+        && (unified(text)
+            .is_some_and(|at| Path::new(at.trim_start_matches('/')).starts_with(group))
+            || is_listed(&cgroups.join(group), &pid.to_string()))
 }
 
 /// Whether a process is listed in this cgroup or below it.
@@ -184,4 +220,22 @@ fn is_listed(dir: &Path, pid: &str) -> bool {
             .flatten()
             .flatten()
             .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && is_listed(&e.path(), pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_that_has_ended_is_judged_by_its_cgroup() {
+        let of = |t: &str| may_be_of(t, "site.service");
+        assert!(of("0::/system.slice/site.service\n"));
+        assert!(of("0::/system.slice/site.service (deleted)\n"));
+        assert!(of("1:name=systemd:/a\n0::/x.slice/site.service/worker\n"));
+        // It isn't said.
+        assert!(of("1:name=systemd:/system.slice/cron.service\n"));
+        assert!(!of("0::/system.slice/cron.service\n"));
+        assert!(!of("0::/system.slice/site.service.d\n"));
+        assert!(!of("0::/\n"));
+    }
 }

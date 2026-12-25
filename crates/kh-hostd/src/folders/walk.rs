@@ -194,6 +194,21 @@ impl Pin {
         })
     }
 
+    /// The folder's number in its file system.
+    #[must_use]
+    pub fn inode(&self) -> u64 {
+        self.inode
+    }
+
+    /// Whether it was read since the machine started.
+    ///
+    /// # Errors
+    ///
+    /// That can't be told.
+    pub fn is_of_this_boot(&self) -> io::Result<bool> {
+        Ok(self.boot == boot_id()?)
+    }
+
     /// Whether this one, read before, is the same folder as the newly read `now`.
     #[must_use]
     pub fn is(&self, now: &Self) -> bool {
