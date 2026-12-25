@@ -266,10 +266,10 @@ Tested with OpenSSH 9.6p1 on Ubuntu 24.04 on 2026-12-25, with stand-in accounts:
 | A session that is open when its certificate ends | **goes on** |
 | Ask for the key and a certificate of the same key, as two proofs | the server refuses the second use of the key |
 
-The block above was tested as it stands. With it, a certificate was refused even though the server's own settings trusted
-its signing key, and a key line with another address in `from` was refused too. `PermitUserEnvironment` can't be set in a
-`Match` block, so it stays as the owner has it. If it is on, the account can change the environment of its own sessions
-only.
+The block above was tested as it stands. With it, a certificate was refused even though the server's own settings
+trusted its signing key, and a key line with another address in `from` was refused too. `PermitUserEnvironment` can't be
+set in a `Match` block, so it stays as the owner has it. If it is on, the account can change the environment of its own
+sessions only.
 
 ## What others do
 
