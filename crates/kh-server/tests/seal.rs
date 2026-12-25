@@ -206,18 +206,34 @@ async fn restarts_beside_a_sealed_vault_alert_once() {
 
     start_beside(&store, &key, SealState::Sealed).await;
     assert_eq!(hits(), 1);
+    // An alert about something else gets through five minutes later. It says nothing about the vault.
+    let http = kh_server::alerts::http_client().unwrap();
+    let sent = kh_server::alerts::notify_all(
+        store.pool(),
+        Some(&key),
+        &http,
+        "Keyholder: vault drift, lending halted",
+        "Something else.",
+    )
+    .await;
+    assert_eq!(sent, (1, 0));
+    assert_eq!(hits(), 2);
+    sqlx::query("UPDATE alert_deliveries SET at_ms = at_ms + 300000")
+        .execute(store.pool())
+        .await
+        .unwrap();
     start_beside(&store, &key, SealState::Sealed).await;
-    assert_eq!(hits(), 2, "the first one did not get through");
+    assert_eq!(hits(), 3, "the first one did not get through");
     for _ in 0..3 {
         start_beside(&store, &key, SealState::Sealed).await;
     }
-    assert_eq!(hits(), 2, "already told");
+    assert_eq!(hits(), 3, "already told");
     let last = vault_events(&store).await.pop().unwrap();
     assert!(last.1.contains(r#""repeat":true"#), "{}", last.1);
 
     // Unsealed in between, so the next seal is news.
     start_beside(&store, &key, SealState::Unsealed).await;
     start_beside(&store, &key, SealState::Sealed).await;
-    assert_eq!(hits(), 3);
+    assert_eq!(hits(), 4);
     store.verify(&[]).await.unwrap();
 }

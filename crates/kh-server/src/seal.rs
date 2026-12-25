@@ -98,8 +98,13 @@ pub fn start(
 /// How long after an alert about a vault that is away a restart of Keyholder stays quiet about the same state.
 pub const REMIND_AFTER: Duration = Duration::from_secs(24 * 3600);
 
+/// How soon after the event a delivery must have been to count as that event's own alert. Only the last delivery of
+/// each channel is kept, without what it was about: a later alert about something else must not count, and when it
+/// has replaced the one that did, the next start alerts once more.
+const DELIVERED_WITHIN: Duration = Duration::from_secs(60);
+
 /// Whether a start that finds the vault in the state `kind` names has nothing new to say: that was already the last
-/// state recorded, and an alert about it got through to some channel within [`REMIND_AFTER`]. Without this, a server
+/// state recorded, within [`REMIND_AFTER`], and the alert about it got through to some channel. Without this, a server
 /// that keeps restarting beside a sealed vault sends the same alert every time.
 ///
 /// # Errors
@@ -116,10 +121,12 @@ pub async fn already_told(store: &Store, kind: &str) -> Result<bool, sqlx::Error
                 SELECT 1 FROM events o
                  WHERE o.kind IN ('vault.unsealed', 'vault.sealed', 'vault.uninitialized', 'vault.unreachable')
                    AND o.kind <> ?1 AND o.seq > e.seq)
-              AND EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.ok = 1 AND d.at_ms >= e.at_ms))",
+              AND EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.ok = 1
+                                                              AND d.at_ms BETWEEN e.at_ms AND e.at_ms + ?3))",
     )
     .bind(kind)
     .bind(since)
+    .bind(i64::try_from(DELIVERED_WITHIN.as_millis()).unwrap_or(0))
     .fetch_one(store.pool())
     .await
 }
