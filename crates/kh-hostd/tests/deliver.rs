@@ -8,8 +8,10 @@ use kh_core::root::delivery::{DeliveryRule, Reader};
 use kh_hostd::deliver::{Ai, Around, Found, ReaderId, Systemd, check_reader};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{PermissionsExt as _, chown, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -399,17 +401,21 @@ fn a_service_that_shares_its_user_is_refused() {
     assert_eq!(look(&credential()), Some("cannot_look"));
     units("");
 
-    // A program that systemd doesn't know, such as a cron job.
+    // A program that systemd doesn't know, such as a cron job. Its name is no text, and it is found all the same.
+    let odd = w.dir.path().join(OsStr::from_bytes(b"job\xff"));
+    run(
+        "install",
+        &["-m", "755", "/usr/bin/sleep", w.at("job").to_str().unwrap()],
+    );
+    fs::rename(w.at("job"), &odd).unwrap();
     let mut job = Command::new("setpriv")
         .args(["--reuid", &w.site.uid.to_string(), "--groups", &team.name])
-        .args(["sleep", "60"])
+        .arg(&odd)
+        .arg("60")
         .spawn()
         .unwrap();
     let status = format!("/proc/{}/status", job.id());
-    while !fs::read_to_string(&status)
-        .unwrap()
-        .starts_with("Name:\tsleep\n")
-    {
+    while !fs::read(&status).unwrap().starts_with(b"Name:\tjob\xff\n") {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let outside = [&credential(), &user, &group].map(look);

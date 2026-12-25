@@ -15,6 +15,7 @@ pub mod x32;
 
 use crate::account;
 use crate::folders::sweep::turn;
+use crate::procs;
 use crate::records;
 use crate::run::Runner;
 use crate::service::random;
@@ -359,27 +360,13 @@ fn started(stat: &str) -> Option<u64> {
 }
 
 fn process(pid: u32) -> io::Result<Option<Process>> {
-    let read = |name: &str| match fs::read_to_string(format!("/proc/{pid}/{name}")) {
-        // It ended.
-        Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => Ok(None),
-        r => r.map(Some),
-    };
+    let read = |name: &str| procs::read(pid, name);
     let (Some(status), Some(stat), Some(login)) =
         (read("status")?, read("stat")?, read("loginuid")?)
     else {
         return Ok(None);
     };
-    let numbers = |name: &str| -> Vec<u32> {
-        status
-            .lines()
-            .find_map(|l| l.strip_prefix(name))
-            .map(|l| {
-                l.split_whitespace()
-                    .filter_map(|n| n.parse().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let numbers = |name: &str| procs::numbers(&status, name);
     let mut gids = numbers("Gid:");
     gids.extend(numbers("Groups:"));
     Ok(Some(Process {
@@ -387,7 +374,8 @@ fn process(pid: u32) -> io::Result<Option<Process>> {
         uids: numbers("Uid:"),
         gids,
         login: login.trim().parse().ok(),
-        started: started(&stat).ok_or(ErrorKind::InvalidData)?,
+        started: started(&stat)
+            .ok_or_else(|| io::Error::other(format!("process {pid}: its start can't be told")))?,
     }))
 }
 

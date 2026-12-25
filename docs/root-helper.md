@@ -315,7 +315,9 @@ sudo kh-hostd ssh release <account>
 ```
 
 It first shows which keys get in to the account from then on. **Look for one that you don't know**, because an AI that
-visited the account may have left a key of its own. `sudo kh-hostd ssh remove` does the same for all of them. If that
+visited the account may have left a key of its own. It goes by your own SSH settings for that account. Only a `Match`
+block for certain addresses isn't followed: if you have one that names another `AuthorizedKeysFile`, look at that file
+yourself. `sudo kh-hostd ssh remove` does the same for all of them. If that
 doesn't work, look at the keys in each account's `~/.ssh/authorized_keys` yourself, and then, by hand:
 
 ```sh

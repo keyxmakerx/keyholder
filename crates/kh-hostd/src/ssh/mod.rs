@@ -7,8 +7,9 @@ pub mod visits;
 use crate::account::{self, AccountError};
 use crate::folders::check_ranges;
 use crate::paths::Who;
+use crate::procs::{self, field, numbers};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -105,22 +106,16 @@ pub fn check_account(account: &str, added: &[String]) -> Result<Who, Trouble> {
 ///
 /// The machine's processes can't be listed.
 pub fn running(uid: u32) -> io::Result<Vec<String>> {
-    let uid = uid.to_string();
     let mut all = Vec::new();
     for e in fs::read_dir("/proc")? {
-        let e = e?;
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+        let Some(pid) = e?.file_name().to_str().and_then(|n| n.parse().ok()) else {
             continue;
         };
-        let status = match fs::read_to_string(e.path().join("status")) {
-            Ok(s) => s,
-            // It ended in between.
-            Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => continue,
-            Err(e) => return Err(e),
-        };
-        let field = |name| status.lines().find_map(|l| l.strip_prefix(name));
-        if field("Uid:").is_some_and(|l| l.split_whitespace().any(|n| n == uid)) {
-            all.push(format!("{pid} ({})", field("Name:").unwrap_or("").trim()));
+        // One that isn't there any more has ended in between.
+        if let Some(status) = procs::read(pid, "status")?
+            && numbers(&status, "Uid:").contains(&uid)
+        {
+            all.push(format!("{pid} ({})", field(&status, "Name:")));
         }
     }
     Ok(all)
