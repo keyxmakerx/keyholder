@@ -944,15 +944,22 @@ fn a_program_in_the_accounts_own_container_ends_with_the_account() {
         return;
     }
     let w = World::new();
-    // What newuidmap does for a container without root.
+    // What newuidmap does for a container without root. Some machines let only listed programs make one, such as Ubuntu
+    // 24.04, so it keeps root's powers until it has it. What counts is the account that it is made as.
     let script = r#"
-import os, sys, time
+import ctypes, os, sys, time
+def powers():
+    head, sets = (ctypes.c_uint32 * 2)(0x20080522, 0), (ctypes.c_uint32 * 6)()
+    libc = ctypes.CDLL(None)
+    assert libc.capget(head, sets) == 0
+    sets[0], sets[3] = sets[1], sets[4]
+    assert libc.capset(head, sets) == 0
 ai = int(sys.argv[1])
 (r, w), (r2, w2) = os.pipe(), os.pipe()
 pid = os.fork()
 if pid == 0:
-    os.setgroups([]); os.setresgid(ai, ai, ai); os.setresuid(ai, ai, ai)
-    os.unshare(os.CLONE_NEWUSER); os.write(w, b'x'); os.read(r2, 1)
+    os.setgroups([]); os.setresgid(ai, ai, ai); os.setresuid(ai, ai, 0)
+    powers(); os.unshare(os.CLONE_NEWUSER); os.write(w, b'x'); os.read(r2, 1)
     os.setresgid(1, 1, 1); os.setresuid(1, 1, 1)
     print('up', flush=True); time.sleep(60)
 os.read(r, 1)
