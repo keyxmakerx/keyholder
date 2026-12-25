@@ -19,6 +19,7 @@ pub mod ops;
 pub mod pauses;
 pub mod recovery;
 pub mod reset;
+pub mod restored;
 pub mod root;
 pub mod screens;
 pub mod seal;
@@ -85,6 +86,27 @@ fn start_ops(
     Ok(())
 }
 
+/// How long a stop waits for calls that are still open, such as an agent waiting for an answer. Docker kills a container
+/// 10 seconds after it asked it to stop, and the last note and the database need some of that.
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Ctrl-C, or the SIGTERM that `docker stop` sends.
+async fn asked_to_stop() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "SIGTERM can't be handled");
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
 /// Opens the database, prepares the app and serves it until a shutdown signal.
 ///
 /// With a vault but no tokens yet, it first serves the setup wizard's vault step; once that writes the tokens, it
@@ -113,7 +135,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     {
         let stop = stop.clone();
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            asked_to_stop().await;
             // One waiter at a time; a stop that lands between two serves is kept for the next one.
             stop.notify_one();
         });
@@ -168,7 +190,16 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
             "KEYHOLDER_ANCHOR_URL is not set, so the event log has no copy outside this machine"
         );
     }
+    // Before anything is served: an older copy may still trust what was taken away since.
+    let mut noting = restored::Noting::new(
+        built.vault.clone(),
+        store.clone(),
+        alerts::http_client()?,
+        cfg.alert_key()?.map(std::sync::Arc::new),
+    );
+    noting.begin().await?;
     anchoring.check().await?;
+    let noting = restored::start(noting);
     anchor::start(anchoring);
     pauses::start(
         pauses::Pauses::new(
@@ -193,13 +224,28 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         ),
     }
     root::watch(app.clone());
-    axum::serve(
+    let db = app.store.clone();
+    let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = axum::serve(
         tokio::net::TcpListener::from_std(listener)?,
         web::router(app).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
         stop.notified().await;
-    })
-    .await?;
+        let _ = stopping.send(());
+    });
+    tokio::select! {
+        r = served => r?,
+        () = async {
+            // An error means that `served` ended by itself, which the other branch sees.
+            if stopped.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(DRAIN).await;
+        } => {}
+    }
+    // A copy made while Keyholder is stopped is then as new as the vault's note, and is one file.
+    noting.last().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), db.pool().close()).await;
     Ok(())
 }

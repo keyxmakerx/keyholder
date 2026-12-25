@@ -527,7 +527,7 @@ impl<B: Backend> Lender<B> {
 }
 
 /// Ends every open loan and expires every pending request, of one identity or of all.
-async fn sweep_identity(
+pub(crate) async fn sweep_identity(
     tx: &mut WriteTx,
     identity: Option<IdentityId>,
     by: Actor,

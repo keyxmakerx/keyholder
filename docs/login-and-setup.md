@@ -13,8 +13,8 @@ manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'
 ```
 
 There is no inline script or style anywhere. The pages use the product stylesheet `web/static/css/keyholder.css`
-and its components, the scripts in `web/static/js/`, and the bundled fonts in `web/static/fonts/` (Bricolage
-Grotesque and DM Mono, both under the SIL Open Font License). All of them are compiled into the binary and served
+and its components, the scripts in `web/static/js/`, and the bundled fonts in `web/static/fonts/` (Inter and
+JetBrains Mono, both under the SIL Open Font License). All of them are compiled into the binary and served
 at `/static/`. Nothing is loaded from another origin, and `tests/web/check-static.sh` checks the templates as
 well as `web/`.
 
@@ -121,6 +121,7 @@ All run inside the container, print to the terminal that ran them, write an even
 | `keyholder no-pin` / `--restore` | Stops requiring a PIN or fingerprint on each tap, after typing `no-pin` to confirm, or requires it again. |
 | `keyholder verify` | Walks the event chain, compares it with the outside copy if one is set up, and re-verifies every step-up proof. |
 | `keyholder setup-code` | See above. |
+| `keyholder restored` | Run after a backup of the database was put back (see `deploy/README.md`). Lists the passkeys in this copy and removes the ones you pick, but never a person's last one. After typing `restored` to confirm, it ends every agent token, loan and waiting request, pauses every AI identity, deletes every session, marks a recovery code used unless it is the one the vault last knew, and writes `store.restored`. |
 | `keyholder reset-owner` | The last resort when every passkey and the recovery sheet are lost. After typing `reset-owner` to confirm, it ends every loan (`shutdown`, by `recovery`), expires pending requests, pauses every AI identity, removes every person, passkey, session and unused recovery code, sets setup back to not complete, writes `recovery.owner_reset`, alerts every channel and prints a fresh setup code. Alert channels and history are kept. With a vault configured it first runs "Shut it all down": every loan token is revoked (or queued), and the vault is sealed. Lending stays shut down until an owner reopens it. |
 
 ## Storage

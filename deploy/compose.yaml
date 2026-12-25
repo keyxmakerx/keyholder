@@ -47,6 +47,7 @@ services:
   keyholder:
     profiles: ["app"]
     image: keyholder:local
+    container_name: keyholder # the name in every `docker exec -it keyholder keyholder ...`
     pull_policy: never
     depends_on: [openbao]
     user: "65532:65532"

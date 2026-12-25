@@ -8,14 +8,16 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, createWriteStrea
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import http from "node:http";
+import { notesOnly } from "./vault.mjs";
 
 const PORT = 18080 + Math.floor(Math.random() * 1000);
 const ORIGIN = `http://localhost:${PORT}`;
 const BIN = resolve(process.env.KH_BIN || "../../target/debug/keyholder");
 const DATA = mkdtempSync(join(tmpdir(), "kh-e2e-"));
 const LOG = join(DATA, "server.log");
-// The server needs a vault to start. Nothing here lends, so an address nothing answers on is enough: lending
+// The server needs a vault to start. Nothing here lends, so one that only keeps Keyholder's note is enough: lending
 // stays halted as vault_unreachable. The token file lives outside the data directory, as it must.
+const vault = await notesOnly();
 const VAULT_DIR = mkdtempSync(join(tmpdir(), "kh-e2e-vault-"));
 const VAULT_TOKEN = join(VAULT_DIR, "token");
 writeFileSync(VAULT_TOKEN, "e2e-unused-vault-token\n", { mode: 0o600 });
@@ -24,7 +26,7 @@ const ENV = {
   KEYHOLDER_ORIGIN: ORIGIN,
   KEYHOLDER_BIND: `127.0.0.1:${PORT}`,
   KEYHOLDER_DATA_DIR: DATA,
-  KEYHOLDER_VAULT_ADDR: "http://127.0.0.1:9",
+  KEYHOLDER_VAULT_ADDR: vault.addr,
   KEYHOLDER_VAULT_TOKEN_FILE: VAULT_TOKEN,
 };
 
@@ -102,6 +104,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   server?.kill();
   hook?.close();
+  vault.close();
 });
 
 test("first run, login, step-up and recovery", async ({ browser }) => {
@@ -163,6 +166,20 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
 
   // Alerts work, so Now has nothing to say about them.
   await expect(page.locator("#alerts-broken")).toHaveCount(0);
+
+  // On a phone, the menu along the bottom keeps the last pages and Log out behind More, and nothing sticks out.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await expect(page.getByRole("link", { name: "Requests" })).toBeInViewport();
+  await expect(page.getByRole("link", { name: "Settings" })).toBeHidden();
+  await page.getByRole("button", { name: "More" }).click();
+  await expect(page.getByRole("button", { name: "Log out" })).toBeInViewport();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole("link", { name: "Now" }).click();
+  await expect(page.getByText("Keys out")).toBeVisible();
+  if (size) await page.setViewportSize(size);
 
   // Log out, and back in with the passkey and no username.
   await page.getByRole("button", { name: "Log out" }).click();

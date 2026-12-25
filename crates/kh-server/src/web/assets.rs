@@ -24,9 +24,8 @@ static ASSETS: &[(&str, &str, &[u8])] = &[
     asset!("js/theme.js", "text/javascript; charset=utf-8"),
     asset!("js/webauthn.js", "text/javascript; charset=utf-8"),
     asset!("js/pages.js", "text/javascript; charset=utf-8"),
-    asset!("fonts/BricolageGrotesque.woff2", "font/woff2"),
-    asset!("fonts/DMMono-Regular.woff2", "font/woff2"),
-    asset!("fonts/DMMono-Medium.woff2", "font/woff2"),
+    asset!("fonts/Inter.woff2", "font/woff2"),
+    asset!("fonts/JetBrainsMono.woff2", "font/woff2"),
 ];
 
 pub async fn serve(Path(path): Path<String>) -> Response {
