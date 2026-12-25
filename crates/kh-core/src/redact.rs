@@ -5,7 +5,12 @@
 //! and [`redact_args`] remove the common shapes. They err towards removing too much, and they
 //! cannot recognise a value with no such shape.
 
+mod sql;
+mod stdin;
+mod tools;
+
 use crate::secretlike::is_token;
+use tools::{Took, Tool};
 
 /// What replaces a secret.
 pub const MARK: &str = "[redacted]";
@@ -48,7 +53,7 @@ const SECRET_HEADERS: &[&str] = &[
 pub fn redact_note(note: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut redact_next = false;
-    let note = json(note);
+    let note = stdin::secrets(&sql::passwords(&json(note)));
     for w in note.split(' ') {
         let lower = w.to_ascii_lowercase();
         if redact_next && !w.is_empty() {
@@ -81,21 +86,6 @@ fn is_secret_name(name: &str) -> bool {
     SECRET_WORDS.iter().any(|w| n.contains(w))
 }
 
-/// Programs whose `-p` is no password, such as a port or "make parents".
-const PLAIN_P: &[&str] = &[
-    "mkdir", "cp", "ssh", "docker", "podman", "install", "ps", "tar", "cargo", "patch", "git",
-    "read", "node", "lsof", "nc", "nmap",
-];
-
-/// Programs that take a password after `-p` once `login` was among their words.
-const LOGIN_P: &[&str] = &["docker", "podman"];
-
-/// The file name of a program, without quotes around it.
-fn program(word: &str) -> &str {
-    let w = word.trim_matches(QUOTES);
-    w.rsplit('/').next().unwrap_or(w)
-}
-
 const QUOTES: [char; 3] = ['"', '\'', '`'];
 
 /// What the next word is.
@@ -106,6 +96,8 @@ enum Next {
     Secret,
     /// `user:password`, as after curl's `-u`.
     User,
+    /// `user%password`, as after smbclient's `-U`.
+    Percent,
 }
 
 /// A program's arguments, its own name first, with the known secret shapes removed. An argument with spaces in it is
@@ -116,24 +108,41 @@ pub fn redact_args(args: &[String]) -> Vec<String> {
     let Some(name) = args.next() else {
         return Vec::new();
     };
-    let mut plain_p = PLAIN_P.contains(&program(name));
+    let mut tool = Tool::of(name);
     let mut out = vec![command_line(name)];
     let mut next = Next::Plain;
     for a in args {
-        let a = &json(a);
-        plain_p &= a != "login" || !LOGIN_P.contains(&program(name));
-        let (text, after) = if next == Next::Plain && a.contains(char::is_whitespace) {
-            let whole = inline(a);
-            // A header as one argument loses all of its value.
-            let is_header = whole.ends_with(MARK) && header(a);
-            (if is_header { whole } else { command_line(a) }, Next::Plain)
-        } else {
-            word(a, next, plain_p)
-        };
+        let a = &sql::passwords(&json(a));
+        let took = takes(&mut tool, a, next);
+        let (text, after) =
+            if next == Next::Plain && took.is_none() && a.contains(char::is_whitespace) {
+                let whole = inline(a);
+                // A header as one argument loses all of its value.
+                let is_header = whole.ends_with(MARK) && header(a);
+                (if is_header { whole } else { command_line(a) }, Next::Plain)
+            } else {
+                word(a, next, tool.plain_p(), took)
+            };
         out.push(text);
         next = after;
     }
     out
+}
+
+/// What the program makes of a word, unless the word before it has settled that.
+fn takes(tool: &mut Tool, w: &str, is: Next) -> Option<Took> {
+    if is == Next::Plain {
+        tool.word(w.trim_start_matches(QUOTES))
+    } else {
+        tool.passed();
+        None
+    }
+}
+
+/// `user%password` without the password.
+fn percent(w: &str) -> Option<String> {
+    let (user, _) = w.split_once('%')?;
+    Some(format!("{user}%{MARK}"))
 }
 
 /// Splits off a flag that a header may be joined to, with the quote behind it.
@@ -153,8 +162,20 @@ fn header(a: &str) -> bool {
 }
 
 /// One word of a command line.
-fn word(w: &str, is: Next, plain_p: bool) -> (String, Next) {
+fn word(w: &str, is: Next, plain_p: bool, took: Option<Took>) -> (String, Next) {
     let bare = w.trim_start_matches(QUOTES);
+    let quotes = &w[..w.len() - bare.len()];
+    match took {
+        Some(Took::From(n)) => return (format!("{}{MARK}", &bare[..n]), Next::Plain),
+        Some(Took::Next) => return (w.to_owned(), Next::Secret),
+        Some(Took::NextPercent) => return (w.to_owned(), Next::Percent),
+        Some(Took::Percent(_)) => {
+            if let Some(shown) = percent(w) {
+                return (shown, Next::Plain);
+            }
+        }
+        None => {}
+    }
     let (arg, secret) = flag(bare, plain_p);
     let after = if secret {
         Next::Secret
@@ -171,6 +192,11 @@ fn word(w: &str, is: Next, plain_p: bool) -> (String, Next) {
                 return (format!("{user}:{MARK}"), Next::Plain);
             }
         }
+        Next::Percent => {
+            if let Some(shown) = percent(w) {
+                return (shown, Next::Plain);
+            }
+        }
         Next::Plain => {}
     }
     if let Some((user, _)) = bare
@@ -182,20 +208,20 @@ fn word(w: &str, is: Next, plain_p: bool) -> (String, Next) {
         let flag = if flag.is_empty() { "-u" } else { flag };
         return (format!("{flag}{user}:{MARK}"), after);
     }
-    let quotes = &w[..w.len() - bare.len()];
     (format!("{quotes}{}", tokens(&inline(&arg))), after)
 }
 
 /// A shell's command line. A hidden value in quotes is hidden up to the closing one.
 fn command_line(text: &str) -> String {
-    let text = &json(text);
+    let text = &stdin::secrets(&sql::passwords(&json(text)));
     let mut out = String::with_capacity(text.len());
     let mut next = Next::Plain;
     let mut quote: Option<char> = None;
     let mut hiding = false;
-    // Whether the next word names a program, and whether the last one that did takes a plain `-p`.
-    let (mut names, mut plain_p) = (true, false);
-    let mut may_login = false;
+    // Whether the next word names a program, and the last one that did.
+    let (mut names, mut tool) = (true, Tool::of(""));
+    // The one that a text in quotes is for. The text can be a command line of its own, as in `ssh h "mysql -px"`.
+    let mut outer = None;
     for piece in text.split_inclusive(char::is_whitespace) {
         let w = piece.trim_end_matches(char::is_whitespace);
         let space = &piece[w.len()..];
@@ -220,14 +246,21 @@ fn command_line(text: &str) -> String {
             }
             continue;
         }
-        if names && next == Next::Plain && !w.contains('=') && !matches!(w, "sudo" | "env" | "exec")
-        {
-            plain_p = PLAIN_P.contains(&program(w));
-            may_login = LOGIN_P.contains(&program(w));
+        let mut took = None;
+        let named = names && next == Next::Plain && !w.contains('=');
+        if !named {
+            took = takes(&mut tool, w, next);
+        }
+        let opens = before.is_none() && quote.is_some() && w.starts_with(QUOTES);
+        if opens && !named && next == Next::Plain && took.is_none() {
+            outer = Some(tool);
+            names = !w.contains('=');
+        }
+        if names && next == Next::Plain && !w.contains('=') {
+            tool = Tool::of(w);
             names = false;
         }
         let bare = w.trim_matches(QUOTES);
-        plain_p &= !may_login || bare != "login";
         let bare = header_flag(bare).1.to_ascii_lowercase();
         let scheme = matches!(bare.as_str(), "bearer" | "basic" | "token" | "digest");
         let is_name = bare.strip_suffix(':').is_some_and(|n| {
@@ -237,9 +270,14 @@ fn command_line(text: &str) -> String {
         {
             (w.to_owned(), Next::Secret)
         } else {
-            let (s, a) = word(w, next, plain_p);
+            let (s, a) = word(w, next, tool.plain_p(), took);
             (s, if scheme { Next::Secret } else { a })
         };
+        if quote.is_none()
+            && let Some(o) = outer.take()
+        {
+            (tool, names) = (o, false);
+        }
         // `password=x;` hides the `;` too, so the end is looked for in what was there.
         if matches!(w, "&&" | "||" | "|" | "&") || w.ends_with(';') || space == "\n" {
             names = true;
@@ -293,10 +331,12 @@ fn flag(a: &str, plain_p: bool) -> (String, bool) {
             }
             return (a.to_owned(), false);
         }
-        return (a.to_owned(), is_secret_name(long));
+        // `--password-stdin` has no value.
+        let has_value = is_secret_name(long) && !long.ends_with("-stdin");
+        return (a.to_owned(), has_value);
     }
     if let Some(short) = a.strip_prefix('-') {
-        // `-p` and `-P` are passwords for mysql, sshpass, redis-cli and others; `-u user:pass`
+        // `-p` and `-P` are passwords for mysql, sshpass and others; `-u user:pass`
         // and `--user` are curl's. `-pSECRET` carries the value inline.
         match short.as_bytes() {
             [b'p' | b'P', ..] if plain_p => {}
@@ -615,6 +655,174 @@ mod tests {
     }
 
     #[test]
+    fn secrets_in_places_of_a_programs_own_go() {
+        for (a, want) in [
+            (
+                "redis-cli -p 6379 -a pw ping",
+                "redis-cli -p 6379 -a [redacted] ping",
+            ),
+            (
+                "redis-cli AUTH sam pw",
+                "redis-cli AUTH [redacted] [redacted]",
+            ),
+            (
+                "redis-cli config set requirepass pw",
+                "redis-cli config set requirepass [redacted]",
+            ),
+            (
+                "docker exec -it db redis-cli -a pw",
+                "docker exec -it db redis-cli -a [redacted]",
+            ),
+            (
+                "docker exec -u root db mysql -uroot -ppw",
+                "docker exec -u root db mysql -uroot -p[redacted]",
+            ),
+            ("ls -a dir", "ls -a dir"),
+            ("sudo -u sam mkdir -p /srv/x", "sudo -u sam mkdir -p /srv/x"),
+            ("sudo mysql git -ppw", "sudo mysql git -p[redacted]"),
+            (
+                "ldapsearch -x -p 389 -D cn=sam -w pw -b dc=x",
+                "ldapsearch -x -p 389 -D cn=sam -w [redacted] -b dc=x",
+            ),
+            ("ldapadd -wpw -f x", "ldapadd -w[redacted] -f x"),
+            ("ldapsearch -s base -a never", "ldapsearch -s base -a never"),
+            (
+                "ldappasswd -a old -snew -w pw uid=x",
+                "ldappasswd -a [redacted] -s[redacted] -w [redacted] uid=x",
+            ),
+            (
+                "smbclient -U WG\\\\sam%pw -p 445 //h/s",
+                "smbclient -U WG\\\\sam%[redacted] -p 445 //h/s",
+            ),
+            (
+                "smbclient -Usam%pw //h/s",
+                "smbclient -Usam%[redacted] //h/s",
+            ),
+            (
+                "rpcclient --user=sam%pw h",
+                "rpcclient --user=sam%[redacted] h",
+            ),
+            ("smbclient -U sam -L h", "smbclient -U sam -L h"),
+            (
+                "smbclient //h/s pw -U sam",
+                "smbclient //h/s [redacted] -U sam",
+            ),
+            ("htpasswd -b f sam pw", "htpasswd -b f sam [redacted]"),
+            (
+                "htpasswd -c -bBC 10 f sam pw",
+                "htpasswd -c -bBC 10 f sam [redacted]",
+            ),
+            (
+                "/usr/bin/htpasswd -nb sam pw",
+                "/usr/bin/htpasswd -nb sam [redacted]",
+            ),
+            ("htpasswd -c f sam", "htpasswd -c f sam"),
+        ] {
+            let words: Vec<&str> = a.split(' ').collect();
+            assert_eq!(args(&words), want.replace(' ', " | "));
+            // The same as typed into a shell.
+            assert_eq!(args(&["sh", "-c", a]), format!("sh | -c | {want}"));
+        }
+    }
+
+    #[test]
+    fn passwords_in_sql_go() {
+        for (a, want) in [
+            (
+                "alter user sam with encrypted password 'pw';",
+                "alter user sam with encrypted password '[redacted]';",
+            ),
+            (
+                "CREATE USER 'sam'@'%' IDENTIFIED BY 'p\\'w' REQUIRE SSL",
+                "CREATE USER 'sam'@'%' IDENTIFIED BY '[redacted]' REQUIRE SSL",
+            ),
+            (
+                "ALTER USER sam IDENTIFIED WITH mysql_native_password BY 'pw'",
+                "ALTER USER sam IDENTIFIED WITH mysql_native_password BY '[redacted]'",
+            ),
+            (
+                "ALTER USER sam IDENTIFIED BY pw ACCOUNT UNLOCK",
+                "ALTER USER sam IDENTIFIED BY [redacted] ACCOUNT UNLOCK",
+            ),
+            (
+                "SET PASSWORD FOR 'sam'@'h' = PASSWORD('p w')",
+                "SET PASSWORD FOR 'sam'@'h' = PASSWORD('[redacted]')",
+            ),
+            (
+                "SET PASSWORD FOR sam = 'p w'",
+                "SET PASSWORD FOR sam = '[redacted]'",
+            ),
+            (
+                "ALTER ROLE sam PASSWORD $x$p w$x$",
+                "ALTER ROLE sam PASSWORD $x$[redacted]$x$",
+            ),
+            (
+                "ALTER ROLE sam PASSWORD NULL; SELECT 'a b'",
+                "ALTER ROLE sam PASSWORD NULL; SELECT 'a b'",
+            ),
+            (
+                "SELECT name FROM t WHERE note = 'password' ORDER BY 'x'",
+                "SELECT name FROM t WHERE note = 'password' ORDER BY 'x'",
+            ),
+        ] {
+            assert_eq!(args(&["psql", "-c", a]), format!("psql | -c | {want}"));
+            assert_eq!(redact_note(a), want);
+        }
+    }
+
+    #[test]
+    fn any_text_is_taken_and_quickly() {
+        let parts = [
+            "echo ",
+            "| sudo -S ",
+            "|passwd",
+            "<<<",
+            "<<E",
+            "\nE\n",
+            "'",
+            "\"",
+            "\\",
+            "é",
+            " ",
+            "(",
+            ")",
+            "$x$",
+            "ALTER ",
+            "PASSWORD ",
+            "IDENTIFIED BY ",
+            "FOR ",
+            "= ",
+            "htpasswd -b ",
+            "-U a%",
+            "//",
+            "ssh ",
+            ";",
+            "{",
+            "-",
+            "redis-cli ",
+            "-a",
+        ];
+        let mut n = 7_u32;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..12 {
+                n = n.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                text.push_str(parts[(n >> 16) as usize % parts.len()]);
+            }
+            let _ = redact_args(&["sh".to_owned(), text.clone()]);
+            let _ = redact_note(&text);
+        }
+        let start = std::time::Instant::now();
+        for p in parts {
+            for q in ["", "x\n", "|passwd\n"] {
+                let unit = format!("{p}{q}");
+                let _ = redact_args(&["sh".to_owned(), unit.repeat(64 * 1024 / unit.len())]);
+            }
+        }
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    }
+
+    #[test]
     fn secrets_in_a_shells_command_line_go() {
         for (line, want) in [
             (
@@ -654,6 +862,83 @@ mod tests {
             (
                 "docker run -p 80:80 web; docker login -p hunter2 h",
                 "docker run -p 80:80 web; docker login -p [redacted] h",
+            ),
+            (
+                "echo hunter2 | sudo -S apt update && ls",
+                "echo [redacted] | sudo -S apt update && ls",
+            ),
+            (
+                "cd /srv; printf '%s\\n' 'an echo pw' |sudo -kS ls",
+                "cd /srv; printf [redacted] |sudo -kS ls",
+            ),
+            (
+                "ssh h \"echo 'sam:hunter2' | sudo chpasswd\"; ls",
+                "ssh h \"echo [redacted] | sudo chpasswd\"; ls",
+            ),
+            (
+                "(echo pw1; echo pw1) | passwd sam",
+                "(echo [redacted] | passwd sam",
+            ),
+            (
+                "echo hi; cat f | passwd --stdin sam",
+                "echo hi; cat f | passwd --stdin sam",
+            ),
+            (
+                "echo $T | docker login -u sam --password-stdin h",
+                "echo [redacted] | docker login -u sam --password-stdin h",
+            ),
+            (
+                "echo pw | \\\n ssh h sudo -S ls\necho ls",
+                "echo [redacted] | \\\n ssh h sudo -S ls\necho ls",
+            ),
+            (
+                "openssl enc -pass pass:pw -in f",
+                "openssl enc -p[redacted] pass: [redacted] -in f",
+            ),
+            (
+                "echo a | grep passwd | tee /etc/passwd",
+                "echo a | grep passwd | tee /etc/passwd",
+            ),
+            (
+                "sudo -u root -S ls <<< 'two words' && ls",
+                "sudo -u root -S ls <<< [redacted] && ls",
+            ),
+            (
+                "chpasswd <<'EOF'\nsam:it's\nx:y\nEOF\necho done",
+                "chpasswd <<'EOF'\n[redacted]\nEOF\necho done",
+            ),
+            (
+                "cat <<EOF | sudo chpasswd\nsam:pw\nEOF",
+                "cat <<EOF | sudo chpasswd\n[redacted]\nEOF",
+            ),
+            ("cat <<EOF > f\nsam:x\nEOF", "cat <<EOF > f\nsam:x\nEOF"),
+            (
+                "psql -c \"ALTER USER sam WITH PASSWORD 'it''s so' VALID UNTIL 'x'\"",
+                "psql -c \"ALTER USER sam WITH PASSWORD '[redacted]' VALID UNTIL 'x'\"",
+            ),
+            (
+                r"psql -c 'ALTER ROLE sam PASSWORD '\''two words'\'' LOGIN'",
+                r"psql -c 'ALTER ROLE sam PASSWORD '\''[redacted]'\'' LOGIN'",
+            ),
+            (
+                "ssh -p 22 h \"mysql -phunter2 db\"; mkdir -p x",
+                "ssh -p 22 h \"mysql -p[redacted] db\"; mkdir -p x",
+            ),
+            (
+                "ssh h mysql -phunter2; sudo mkdir -p x",
+                "ssh h mysql -p[redacted] sudo mkdir -p x",
+            ),
+            (
+                "redis-cli -h h -a hunter2 ping | cat",
+                "redis-cli -h h -a [redacted] ping | cat",
+            ),
+            (
+                "htpasswd -b f sam 'two words' && ls f",
+                "htpasswd -b f sam [redacted] && ls f",
+            ),
+            (
+                "smbclient //h/s -U 'sam%two words' -c ls",
+                "smbclient //h/s -U 'sam%[redacted] -c ls",
             ),
             (
                 "curl --header=\"X-Api-Key: hunter2\" h",

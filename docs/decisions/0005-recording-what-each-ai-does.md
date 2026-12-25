@@ -134,7 +134,10 @@ thousands of other lines, so in each batch and in Keyholder's daily room, some r
 
 - **Arguments can hold passwords**, as in `mysql -phunter2`. The helper removes the known shapes before anything
   leaves the machine: secret-looking flags and the value after them, `name=value` pairs, JSON fields, passwords in
-  URLs, authorization headers and long random strings. It can't recognise every secret. The page says so.
+  URLs, authorization headers and long random strings. It also knows where `redis-cli`, `smbclient`, `htpasswd` and the
+  `ldap` tools take a password, passwords in SQL (`ALTER USER ... PASSWORD`), and what a shell's line hands to `sudo -S`,
+  `chpasswd` and the like, as in `echo x | sudo -S ls`. It can't recognise every secret. The page says so. Each program
+  is looked at alone, so `/bin/echo x` on a line of its own keeps its `x`.
 - **Keyholder gets no hash of a single file**, since the hash of a short secret can be guessed.
 - **The same again.** A file that the same program uses in the same way again within a batch is written down once, in
   both records. Otherwise reading one file over and over could push everything else out of the 2 GiB. The batch says how
