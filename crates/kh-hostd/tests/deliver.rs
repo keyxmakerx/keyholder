@@ -83,6 +83,8 @@ impl World {
         fs::write(at("app/main.py"), "import lib\n").unwrap();
         fs::write(at("app/lib/util.py"), "").unwrap();
         fs::write(at("version"), "systemd 255 (255.4-1ubuntu8)\n+PAM\n").unwrap();
+        // What it says of all units.
+        fs::write(at("*.show"), "Id=cron.service\nUser=\nGroup=\n").unwrap();
         let ctl = at("systemctl");
         let text = format!(
             "#!/bin/sh\ncase \"$1\" in --version) exec cat {0}/version;; esac\nfor u; do :; done\nexec cat \"{0}/$u.show\"\n",
@@ -349,6 +351,80 @@ fn a_service_that_an_ai_could_be_or_control_is_refused() {
     );
 }
 
+/// Whatever else runs as the service's user can read what the service can.
+#[test]
+fn a_service_that_shares_its_user_is_refused() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    let site = w.site.name.clone();
+    let team = Account::new("t");
+    w.has.insert("SupplementaryGroups", team.name.clone());
+    w.has
+        .insert("ControlGroup", "/system.slice/site.service".to_owned());
+    let units = |more: &str| {
+        let own = format!("Id=site.service\nUser={site}\n\nId=cron.service\nUser=\n");
+        fs::write(w.at("*.show"), format!("{own}\n{more}\n")).unwrap();
+    };
+    let file = |reader: Value| json!({ "as": "file", "path": w.text("etc/db"), "reader": reader });
+    let (user, group) = (
+        file(json!({ "user": site })),
+        file(json!({ "group": team.name })),
+    );
+    let look = |to: &Value| w.look_at(to, &[], &[]).err();
+    units("Id=other.service\nUser=root\nGroup=no-such-group\n");
+    for to in [&credential(), &user, &group] {
+        assert_eq!(look(to), None, "{to}");
+    }
+    // It needn't run now.
+    units(&format!("Id=other.service\nUser={}\n", w.site.uid));
+    for to in [&credential(), &user] {
+        assert_eq!(look(to), Some("user_is_shared"), "{to}");
+    }
+    assert_eq!(look(&group), None);
+    units(&format!(
+        "Id=other.service\nUser=nobody\nSupplementaryGroups=daemon {}\n",
+        team.name
+    ));
+    assert_eq!(look(&credential()), None);
+    assert_eq!(look(&group), Some("user_is_shared"));
+    run("usermod", &["-a", "-G", &team.name, "nobody"]);
+    units("Id=other.service\nUser=nobody\n");
+    let in_group = look(&group);
+    run("gpasswd", &["-d", "nobody", &team.name]);
+    assert_eq!(in_group, Some("user_is_shared"));
+    assert_eq!(look(&group), None);
+    fs::write(w.at("*.show"), "").unwrap();
+    assert_eq!(look(&credential()), Some("cannot_look"));
+    units("");
+
+    // A program that systemd doesn't know, such as a cron job.
+    let mut job = Command::new("setpriv")
+        .args(["--reuid", &w.site.uid.to_string(), "--groups", &team.name])
+        .args(["sleep", "60"])
+        .spawn()
+        .unwrap();
+    let status = format!("/proc/{}/status", job.id());
+    while !fs::read_to_string(&status)
+        .unwrap()
+        .starts_with("Name:\tsleep\n")
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let outside = [&credential(), &user, &group].map(look);
+    // The service's own.
+    let own = w.at("cgroups/system.slice/site.service/worker");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.parent().unwrap().join("cgroup.procs"), "").unwrap();
+    fs::write(own.join("cgroup.procs"), job.id().to_string()).unwrap();
+    let inside = [&credential(), &user, &group].map(look);
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert_eq!(outside, [Some("user_is_shared"); 3]);
+    assert_eq!(inside, [None; 3]);
+}
+
 #[test]
 fn nothing_that_decides_what_the_service_does_may_be_an_ais() {
     if !root() {
@@ -574,6 +650,7 @@ fn a_running_service_is_looked_at_too() {
 #[test]
 fn the_machines_own_systemd_is_understood() {
     const NAME: &str = "kh-deliver-test.service";
+    const OTHER: &str = "kh-deliver-test-other.service";
     if !root() {
         return;
     }
@@ -584,8 +661,10 @@ fn the_machines_own_systemd_is_understood() {
     struct Clean;
     impl Drop for Clean {
         fn drop(&mut self) {
-            let _ = Command::new("systemctl").args(["stop", NAME]).output();
-            let _ = fs::remove_file(Path::new("/etc/systemd/system").join(NAME));
+            for name in [NAME, OTHER] {
+                let _ = Command::new("systemctl").args(["stop", name]).output();
+                let _ = fs::remove_file(Path::new("/etc/systemd/system").join(name));
+            }
             let _ = Command::new("systemctl").arg("daemon-reload").output();
         }
     }
@@ -670,5 +749,18 @@ fn the_machines_own_systemd_is_understood() {
         run("systemctl", &["daemon-reload"]);
         assert_eq!(look().err(), Some(why), "{more}");
     }
+
+    // Another service with the same user, which nothing else would show once it has ended.
+    write("");
+    let other = unit.with_file_name(OTHER);
+    let text = format!(
+        "[Service]\nType=oneshot\nRemainAfterExit=yes\nUser={}\nExecStart=/bin/true\n",
+        w.site.name
+    );
+    fs::write(&other, text).unwrap();
+    run("systemctl", &["daemon-reload"]);
+    look().unwrap();
+    run("systemctl", &["start", OTHER]);
+    assert_eq!(look().err(), Some("user_is_shared"));
     drop(clean);
 }
