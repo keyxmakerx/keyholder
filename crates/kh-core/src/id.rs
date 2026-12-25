@@ -285,6 +285,11 @@ prefixed_id!(
     SshVisitId,
     "s_"
 );
+prefixed_id!(
+    /// One request to deliver a key's value to a service, and the delivery it becomes.
+    DeliveryId,
+    "d_"
+);
 
 #[cfg(test)]
 mod tests {

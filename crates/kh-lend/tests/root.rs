@@ -136,6 +136,7 @@ impl World {
                 one_off: true,
                 folders: BTreeMap::new(),
                 ssh: None,
+                deliveries: [].into(),
             },
         )]
         .into();

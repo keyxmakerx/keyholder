@@ -121,6 +121,8 @@ There is no Exposed tier for agents. How the broker works, and what it does not 
 
 ## Open items
 
+- Delivering a key's value to a service, [decision 0007](decisions/0007-deliveries.md), is being built. So far a
+  machine's rules can list deliveries, and nothing delivers one yet.
 - The audit match does not cover writes: someone with Keyholder's vault token could replace a stored value, and only the vault's
   audit log would show it. Matching vault writes with approved changes is on the list for 1.0.
 - The audit match and the comparison with the outside copy run inside Keyholder, so whoever controls that process controls both. Shipping the vault's

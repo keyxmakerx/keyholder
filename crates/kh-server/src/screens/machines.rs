@@ -482,6 +482,8 @@ struct GrantForm {
     one_off: bool,
     folders: Vec<FolderForm>,
     ssh: SshForm,
+    /// The deliveries it may ask for, as JSON. The form has no fields for them yet, and sends them back as they are.
+    deliveries: String,
 }
 
 /// How an AI may log in, as the form shows it. The addresses are one to a line.
@@ -548,6 +550,7 @@ impl GrantForm {
                 })
                 .collect(),
             ssh: g.ssh.as_ref().map(SshForm::new).unwrap_or_default(),
+            deliveries: json!(g.deliveries).to_string(),
         }
     }
 }
@@ -564,6 +567,8 @@ struct RulesPage {
     tasks: Vec<TaskForm>,
     alarms: String,
     leave_out: String,
+    /// The deliveries as JSON. The form sends them back as they are.
+    deliveries: String,
     /// One empty row of each kind, which the page copies.
     blank_grant: [GrantForm; 1],
     blank_task: [TaskForm; 1],
@@ -609,6 +614,7 @@ pub async fn rules_page(
             .map(|(a, g)| GrantForm::new(a, g))
             .collect(),
         tasks: now.tasks.iter().map(|(n, t)| TaskForm::new(n, t)).collect(),
+        deliveries: json!(now.deliveries).to_string(),
         alarms: now.alarms.into_iter().collect::<Vec<_>>().join("\n"),
         leave_out: now.leave_out.into_iter().collect::<Vec<_>>().join("\n"),
         blank_grant: [GrantForm::default()],

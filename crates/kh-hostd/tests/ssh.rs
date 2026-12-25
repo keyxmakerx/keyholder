@@ -776,12 +776,17 @@ impl Machine {
             .args(["--reuid", &uid, "--clear-groups", "sleep", "300"])
             .spawn()
             .unwrap();
+        // Until this very process has changed its user and become `sleep`. Another one may run already.
+        let status = format!("/proc/{}/status", child.id());
         let until = Instant::now() + Duration::from_secs(5);
-        while !running(a.uid)
-            .unwrap()
-            .iter()
-            .any(|r| r.ends_with("(sleep)"))
-        {
+        loop {
+            let status = fs::read_to_string(&status).unwrap();
+            let uids = status.lines().find_map(|l| l.strip_prefix("Uid:"));
+            if status.starts_with("Name:\tsleep\n")
+                && uids.is_some_and(|l| l.split_whitespace().all(|u| u == uid))
+            {
+                break;
+            }
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(20));
         }
