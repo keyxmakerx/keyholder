@@ -1177,6 +1177,10 @@ async fn the_machine_pages_check_rules_and_say_what_waits() {
 
     // A version that takes away and one that adds: only what is added waits.
     let mut two = rules(w.bot, false);
+    let key = kh_core::id::KeyId::from_parts(1, [3; 10]).unwrap();
+    two["deliveries"] = json!({ "site-db": { "key": key, "key_name": "db-password", "service": "site.service",
+        "to": { "as": "credential", "name": "db_password" }, "restart": false } });
+    two["accounts"]["agent"]["deliveries"] = json!(["site-db"]);
     for add in [false, true] {
         if add {
             two["alarms"] = json!([]);
@@ -1194,6 +1198,17 @@ async fn the_machine_pages_check_rules_and_say_what_waits() {
     let page = w.page(&host).await;
     at(&page, "+ tasks.restart.timeout_secs = 70");
     assert!(!page.contains("accounts.agent.one_off"));
+    at(
+        &page,
+        "+ deliveries.site-db.service = &#34;site.service&#34;",
+    );
+    // The form can't change a delivery yet, so it carries them.
+    let edit = w.page(&format!("{host}/rules")).await;
+    at(
+        &edit,
+        "data-deliveries=\"{&#34;site-db&#34;:{&#34;key&#34;:&#34;k_",
+    );
+    at(&edit, "data-deliveries=\"[&#34;site-db&#34;]\"");
     w.sign_policy(&m, true).await;
 
     // Taking away needs nobody at the machine. A page that was opened before the last change is refused, here and

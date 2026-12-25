@@ -50,6 +50,12 @@ Changing any part of the encoding means changing the domain string to `v2`.
   anchor, or with a different hash at an anchor's position, halts lending. Keyholder also notes each anchor it sends
   in `event_anchors`, but only copies read back from outside count against someone who controls the database. See
   [the outside copy](../deploy/README.md#the-outside-copy-of-the-event-log).
+- **The note in the vault** (`crates/kh-server/src/restored.rs`) finds an older copy of the database that was put back.
+  The head, a run number and the id of the valid recovery code are the *name* of one entry under `kv/data/kh/mark/`,
+  because Keyholder's token can list names there but read no value, so the vault's layout stays as it is. It is written
+  within 5 seconds of a new event. At each start, and before each new note, the log must hold the event that the note
+  names. If it does not, agents and approvals are refused until `keyholder restored` starts the next run. Until the
+  first comparison after a start, only unsealing the vault can be approved.
 - **Runs of anchors.** After a mismatch, a person's passkey (`anchor.ack`) writes `anchor.restarted` and starts a new
   run (`epoch`) from the current log. The receiver marks where it began and keeps the earlier runs. Anchors of an
   earlier run count up to that point; a new run that the log has no signed `anchor.restarted` for is a mismatch.

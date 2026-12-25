@@ -1,6 +1,6 @@
 # 0007: Delivering a secret to a service, not to the AI
 
-- Status: proposed
+- Status: accepted (2026-12-25)
 - Date: 2026-12-25
 - Planned for 0.2.0-beta.4, after SSH access (decision 0006).
 
@@ -18,7 +18,7 @@ can't. The AI can ask for it, the owner approves it with a passkey, and the root
 - **Only deliveries that the owner listed in the machine's rules can be asked for**, and a new one waits for
   `sudo kh-hostd policy accept` at the console, like every rule that allows more.
 - **The value goes from the vault to the helper**, through the broker, sealed to a key that only the helper holds.
-  Keyholder's server never handles it, and neither does a reverse proxy in between.
+  It never passes through Keyholder's server, or in the clear through a reverse proxy in between.
 - **The helper writes it where only the service can read it**, as a systemd credential by default.
 - **It is refused when the AI could reach the value anyway**: when the service runs as the AI's account, or the AI
   can change what the service runs, how it is started, or where the value is kept.
@@ -38,31 +38,47 @@ finds it, never the value. `kh deliver` waits for the answer like `kh sudo`, wit
 ## The machine's list
 
 ```json
-"deliveries": [{
-  "name": "site-db",
-  "key": "db-password",
-  "service": "site.service",
-  "as": "credential",
-  "credential": "db_password"
-}]
+"accounts": { "agent": { "identity": "i_…", "deliveries": ["site-db"] } },
+"deliveries": {
+  "site-db": {
+    "key": "k_…",
+    "key_name": "db-password",
+    "service": "site.service",
+    "to": { "as": "credential", "name": "db_password" },
+    "restart": false
+  }
+}
 ```
 
-`as` is `credential` (the default) or `file`, with `path`, `owner` and `mode` (at most `0440`) for a service that
-can't read systemd credentials. A new entry, another key, another service, `file` instead of `credential`, or a wider
-mode is widening and waits for the console.
+Deliveries are listed like tasks: once for the machine, and by name for each account that may ask. The key counts by its
+id, so giving another key the same name changes nothing. A key that holds a login delivers its password only.
+
+For a service that can't read systemd credentials, `to` is a file:
+
+```json
+"to": { "as": "file", "path": "/etc/site/db-password", "reader": { "group": "www-data" } }
+```
+
+`reader` is a `user`, who then owns the file with mode `0400`, or a `group`, with root as the owner and mode `0440`. It
+can't be root or an AI's account. The file can't lie straight in `/`, `/etc` or `/var`, in a place that belongs to the
+system, or in a folder that may be lent. The helper also refuses to replace a file that it didn't write itself. Services
+that the machine stands on, such as the SSH server, systemd's own and the helper, can't be named.
+
+Every change but two waits for the console, and the old form stays in force meanwhile, so that a service doesn't lose
+its value over a rule that nobody has accepted yet. Taking a delivery away, or its restart, applies at once.
 
 ## Where the value goes
 
-**As a systemd credential.** The helper writes the value to `/etc/keyholder/credstore/<name>`, root's, mode `0400`,
-in a folder that only root can enter. It adds a drop-in to the unit with `LoadCredential=<credential>:<that path>`,
-and reloads systemd. systemd gives the service its own copy under `$CREDENTIALS_DIRECTORY`, readable only by the
-service's user, on a file system that isn't swapped out, and never in the environment, where `/proc/<pid>/environ`,
-crash reports and child processes would see it. Where `systemd-creds` can encrypt with the machine's key or TPM, the
-helper uses `LoadCredentialEncrypted=` and stores only the encrypted form.
+**As a systemd credential.** The helper writes the value to `/etc/keyholder/credstore/<name>`, root's, mode `0400`, in a
+folder that only root can enter. It adds a drop-in to the unit with `LoadCredential=<credential>:<that path>`, and
+reloads systemd. This needs systemd 247. systemd gives the service its own copy under `$CREDENTIALS_DIRECTORY`, readable
+only by the service's user, on a file system that isn't swapped out, and never in the environment, where
+`/proc/<pid>/environ`, crash reports and child processes would see it. Where `systemd-creds` can encrypt with the
+machine's key or TPM, the helper uses `LoadCredentialEncrypted=` and stores only the encrypted form. That needs systemd
+250. On a systemd older than 247 a credential is refused, and the answer names the version found and the one needed.
 
-**As a file**, only where the owner chose it: written through a handle opened with no links and no other mounts, as
-for folders, owned by root with the group or user named in the rule, mode `0400` or `0440`, and replaced by rename so
-that no half-written file is ever read.
+**As a file**, only where the owner chose it: written through a handle opened with no links and no other mounts, as for
+folders, with the owner and mode above, and replaced by rename so that no half-written file is ever read.
 
 The helper restarts the service only when the rule says so. Otherwise it says that the service needs a restart.
 
@@ -106,13 +122,20 @@ The card warns, in this order:
 2. The helper's network process asks the broker for the delivery, with the machine's `khh_` token and an X25519
    public key that the helper made for this one delivery. That public key is in the signed document.
 3. The broker checks that the delivery is approved and not yet fetched, reads the value with the loan token, and
-   seals it to that public key (HPKE, X25519 with ChaCha20-Poly1305). It answers once.
+   seals it to that public key (HPKE: X25519, HKDF-SHA256 and ChaCha20-Poly1305, no other choice). The machine's id, the
+   delivery's id and the hash of the signed document are bound in, so the answer fits no other delivery. It answers
+   once.
 4. Only the helper's root process holds the private key. It opens the value, writes it, wipes its copies and forgets
-   the key.
+   the key. The private key is only ever in its memory. If the helper restarts first, or the fetch fails, the request has
+   failed and the AI has to ask again. Nothing is tried twice.
 
-So the value is never in Keyholder's database, logs, events or answers, and a reverse proxy or a hacked Keyholder
-server sees only sealed bytes. The vault's audit log shows the read, and the audit match ties it to the approved
-delivery. A read that isn't tied to one raises the usual alarm.
+So the value never passes through Keyholder's server, or through its proxy in the clear, and is never in its database,
+logs, events or answers. The vault's audit log shows the read, and the audit match ties it to the approved delivery. A
+read that isn't tied to one raises the usual alarm.
+
+That doesn't protect the key from a hacked server. It makes the loan tokens, so it could read the key from the vault
+itself, as it could without deliveries. The audit match alerts on such a read. It runs inside Keyholder, so whoever
+controls the server could silence it, but not the copy of the vault's audit log that is kept on another host.
 
 ## While it stands
 
@@ -150,6 +173,8 @@ checks every answer, log and database row, the broker's log and the helper's fil
 
 - **A service that does what the AI tells it to.** See warning 1. This is the main limit, and the card says it.
 - **What the service does with the value**, such as sending it on, logging it, or keeping it in memory after Take back.
+- **A hacked server or broker that sends a value of its own.** Anyone can seal to a public key, so the helper can't tell
+  that value from the right one. The drop-in and the alerts still show what was delivered, for whom and when.
 - **Root on the machine**, or an approved root command, which can read it.
 - **Backups of the machine**, which hold the stored value. With `LoadCredentialEncrypted=` they hold only the
   encrypted form.

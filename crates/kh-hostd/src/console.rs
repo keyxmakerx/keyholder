@@ -20,6 +20,7 @@ use crate::wire::{Call, Connect, Reply};
 use kh_core::activity::NO_TEXT;
 use kh_core::id::FolderLoanId;
 use kh_core::root::Section;
+use kh_core::root::delivery::{Reader, Target};
 use kh_core::root::policy::Grant;
 use kh_core::root::shown::shown;
 use kh_proof::enrol::{Answer, Code, MAX_ANSWER_BYTES};
@@ -454,6 +455,27 @@ impl Console<'_> {
             {
                 return stop("nothing was accepted");
             }
+        }
+        for (name, rule) in &new.deliveries {
+            if t.in_force().deliveries.get(name) == Some(rule) {
+                continue;
+            }
+            let place = match &rule.to {
+                Target::Credential { name } => format!("as the systemd credential {name}"),
+                Target::File { path, reader } => {
+                    let who = match reader {
+                        Reader::User(_) => "user",
+                        Reader::Group(_) => "group",
+                    };
+                    format!("in the file {path}, for the {who} {}", reader.name())
+                }
+            };
+            self.say(format!(
+                "\nDelivery {name}: the value of the key \"{}\" may go to {}, {place}.{}\n  An AI that controls what this service does can make it reveal the value.",
+                rule.key_name,
+                rule.service,
+                if rule.restart { " The service restarts." } else { "" }
+            ))?;
         }
         if !self.yes("\nAllow this on this machine?")? {
             return stop("nothing was accepted");

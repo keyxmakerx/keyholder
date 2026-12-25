@@ -8,12 +8,12 @@ mod common;
 
 use common::{Cgroups, Key, ORIGIN, cgroup_mount, copy, host, root, safe_dir, script};
 use kh_core::activity::Batch;
-use kh_core::id::{FolderLoanId, HostId, IdentityId, RootRunId};
+use kh_core::id::{FolderLoanId, HostId, IdentityId, KeyId, RootRunId};
 use kh_core::root::folder::FolderDoc;
 use kh_core::root::talk::{
     Ask, LentFolder, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send,
 };
-use kh_core::root::{RunDoc, Section, SshRule};
+use kh_core::root::{DeliveryRule, RunDoc, Section, SshRule};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::Folders;
@@ -1214,6 +1214,59 @@ fn a_folder_stays_closed_unless_everything_is_right() {
     w.later(1);
     fs::remove_dir(&top).unwrap();
     fs::rename(&aside, &top).unwrap();
+}
+
+#[test]
+fn a_new_delivery_is_told_in_full_at_the_console() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let rule = |to: serde_json::Value, restart: bool| -> DeliveryRule {
+        serde_json::from_value(serde_json::json!({
+            "key": KeyId::from_parts(1, [3; 10]).unwrap(), "key_name": "db-password",
+            "service": "site.service", "to": to, "restart": restart }))
+        .unwrap()
+    };
+    let accept = |serial: u64, rule: &DeliveryRule| {
+        let mut s = w.net.section.clone();
+        s.serial = serial;
+        s.deliveries.insert("site-db".to_owned(), rule.clone());
+        let nobody = s.accounts.get_mut("nobody").unwrap();
+        nobody.deliveries.insert("site-db".to_owned());
+        let signed = w.net.key.lock().unwrap().policy(&[&s]);
+        let took = (w.service.trust).with(|t| t.take_policy(&signed, Some(&s.text())));
+        assert!(took.unwrap().unwrap());
+        let before = w.service.trust.with(|t| t.section()).unwrap();
+        assert_ne!(before.deliveries.get("site-db"), Some(rule), "it waits");
+        let mut out = Vec::new();
+        Console {
+            from: &mut &b"yes\n"[..],
+            to: &mut out,
+        }
+        .policy_accept(&w.place())
+        .unwrap();
+        let now = w.service.trust.with(|t| t.section()).unwrap();
+        assert_eq!(now.deliveries["site-db"], *rule);
+        String::from_utf8(out).unwrap()
+    };
+    let credential = serde_json::json!({ "as": "credential", "name": "db_password" });
+    let text = accept(2, &rule(credential, true));
+    for part in [
+        "the value of the key \"db-password\" may go to site.service, as the systemd credential db_password.",
+        "The service restarts.",
+        "can make it reveal the value",
+        "+ accounts.nobody.deliveries = [\"site-db\"]",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    let file = serde_json::json!({ "as": "file", "path": "/etc/site/db", "reader": { "group": "www-data" } });
+    let text = accept(3, &rule(file, false));
+    assert!(
+        text.contains("in the file /etc/site/db, for the group www-data."),
+        "{text}"
+    );
+    assert!(!text.contains("restarts"), "{text}");
 }
 
 #[test]

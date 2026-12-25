@@ -191,7 +191,7 @@ const ALARM_PROGRAMS: &[&str] = &[
 ];
 
 /// Files and folders that decide who may log in or become root, and the helper's own.
-const ALARM_PATHS: &[&str] = &[
+pub(super) const ALARM_PATHS: &[&str] = &[
     "/etc/passwd",
     "/etc/passwd-",
     "/etc/shadow",

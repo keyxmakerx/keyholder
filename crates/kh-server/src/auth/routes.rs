@@ -23,6 +23,9 @@ use crate::web::error::{AppError, AppResult};
 use crate::web::session::{self, Kind, Session};
 use crate::web::{AppState, Chrome, ClientIp, page, see_other, see_other_with_cookie};
 
+/// The one action that works before the database was compared with the vault's note.
+const VAULT_UNSEAL: &str = "vault.unseal";
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/login", get(login_page))
@@ -238,6 +241,25 @@ async fn still_signed_in(conn: &mut sqlx::SqliteConnection, s: &Session) -> AppR
     }
 }
 
+/// Refuses while this database may be an older copy: a passkey that was removed since would still work in it. Unsealing
+/// the vault is let through, because the check needs the vault.
+pub async fn newest_copy(conn: &mut sqlx::SqliteConnection, action: &str) -> AppResult<()> {
+    if action == VAULT_UNSEAL {
+        return Ok(());
+    }
+    let s = kh_lend::store_state(conn).await?;
+    let why = if s.behind {
+        "This is an older copy of Keyholder's database, so nothing can be approved. Run keyholder restored on its \
+         machine first. The Now page says more."
+    } else if s.waiting {
+        "Keyholder has not yet checked that its database is the newest, so nothing can be approved. It needs the vault \
+         for that: unseal it if it is sealed, then try again."
+    } else {
+        return Ok(());
+    };
+    Err(AppError::Conflict(why.into()))
+}
+
 /// The signed-in person, or a refusal.
 pub fn require_person(s: &Session) -> AppResult<PersonId> {
     s.person()
@@ -273,6 +295,7 @@ async fn step_up_start(
         app: app.clone(),
     };
     let mut conn = app.store.pool().acquire().await?;
+    newest_copy(&mut conn, action.name()).await?;
     let terms = stepup::build_terms(action, &mut conn, &ctx).await?;
     drop(conn);
     let th = terms.hash();
@@ -388,6 +411,7 @@ async fn step_up_finish(
     }
     let mut tx = app.store.begin_write().await?;
     still_signed_in(tx.conn(), &s).await?;
+    newest_copy(tx.conn(), action.name()).await?;
     if !people::has_passkey(tx.conn(), &person, &key.id).await? {
         return Err(AppError::forbidden("That passkey is not registered here."));
     }
@@ -624,6 +648,7 @@ async fn add_passkey_finish(
     let nickname = c.subject.unwrap_or_else(|| "Passkey".into());
     let mut tx = app.store.begin_write().await?;
     still_signed_in(tx.conn(), &s).await?;
+    newest_copy(tx.conn(), "").await?;
     let id = people::insert_passkey(tx.conn(), &person, &nickname, &cred, uv)
         .await
         .map_err(|_| AppError::Conflict("That passkey is already registered.".into()))?;

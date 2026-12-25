@@ -230,7 +230,8 @@ Keyholder.
 | Alert: the outside copy can't be reached | It has been away for 15 minutes. Lending goes on, and new events are not protected until it is back. |
 | Alert: the outside copy lost an anchor | The receiver no longer has something it confirmed. Look at that machine. Lending goes on. |
 
-If you restored a backup of Keyholder yourself, the halt is expected: acknowledge it with your passkey. That starts a
+If you restored a backup of Keyholder yourself, the halt is expected: run `keyholder restored` (see "Backing up and
+restoring Keyholder"), then acknowledge this one with your passkey. That starts a
 new run of anchors. The old ones stay in the receiver's file, `anchors.jsonl`, and so does the point where the new run
 began. If you did not restore anything, press "Shut it all down" and find out who can write to Keyholder's database.
 
@@ -240,15 +241,68 @@ began. If you did not restore anything, press "Shut it all down" and find out wh
 `anchor.restarted` event in Keyholder's log, whose `proof` names the passkey approval (`anchor.ack`). A new epoch without
 one means someone with the shared key started it, not an owner.
 
-### Backups
+### Backing up the vault
 
 Keyholder takes a Raft snapshot on a schedule with the backup token, into `KEYHOLDER_SNAPSHOT_DIR` (`/snapshots`
 in the compose file), every `KEYHOLDER_SNAPSHOT_EVERY_HOURS` (default 24), and keeps the newest
 `KEYHOLDER_SNAPSHOT_KEEP` (default 14). Old ones are removed only after a new one succeeds. A failed snapshot records
 `vault.snapshot_failed` and alerts. While the vault is sealed or unreachable, a snapshot that is due waits, and is taken
-about 30 seconds after the vault is unsealed. Point your backup tool at that folder, not at `/data`. A snapshot
+about 30 seconds after the vault is unsealed. Point your backup tool at that folder. A snapshot
 is encrypted by the vault: restoring one (`bao operator raft snapshot restore`) needs the unseal keys, so keep
 those apart from the backups.
+
+### Backing up and restoring Keyholder
+
+The vault's snapshots hold the keys. Everything else is in Keyholder's own data folder, `/data`: people, passkeys, AI
+identities and their limits, machines, and the whole history. The database in it holds no key, no password and no AI
+token, only their hashes, but it does show who may do what. Keep a backup of it as private as the machine itself, and
+never in the same place as the vault token: together they open the loan token files.
+
+**To back up**, stop Keyholder and copy the folder. Don't copy it while Keyholder runs: the copy may be damaged.
+
+```sh
+mkdir -m 700 -p keyholder-backups
+docker compose -f deploy/compose.yaml --profile app stop keyholder
+docker compose -f deploy/compose.yaml --profile app cp -a keyholder:/data "./keyholder-backups/$(date +%F)"
+docker compose -f deploy/compose.yaml --profile app start keyholder
+```
+
+**To restore**, put the copy into an empty volume, so nothing of the newer database stays beside it. The second command
+deletes Keyholder's current data for good. Copy that aside first, as above, if you may still need it.
+
+```sh
+docker compose -f deploy/compose.yaml --profile app rm -sf keyholder
+docker volume rm keyholder_kh-data
+docker compose -f deploy/compose.yaml --profile app create keyholder
+docker compose -f deploy/compose.yaml --profile app cp -a ./keyholder-backups/2026-12-25/. keyholder:/data
+docker compose -f deploy/compose.yaml --profile app start keyholder
+```
+
+An older copy still trusts what you took away after it was made: AI tokens you revoked, passkeys you removed, a
+recovery code you used, an AI you paused. So **after every restore**, unseal the vault if it is sealed, and run:
+
+```sh
+docker exec -it keyholder keyholder restored
+```
+
+It lists the passkeys in this copy, and you type the numbers of those that should no longer work. Then it ends every AI
+token, loan and waiting request, pauses every AI, and signs everyone out. A recovery code that was used or replaced since
+the backup stops working too. Afterwards, look through each AI's limits, the machines and where each key may be sent,
+since your changes to those are gone as well. Then give each AI a new token and resume it.
+
+Keyholder notices most restores by itself. Within seconds of any event it notes in the vault how far its log goes, and it
+compares the two at each start. If the database is older, it refuses every AI and every approval, alerts, and says so on
+the Now page until you run the command. If you see that and did not restore anything, someone changed Keyholder's
+database: find out who can write to it.
+
+| It can't notice | What to do |
+| --- | --- |
+| A restore of the vault and Keyholder together, such as a snapshot of the whole machine: then both are equally old | Run `keyholder restored` yourself |
+| A copy made before 0.2.0-beta.4 first ran, put back with a vault from before that too | Run `keyholder restored` yourself |
+| What happened while the vault was sealed or away, if Keyholder never reached it again before the restore | Run `keyholder restored` yourself |
+
+After a restart, Keyholder makes the comparison before it lets anyone approve. The vault has to be unsealed for that, so
+root commands and lent folders wait for it as well, and an SSH visit that was open ends.
 
 ### Audit devices
 

@@ -1,18 +1,21 @@
 // Root on a machine, in Chromium with a CDP virtual authenticator: add a machine with its code, write its rules in the
 // form, sign them, read a hostile request on its card, decline one and approve one. A stand-in written here speaks the
-// machine's side of the API; crates/kh-noleak/tests/root_helper.rs runs the real helper. Run through with-openbao.sh.
+// machine's side of the API; crates/kh-noleak/tests/root_helper.rs runs the real helper.
 
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, createWriteStream } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import http from "node:http";
+import { notesOnly } from "./vault.mjs";
 
-const VAULT_ADDR = process.env.KH_E2E_VAULT_ADDR;
-const VAULT_TOKEN_FILE = process.env.KH_E2E_VAULT_TOKEN_FILE;
-test.skip(!VAULT_ADDR || !VAULT_TOKEN_FILE, "needs a real vault: run tests/e2e/with-openbao.sh");
+// The rules and requests here use no key, so a vault that only keeps Keyholder's note is enough. The token file lives
+// outside the data directory, as it must.
+const vault = await notesOnly();
+const VAULT_TOKEN = join(mkdtempSync(join(tmpdir(), "kh-e2e-vault-")), "token");
+writeFileSync(VAULT_TOKEN, "e2e-unused-vault-token\n", { mode: 0o600 });
 
 const PORT = 20080 + Math.floor(Math.random() * 1000);
 const ORIGIN = `http://localhost:${PORT}`;
@@ -24,8 +27,8 @@ const ENV = {
   KEYHOLDER_ORIGIN: ORIGIN,
   KEYHOLDER_BIND: `127.0.0.1:${PORT}`,
   KEYHOLDER_DATA_DIR: DATA,
-  KEYHOLDER_VAULT_ADDR: VAULT_ADDR,
-  KEYHOLDER_VAULT_TOKEN_FILE: VAULT_TOKEN_FILE,
+  KEYHOLDER_VAULT_ADDR: vault.addr,
+  KEYHOLDER_VAULT_TOKEN_FILE: VAULT_TOKEN,
 };
 const WHY = "restart the site after the config change";
 
@@ -67,6 +70,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   server?.kill();
   hook?.close();
+  vault.close();
 });
 
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");

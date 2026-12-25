@@ -4,6 +4,7 @@
 //! force waits for the machine's console; see [`Section::in_force`].
 
 use super::command::{Alarm, CommandRefusal, alarm, check_command, clean_path};
+use super::delivery::{self, DeliveryRule, MAX_DELIVERIES};
 use super::folder::{self, FolderRule};
 use super::shown::{ShownError, check_line, shown};
 use super::ssh::SshRule;
@@ -118,6 +119,9 @@ pub struct Grant {
     /// Lets the identity ask to log in to this account from another machine. Then the account is only for that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshRule>,
+    /// The deliveries it may ask for.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub deliveries: BTreeSet<String>,
 }
 
 /// The policy for one machine.
@@ -138,6 +142,9 @@ pub struct Section {
     /// The owner's additions to the names that are left out of a lent folder.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub leave_out: BTreeSet<String>,
+    /// The keys whose values may be delivered to services.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deliveries: BTreeMap<String, DeliveryRule>,
 }
 
 /// Why a section is not valid.
@@ -160,6 +167,13 @@ pub enum PolicyError {
     Ssh {
         /// Which account.
         account: String,
+        /// What is wrong.
+        problem: &'static str,
+    },
+    /// A delivery is not valid.
+    Delivery {
+        /// Which one.
+        delivery: String,
         /// What is wrong.
         problem: &'static str,
     },
@@ -205,6 +219,7 @@ impl fmt::Display for PolicyError {
             Self::Entry(e) => write!(f, "{e:?} is not valid"),
             Self::Folder { path, problem } => write!(f, "the folder {path:?}: {problem}"),
             Self::Ssh { account, problem } => write!(f, "SSH for {account:?}: {problem}"),
+            Self::Delivery { delivery, problem } => write!(f, "delivery {delivery:?}: {problem}"),
             Self::Task { task, problem } => {
                 write!(f, "task {task:?}: ")?;
                 match problem {
@@ -442,6 +457,7 @@ impl Section {
             || self.accounts.len() > MAX_GRANTS
             || self.alarms.len() > MAX_TASKS
             || self.leave_out.len() > MAX_TASKS
+            || self.deliveries.len() > MAX_DELIVERIES
             || self.text().len() > MAX_SECTION_BYTES
         {
             return Err(PolicyError::TooBig);
@@ -467,7 +483,12 @@ impl Section {
             t.check(&self.alarms).map_err(err)?;
         }
         for (account, g) in &self.accounts {
-            if !is_account(account) || g.tasks.iter().any(|t| !self.tasks.contains_key(t)) {
+            if !is_account(account)
+                || g.tasks.iter().any(|t| !self.tasks.contains_key(t))
+                || g.deliveries
+                    .iter()
+                    .any(|d| !self.deliveries.contains_key(d))
+            {
                 return Err(PolicyError::Entry(account.clone()));
             }
             if g.folders.len() > MAX_ITEMS {
@@ -489,11 +510,12 @@ impl Section {
         if let Some(n) = self.leave_out.iter().find(|n| !folder::is_name_rule(n)) {
             return Err(PolicyError::Entry(n.clone()));
         }
-        Ok(())
+        delivery::check_all(self)
+            .map_err(|(delivery, problem)| PolicyError::Delivery { delivery, problem })
     }
 
     /// What applies at once when `new` arrives while `self` is accepted at the console: the tasks, accounts and
-    /// permissions `new` removes, its narrower folders and SSH entries, its shorter timeouts, and its added alarms and left-out
+    /// permissions `new` removes, its narrower folders and SSH entries, its shorter timeouts, the deliveries it drops, and its added alarms and left-out
     /// names. Nothing it adds applies yet. A task changed in any other way keeps its old form, even where the new one
     /// allows less, because telling narrower from wider for every input is easy to get wrong. `new` waits for the
     /// console if the result differs from it.
@@ -510,6 +532,11 @@ impl Section {
             }
             tasks.insert(name.clone(), kept);
         }
+        let deliveries: BTreeMap<_, _> = self
+            .deliveries
+            .iter()
+            .filter_map(|(n, r)| Some((n.clone(), r.narrower(new.deliveries.get(n)?))))
+            .collect();
         let mut accounts = BTreeMap::new();
         for (account, old) in &self.accounts {
             // An account that now belongs to another identity loses what it had.
@@ -536,6 +563,12 @@ impl Section {
                         .as_ref()
                         .zip(g.ssh.as_ref())
                         .and_then(|(o, n)| o.narrower(n)),
+                    deliveries: old
+                        .deliveries
+                        .intersection(&g.deliveries)
+                        .filter(|d| deliveries.contains_key(*d))
+                        .cloned()
+                        .collect(),
                 },
             );
         }
@@ -546,6 +579,7 @@ impl Section {
             tasks,
             alarms: self.alarms.union(&new.alarms).cloned().collect(),
             leave_out: self.leave_out.union(&new.leave_out).cloned().collect(),
+            deliveries,
         }
     }
 
@@ -559,6 +593,7 @@ impl Section {
             tasks: BTreeMap::new(),
             alarms: BTreeSet::new(),
             leave_out: BTreeSet::new(),
+            deliveries: BTreeMap::new(),
         }
     }
 

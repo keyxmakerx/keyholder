@@ -26,6 +26,10 @@ pub enum Halt {
     /// Keyholder's own event log was changed, or is not the one the outside copy knows, and no
     /// person has acknowledged it.
     LogMismatch,
+    /// This database is older than the one the vault knows, and nobody has run `keyholder restored`.
+    StoreBehind,
+    /// Since Keyholder started, its database was not compared with the vault's note yet.
+    StoreUnchecked,
 }
 
 impl Halt {
@@ -40,6 +44,8 @@ impl Halt {
             Self::VaultDrift => "vault_drift",
             Self::AuditMismatch => "audit_mismatch",
             Self::LogMismatch => "log_mismatch",
+            Self::StoreBehind => "database_behind",
+            Self::StoreUnchecked => "database_unchecked",
         }
     }
 
@@ -61,6 +67,12 @@ impl Halt {
             }
             Self::LogMismatch => {
                 "Keyholder's own log was changed; nothing is lent until a person checks it"
+            }
+            Self::StoreBehind => {
+                "Keyholder's database is an older copy; nothing is lent until the owner runs keyholder restored"
+            }
+            Self::StoreUnchecked => {
+                "Keyholder has not yet checked that its database is the newest; nothing is lent until it has"
             }
         }
     }
