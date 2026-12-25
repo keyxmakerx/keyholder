@@ -2,7 +2,7 @@
 # Starts a throwaway vault in Docker, lays it out with deploy/openbao/setup.sh, and runs probe.sh
 # and the kh-vault integration tests against it. CI runs this once per target.
 #
-#   tests/vault-probe/run.sh openbao      # OpenBao 2.7.2 dev server with declared audit devices
+#   tests/vault-probe/run.sh openbao      # OpenBao 2.7.3 dev server with declared audit devices
 #   tests/vault-probe/run.sh vault-1.21   # HashiCorp Vault 1.21 dev server
 #   tests/vault-probe/run.sh vault-2      # HashiCorp Vault 2.x dev server
 #   tests/vault-probe/run.sh compose      # deploy/compose.yaml: OpenBao on Raft with TLS
@@ -18,7 +18,7 @@ port=18200
 root=root
 export KH_PROBE_ALIAS_GLOB_KNOWN= KH_TEST_WEAK_VAULT= KH_TEST_RAFT=
 
-OPENBAO=openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f
+OPENBAO=openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
 VAULT_1_21=hashicorp/vault:1.21@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec7c48c9ee8cea56fccfd2569
 VAULT_2=hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
 

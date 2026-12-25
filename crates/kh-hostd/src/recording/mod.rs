@@ -1014,8 +1014,12 @@ fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>, files: &Files)
         {
             let r = if e.key.starts_with(KEY_FILE) || e.key == KEY_TRY {
                 let deeds = files.heard(&e);
+                let flood = files.flooded(&e);
                 let mut log = lock();
-                deeds.iter().try_for_each(|d| log.file(d))
+                deeds
+                    .iter()
+                    .try_for_each(|d| log.file(d))
+                    .and_then(|()| flood.map_or(Ok(()), |f| log.add(&Line::Flood(&f))))
             } else {
                 lock().add(&Line::Did(&e))
             };

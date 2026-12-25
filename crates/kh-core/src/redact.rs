@@ -725,6 +725,67 @@ mod tests {
                 "/usr/bin/htpasswd -nb sam [redacted]",
             ),
             ("htpasswd -c f sam", "htpasswd -c f sam"),
+            (
+                "openssl enc -aes-256-cbc -pbkdf2 -k pw -in f",
+                "openssl enc -aes-256-cbc -pbkdf2 -k [redacted] -in f",
+            ),
+            (
+                "openssl pkcs12 -in f -passin pass:pw -passout pass:pw",
+                "openssl pkcs12 -in f -passin [redacted] -passout [redacted]",
+            ),
+            (
+                "openssl passwd -6 pw",
+                "openssl passwd [redacted] [redacted]",
+            ),
+            ("openssl x509 -in f -text", "openssl x509 -in f -text"),
+            (
+                "aws configure set aws_secret_access_key pw",
+                "aws configure set aws_secret_access_key [redacted]",
+            ),
+            (
+                "aws --profile x configure set profile.x.aws_session_token pw",
+                "aws --profile x configure set profile.x.aws_session_token [redacted]",
+            ),
+            (
+                "aws configure set region eu-west-1",
+                "aws configure set region eu-west-1",
+            ),
+            ("vault login pw", "vault login [redacted]"),
+            (
+                "bao login -method=userpass username=sam password=pw",
+                "bao login -method=userpass username=sam password=[redacted]",
+            ),
+            ("sudo vault login -", "sudo vault login -"),
+            (
+                "vault kv put kv/db user=pw file=@f",
+                "vault kv put kv/db user=[redacted] file=@f",
+            ),
+            ("vault kv get kv/db", "vault kv get kv/db"),
+            (
+                "rabbitmqctl -n x add_user sam pw",
+                "rabbitmqctl -n x add_user sam [redacted]",
+            ),
+            (
+                "rabbitmqctl change_password sam pw",
+                "rabbitmqctl change_password sam [redacted]",
+            ),
+            (
+                "rabbitmqctl -p /v list_queues name",
+                "rabbitmqctl -p /v list_queues name",
+            ),
+            (
+                "nmcli device wifi connect home password pw ifname w0",
+                "nmcli device wifi connect home password [redacted] ifname w0",
+            ),
+            (
+                "nmcli c modify home wifi-sec.psk pw",
+                "nmcli c modify home wifi-sec.psk [redacted]",
+            ),
+            (
+                "docker run x vault login pw",
+                "docker run x vault login [redacted]",
+            ),
+            ("mysql -h vault -ppw db", "mysql -h vault -p[redacted] db"),
         ] {
             let words: Vec<&str> = a.split(' ').collect();
             assert_eq!(args(&words), want.replace(' ', " | "));
@@ -827,6 +888,12 @@ mod tests {
             "-",
             "redis-cli ",
             "-a",
+            "<(",
+            "> f",
+            "< f",
+            "cat f",
+            "vault login ",
+            "nmcli password ",
         ];
         let mut n = 7_u32;
         for _ in 0..20_000 {
@@ -919,8 +986,30 @@ mod tests {
             ),
             (
                 "openssl enc -pass pass:pw -in f",
-                "openssl enc -p[redacted] pass: [redacted] -in f",
+                "openssl enc -pass [redacted] -in f",
             ),
+            (
+                "sudo -S id < <(echo 'p w') && ls",
+                "sudo -S id < <(echo [redacted]) && ls",
+            ),
+            (
+                "ssh h 'chpasswd < <(printf \"sam:%s\" $(echo pw))'; ls",
+                "ssh h 'chpasswd < <(printf [redacted])'; ls",
+            ),
+            ("diff <(echo a) <(echo b)", "diff <(echo a) <(echo b)"),
+            (
+                "echo 'root:p;w' > f; chpasswd < f",
+                "echo [redacted] > f; chpasswd < f",
+            ),
+            (
+                "echo root:pw >\"/tmp/f\"\necho hi > g\nsudo chpasswd </tmp/f",
+                "echo [redacted] >\"/tmp/f\"\necho hi > g\nsudo chpasswd </tmp/f",
+            ),
+            (
+                "ssh h \"printf 'sam:pw' | sudo tee f; cat f | sudo chpasswd\"",
+                "ssh h \"printf [redacted] | sudo tee f; cat f | sudo chpasswd\"",
+            ),
+            ("echo a > f; sort < f", "echo a > f; sort < f"),
             (
                 "echo a | grep passwd | tee /etc/passwd",
                 "echo a | grep passwd | tee /etc/passwd",

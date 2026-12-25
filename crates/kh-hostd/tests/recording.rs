@@ -214,6 +214,39 @@ fn refused_tries(r: &Recorder, files: &Files) {
     files.unwatch(doc.id).unwrap();
 }
 
+/// Very many refused tries, none of them in the lent folder.
+fn a_flood(r: &Recorder, files: &Files) {
+    let site = tempfile::Builder::new()
+        .prefix("kh-lent-")
+        .tempdir_in("/srv")
+        .unwrap();
+    let doc = lent(site.path(), 5);
+    let top = open_real(&doc.path).unwrap();
+    files.watch(&doc, &top).unwrap();
+    // The shell opens the file itself, so this starts no programs.
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            "i=0; while [ $i -lt 12000 ]; do { read -r x < /etc/shadow; } 2> /dev/null; i=$((i + 1)); done",
+        ])
+        .uid(AGENT.1)
+        .gid(AGENT.1)
+        .status()
+        .unwrap();
+    files.settle(doc.id).unwrap();
+    r.settle().unwrap();
+    let mut floods = Vec::new();
+    while let Some(b) = r.unsent(host(1)).unwrap() {
+        b.check().unwrap();
+        r.delivered(host(1), b.number).unwrap();
+        floods.extend(b.floods);
+    }
+    assert_eq!(floods.len(), 1, "{floods:?}");
+    assert_eq!(floods[0].loan, doc.id);
+    assert!(floods[0].tries >= 10_000, "{floods:?}");
+    files.unwatch(doc.id).unwrap();
+}
+
 fn in_a_lent_folder(r: &Recorder, files: &Files, log: &Path) {
     use FileAction::{Created, Deleted, Read, Renamed, Rights, Written};
     let site = tempfile::Builder::new()
@@ -545,6 +578,9 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     r.delivered(host(1), batch.number).unwrap();
     assert_eq!(r.unsent(host(1)).unwrap(), None);
 
+    // Before the others, which start thousands of programs. Those look for libraries where `cargo test` tells them to,
+    // and that can be a folder closed to the account.
+    a_flood(&r, &files);
     in_a_lent_folder(&r, &files, &places.log);
     refused_tries(&r, &files);
 

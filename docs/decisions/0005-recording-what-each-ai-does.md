@@ -123,6 +123,14 @@ only what was in a folder that is lent to it. The rest is dropped at once and wr
 The numbers of what is left out come from the code that lends, before and after it opens the folder. A program can make
 thousands of other lines, so in each batch and in Keyholder's daily room, some room is kept for tries of left-out files.
 
+**A flood of them** can't make the helper lose records, but it can fill `auditd`'s own log, which usually holds 40 MB and
+drops the oldest. About 45,000 refused opens are enough for that, and a program can make 24,000 a second. So an AI could
+push out what the log says about others. The helper counts every refused open of an account that has a lent folder, forgets
+1,000 of them a minute, and speaks of a flood once 10,000 are left. A search through a whole system makes a few thousand
+at once, which is below that. Keyholder then writes `activity.flooded`, shows it on the timeline and alerts the owner, at
+most once an hour for each loan. This tells the owner; it doesn't keep the older entries. For that, the owner gives
+`auditd` more room or sends its log elsewhere (`docs/root-helper.md`).
+
 ## What is kept where
 
 | | On the machine, root only | In Keyholder |
@@ -259,7 +267,7 @@ runs, folder loans, commands, file actions, and gaps in the recording. It can be
 | Thing | Names |
 | --- | --- |
 | Migrations | 0060 recording state of a machine, 0061 batches and their commands, 0062 file actions, 0064 another account's login, 0065 the owner's signatures for a machine, 0066 refused tries |
-| Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown`, `activity.left_out_tried` |
+| Events | `activity.recorded`, `activity.refused`, `activity.stopped`, `activity.resumed`, `activity.gap_seen`, `activity.shown`, `activity.left_out_tried`, `activity.flooded` |
 | Step-ups | `activity.gap_seen`, `activity.show` |
 | Host API | `recording` in `POST /api/v1/root/report` (state), `POST /api/v1/root/activity` (one batch), `GET /api/v1/root/activity/orders` and `POST /api/v1/root/activity/orders/{id}` (what the owner signed, and the answer). All only with the machine's `khh_` token |
 
@@ -289,7 +297,8 @@ still need to read every file in lent folders, so it would add a boundary with l
   30 seconds at most, and what was done in a lent folder in that time shows in the next walk, but reads may not.
 - **Secrets of an unknown shape in arguments** reach Keyholder's database and its backups.
 - **`auditd`'s own copy.** `/var/log/audit` holds every argument with nothing removed, and its permissions are the
-  owner's. It must stay readable by root only. `kh-hostd doctor` warns if the account can read it.
+  owner's. It must stay readable by root only. `kh-hostd doctor` warns if the account can read it. An AI can push older
+  entries out of it by doing very much, and slowly enough that no alert says so.
 - **Root on the machine** can change or stop all of it. So can an approved root command. What was already sent to
   Keyholder stays.
 - **A break-in at the helper's network process, or at Keyholder**, can drop or invent summaries. The machine's record

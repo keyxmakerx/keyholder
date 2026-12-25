@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the browser tests with a throwaway OpenBao 2.7.2 dev server, laid out by
+# Runs the browser tests with a throwaway OpenBao 2.7.3 dev server, laid out by
 # deploy/openbao/setup.sh, so lending.spec.mjs can approve and take back real loans, and a second, uninitialised
 # OpenBao that first-run.spec.mjs sets up from the wizard. Without this wrapper both files skip themselves.
 #
@@ -13,7 +13,7 @@ work=$(mktemp -d)
 name=kh-e2e-openbao
 port=18210
 root=root
-OPENBAO=openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f
+OPENBAO=openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
 
 cleanup() {
   [[ "${KEEP:-}" == 1 ]] && return

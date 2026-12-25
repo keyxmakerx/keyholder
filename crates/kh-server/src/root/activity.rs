@@ -20,8 +20,8 @@ const KEEP_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const MOST_A_DAY: i64 = 10_000;
 /// How many more a loan's left-out files may take, so that nothing else can crowd them out.
 const FOR_LEFT_OUT: i64 = 1000;
-/// The least time between two alerts about left-out files of one loan.
-const LEFT_OUT_MS: i64 = 60 * 60 * 1000;
+/// The least time between two alerts of one kind about one loan.
+const LOAN_QUIET_MS: i64 = 60 * 60 * 1000;
 /// How many rows a whole machine may take in a day.
 const MOST_OF_A_MACHINE: i64 = 100_000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -107,6 +107,8 @@ pub(super) enum Taken {
     Yes {
         /// Whether the owner should hear that a left-out file was tried.
         left_out: bool,
+        /// Whether the owner should hear that an AI floods the machine's audit log.
+        flooded: bool,
     },
     /// Its number doesn't follow, or belongs to another batch.
     No {
@@ -159,7 +161,10 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         .fetch_optional(tx.conn())
         .await?;
         if known.is_some_and(|k| k == sha256) {
-            return Ok(Taken::Yes { left_out: false });
+            return Ok(Taken::Yes {
+                left_out: false,
+                flooded: false,
+            });
         }
         let told: Option<Option<i64>> =
             sqlx::query_scalar("SELECT refused_alerted_at FROM host_recording WHERE host_id = ?")
@@ -190,7 +195,16 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         return Ok(Taken::No { tell });
     }
     // Before some rows may fall out.
-    let left_out = left_out(&mut tx, &id, b, now).await?;
+    let mut tried: BTreeMap<String, u64> = BTreeMap::new();
+    for f in &b.files {
+        if f.refused == Some(Refused::LeftOut) {
+            *tried.entry(f.loan.to_string()).or_default() += u64::from(f.times);
+        }
+    }
+    let floods = b.floods.iter().map(|f| (f.loan.to_string(), f.tries));
+    let from = (id.as_str(), b.number);
+    let left_out = tell_of(&mut tx, from, "activity.left_out_tried", tried, now).await?;
+    let flooded = tell_of(&mut tx, from, "activity.flooded", floods.collect(), now).await?;
     let mut b = b.clone();
     fit_the_day(&mut tx, &id, &mut b, now).await?;
     let b = &b;
@@ -257,35 +271,37 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     ))
     .await?;
     tx.commit().await?;
-    Ok(Taken::Yes { left_out })
+    Ok(Taken::Yes { left_out, flooded })
 }
 
-/// Writes an event for each loan of which a left-out file was tried, at most one an hour. Returns whether there was one.
-async fn left_out(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<bool> {
-    let mut loans: BTreeMap<String, u64> = BTreeMap::new();
-    for f in &b.files {
-        if f.refused == Some(Refused::LeftOut) {
-            *loans.entry(f.loan.to_string()).or_default() += u64::from(f.times);
-        }
-    }
+/// Writes an event of this kind for each of these loans, with how often it was tried, at most one an hour. Returns whether
+/// there was one.
+async fn tell_of(
+    tx: &mut WriteTx,
+    (host, batch): (&str, u64),
+    kind: &'static str,
+    loans: BTreeMap<String, u64>,
+    now: i64,
+) -> AppResult<bool> {
     let mut tell = false;
     for (loan, times) in loans {
         let new: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM folder_requests WHERE id = ?1 AND host_id = ?2)
-                AND NOT EXISTS (SELECT 1 FROM events WHERE subject = ?1 AND kind = 'activity.left_out_tried' AND at_ms > ?3)",
+                AND NOT EXISTS (SELECT 1 FROM events WHERE subject = ?1 AND kind = ?4 AND at_ms > ?3)",
         )
         .bind(&loan)
         .bind(host)
-        .bind(now - LEFT_OUT_MS)
+        .bind(now - LOAN_QUIET_MS)
+        .bind(kind)
         .fetch_one(tx.conn())
         .await?;
         if new {
             // Which files stays out of the log, since events stay for good.
             tx.append_event(ev(
-                "activity.left_out_tried",
+                kind,
                 Actor::System,
                 Some(loan),
-                json!({ "host": host, "batch": b.number, "times": times }),
+                json!({ "host": host, "batch": batch, "times": times }),
             ))
             .await?;
             tell = true;
@@ -302,6 +318,18 @@ pub(super) fn tell_left_out(app: &AppState) {
         "In a folder that you lent, an AI tried to open a file that was left out because it looks like a secret. It didn't \
          get it. A search through the whole folder does that too, so it doesn't have to mean anything. Open the AI's page \
          under Identities and then what it did, to see which file and which program.",
+    );
+}
+
+/// Tells the owner that an AI makes so many refused tries that others' records may be lost.
+pub(super) fn tell_flooded(app: &AppState) {
+    alert(
+        app,
+        "Keyholder: an AI floods a machine's audit log",
+        "An AI that you lent a folder to makes very many tries to open files that it may not open. Keyholder's own record \
+         stays whole, but the machine's audit log in /var/log/audit has little room, so older entries there, also about \
+         others, may be gone soon. If you don't know why it does that, take the folder back and pause the AI. What the AI did, on its \
+         page under AI identities, says which machine it is.",
     );
 }
 

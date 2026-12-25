@@ -360,6 +360,17 @@ impl Touched {
     }
 }
 
+/// An account that a folder is lent to made so many refused tries that they could push others' records out of the
+/// machine's audit log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flood {
+    /// The loan.
+    pub loan: FolderLoanId,
+    /// How many tries there were, in the lent folder and anywhere else.
+    pub tries: u64,
+}
+
 /// What the accounts of one machine did in about a minute.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -378,6 +389,9 @@ pub struct Batch {
     pub files: Vec<Touched>,
     /// How many more of those there were than fit.
     pub more_files: u64,
+    /// The loans whose account made very many refused tries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floods: Vec<Flood>,
     /// The SHA-256 of the machine's full record for it, in hex. That record starts with a random number, so nothing in
     /// it can be guessed from this.
     pub record_sha256: String,
@@ -419,8 +433,14 @@ impl Batch {
             "the count is out of range",
         )?;
         bad(
-            self.ran.len() <= MAX_ROWS && self.files.len() <= MAX_ROWS,
+            self.ran.len() <= MAX_ROWS
+                && self.files.len() <= MAX_ROWS
+                && self.floods.len() <= MAX_ROWS,
             "there are too many rows",
+        )?;
+        bad(
+            self.floods.iter().all(|f| (1..=LAST_MS).contains(&f.tries)),
+            "a row is out of range",
         )?;
         bad(
             self.record_sha256.len() == 64
@@ -584,6 +604,7 @@ mod tests {
             more: 0,
             files: Vec::new(),
             more_files: 0,
+            floods: Vec::new(),
             record_sha256: "0a".repeat(32),
         }
     }
@@ -633,6 +654,12 @@ mod tests {
         change(|b| b.to = u64::MAX);
         change(|b| b.record_sha256 = "0A".repeat(32));
         change(|b| b.ran[0].times = 0);
+        change(|b| {
+            b.floods = vec![Flood {
+                loan: FolderLoanId::from_parts(1, [1; 10]).unwrap(),
+                tries: 0,
+            }];
+        });
         change(|b| b.ran[0].line = "a\nb".to_owned());
         change(|b| b.ran[0].line = "x".repeat(MAX_LINE + 1));
         change(|b| b.ran[0].account.clear());

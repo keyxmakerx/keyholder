@@ -92,6 +92,7 @@ fuzz_target!(|data: (Vec<(u16, Vec<u8>)>, Vec<String>)| {
             })
             .collect(),
         more_files: 0,
+        floods: Vec::new(),
         record_sha256: "00".repeat(32),
     };
     batch.check().expect("a batch that Keyholder takes");

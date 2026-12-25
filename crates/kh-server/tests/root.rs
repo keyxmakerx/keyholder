@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use kh_core::activity::{Batch, FileAction, Ran, Refused, Touched};
+use kh_core::activity::{Batch, FileAction, Flood, Ran, Refused, Touched};
 use kh_core::id::{IdentityId, SshVisitId};
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::Terms;
@@ -748,6 +748,7 @@ fn batch(number: u64, ran: &[Ran]) -> Batch {
         more: 3,
         files: Vec::new(),
         more_files: 0,
+        floods: Vec::new(),
         record_sha256: "0a".repeat(32),
     }
 }
@@ -1415,8 +1416,15 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
     at(&page, "Tried to read a file, and was refused");
     // The owner hears of it once an hour for each loan, however often it is tried.
     assert_eq!(w.events("activity.left_out_tried").await, 1);
+    assert_eq!(w.events("activity.flooded").await, 0);
     b.number = 2;
     b.files = vec![tried(".env", Refused::LeftOut)];
+    let flood = |loan| Flood {
+        loan,
+        tries: 10_000,
+    };
+    let of_no_loan = kh_core::id::FolderLoanId::from_parts(7, [7; 10]).unwrap();
+    b.floods = vec![flood(doc.id), flood(of_no_loan)];
     let again = serde_json::to_value(&b).unwrap();
     m.api
         .post("/api/v1/root/activity", &again)
@@ -1425,6 +1433,21 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         .ok_json()
         .unwrap();
     assert_eq!(w.events("activity.left_out_tried").await, 1);
+    // So it is with a flood.
+    assert_eq!(w.events("activity.flooded").await, 1);
+    let page = w.page(&format!("/identities/{}/timeline", w.bot)).await;
+    at(
+        &page,
+        "Flooded the machine&#39;s audit log with refused tries to open files, 10000 within a minute or so",
+    );
+    b.number = 3;
+    m.api
+        .post("/api/v1/root/activity", &serde_json::to_value(&b).unwrap())
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(w.events("activity.flooded").await, 1);
     for sql in [
         "DELETE FROM activity_files",
         "UPDATE activity_files SET path = ''",
