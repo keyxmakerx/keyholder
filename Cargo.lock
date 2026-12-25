@@ -1867,6 +1867,7 @@ name = "kh-core"
 version = "0.2.0-beta.3"
 dependencies = [
  "base64 0.22.1",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -2025,6 +2026,7 @@ dependencies = [
  "p256",
  "rand 0.9.5",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_cbor_2",
@@ -2053,6 +2055,7 @@ name = "kh-store"
 version = "0.2.0-beta.3"
 dependencies = [
  "kh-core",
+ "rustix",
  "serde_json",
  "sha2",
  "sqlx",

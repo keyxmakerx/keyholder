@@ -32,6 +32,7 @@ kh-proof = { version = "0.2.0-beta.3", path = "../kh-proof" }
 kh-store = { version = "0.2.0-beta.3", path = "../kh-store" }
 kh-vault = { version = "0.2.0-beta.3", path = "../kh-vault" }
 rand = "0.9"
+rustix = { version = "1.1.6", features = ["process"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }

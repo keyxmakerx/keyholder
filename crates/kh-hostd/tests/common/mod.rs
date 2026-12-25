@@ -111,6 +111,8 @@ pub fn root() -> bool {
         yes || std::env::var_os("KH_TEST_ROOT").is_none(),
         "KH_TEST_ROOT is set, but this isn't root"
     );
+    // As the service does at its start.
+    kh_core::quiet::no_dumps_of_its_own().unwrap();
     if !yes {
         println!("not run: this test needs root");
     }

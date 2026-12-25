@@ -10,6 +10,8 @@ fn main() -> ExitCode {
         if rustix::process::geteuid().is_root() {
             return Err(std::io::Error::other("this must not run as root"));
         }
+        // It holds this machine's token for Keyholder.
+        kh_core::quiet::no_dumps()?;
         let socket = std::io::stdin().as_fd().try_clone_to_owned()?;
         kh_hostd_net::serve(UnixStream::from(socket))
     };

@@ -13,9 +13,12 @@
 //! Spec: sections 4.6 and 6.1. Encoding of the chain: `docs/event-chain.md`.
 
 mod error;
+mod file;
 pub mod rows;
 
 pub use error::StoreError;
+
+use file::OpenFiles;
 
 use kh_core::event::{Actor, Anchor, ChainRecord, EventHash, EventKind, Head, Verifier};
 use sqlx::sqlite::{
@@ -24,6 +27,7 @@ use sqlx::sqlite::{
 };
 use sqlx::{Row, Sqlite, Transaction};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The id of the one identity that nobody can be. It holds the loans that deliveries read with (decision 0007), so no
@@ -40,6 +44,8 @@ pub const MAX_EVENT_DATA: usize = 16 * 1024;
 #[derive(Debug, Clone)]
 pub struct Store {
     pool: SqlitePool,
+    /// `None` in memory.
+    files: Option<Arc<OpenFiles>>,
 }
 
 impl Store {
@@ -53,7 +59,7 @@ impl Store {
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true);
-        Self::with_options(opts, 8).await
+        Self::with_options(opts, 8, Some(path)).await
     }
 
     /// An in-memory database, for tests. It lives as long as the store.
@@ -64,10 +70,16 @@ impl Store {
     pub async fn open_in_memory() -> Result<Self, StoreError> {
         let opts = SqliteConnectOptions::new().in_memory(true);
         // One connection, so every query sees the same in-memory database.
-        Self::with_options(opts, 1).await
+        Self::with_options(opts, 1, None).await
     }
 
-    async fn with_options(opts: SqliteConnectOptions, max: u32) -> Result<Self, StoreError> {
+    async fn with_options(
+        opts: SqliteConnectOptions,
+        max: u32,
+        path: Option<&Path>,
+    ) -> Result<Self, StoreError> {
+        let opened: Arc<OnceLock<Arc<OpenFiles>>> = Arc::default();
+        let first = opened.clone();
         let opts = opts
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
@@ -80,13 +92,45 @@ impl Store {
             // An in-memory database disappears with its last connection.
             .idle_timeout(None)
             .max_lifetime(None)
+            // The pool opens more connections later, by path. One to another file would split the writes over two.
+            .after_connect(move |_, _| {
+                let same = first.get().is_none_or(|f| f.are_in_place());
+                Box::pin(async move {
+                    same.then_some(())
+                        .ok_or_else(|| sqlx::Error::Io(std::io::Error::other(StoreError::Replaced)))
+                })
+            })
             // No `min_connections`: sqlx keeps it from a background task, which can race with this
             // first connection. Two of them switching a new file to WAL fail at once with
             // "database is locked", whatever the busy timeout.
             .connect_with(opts)
             .await?;
+        let files = match path {
+            Some(p) => {
+                let f = Arc::new(OpenFiles::of(p).map_err(sqlx::Error::Io)?);
+                Some(opened.get_or_init(|| f).clone())
+            }
+            None => None,
+        };
         MIGRATOR.run(&pool).await?;
-        Ok(Self { pool })
+        if let Some(f) = &files {
+            f.add_beside().map_err(sqlx::Error::Io)?;
+        }
+        Ok(Self { pool, files })
+    }
+
+    /// Checks that the database file, its write-ahead log and the log's index are still the ones that were opened. After
+    /// one was deleted or replaced, SQLite would go on with the old one, and what it writes would be gone at the next
+    /// start.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Replaced`] if it isn't.
+    pub fn check_file(&self) -> Result<(), StoreError> {
+        match &self.files {
+            Some(f) if !f.are_in_place() => Err(StoreError::Replaced),
+            _ => Ok(()),
+        }
     }
 
     /// The connection pool, for reads.
@@ -99,9 +143,12 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Fails if the database is busy for longer than the busy timeout.
+    /// Fails if the database is busy for longer than the busy timeout, or its file was deleted or replaced.
     pub async fn begin_write(&self) -> Result<WriteTx, StoreError> {
+        // Before, because the pool would try for 30 seconds to open a connection. After, because it can take a while.
+        self.check_file()?;
         let tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.check_file()?;
         Ok(WriteTx { tx })
     }
 

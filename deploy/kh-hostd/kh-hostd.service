@@ -16,6 +16,9 @@ RestartSec=5
 Delegate=yes
 # A run that uses too much memory is ended alone, and not the service with it.
 OOMPolicy=continue
+# No crash dumps: the helper has this machine's keys in memory. Only the soft limit, so that a command you approved can
+# still raise its own.
+LimitCORE=0:infinity
 # There are no ProtectSystem= and such here on purpose. Approved commands run under this service and would inherit
 # them, so a command that you approved would fail in ways that nobody expects.
 
