@@ -89,6 +89,10 @@ delivery stands. If one becomes true later, the value is removed and the owner i
 
 - The service runs as the AI's account, one of its subuid ranges, or with a group that an AI's account is in. The same
   goes for its processes, if it runs now: a unit can say one user and its program become another.
+- **The service shares its user.** It needs one of its own: another unit that systemd has loaded names the same user, also
+  one that doesn't run now, or a process of that user is outside the service's cgroup, such as a login or a cron job. For a
+  file, the same goes for its reader: nothing else may run as that user, or with that group. The answer names the unit or
+  the process. A service that runs as root is left out, since root reads everything.
 - The service has `DynamicUser=`. Its user changes and could be one of the AI's, and the helper couldn't tell its reads
   from others'. A unit that starts its program with `sudo`, `su` or the like is refused for the same reason.
 - **The AI can change what the service does at start**: it can write the unit file or a drop-in, or the folder where one

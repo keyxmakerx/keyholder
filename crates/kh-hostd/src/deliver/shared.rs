@@ -64,7 +64,7 @@ impl Alone<'_> {
         // Most units have one of a few users.
         let mut known = BTreeMap::<String, bool>::new();
         let mut any = false;
-        for unit in s.run(&args)?.split("\n\n") {
+        for unit in s.run(&s.systemctl, &args)?.split("\n\n") {
             let has = parse(unit);
             let of = |n: &str| {
                 has.get(n)
