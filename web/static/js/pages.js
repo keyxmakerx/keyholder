@@ -559,9 +559,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // The card for a folder: the passkey call, with the minutes the owner gives.
-  if (page === "folder" && $("approve-folder")) {
-    const btn = $("approve-folder");
+  // The cards for a folder and for SSH access: the passkey call, with the minutes the owner gives.
+  for (const [kind, action] of [["folder", "grant.approve"], ["visit", "ssh.approve"]]) {
+    const btn = $(`approve-${kind}`);
+    if (page !== kind || !btn) continue;
     btn.addEventListener("click", async () => {
       KH.clearError();
       busy(btn, true);
@@ -571,7 +572,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (field.value === "" || !Number.isInteger(minutes) || minutes < 1 || minutes > Number(field.max)) {
           throw new Error(`Give a whole number of minutes from 1 to ${field.max}.`);
         }
-        await stepUp("grant.approve", btn.dataset.folder, { minutes }, { box: "folder-terms", list: "folder-terms-list" });
+        await stepUp(action, btn.dataset[kind], { minutes }, { box: `${kind}-terms`, list: `${kind}-terms-list` });
         window.location.reload();
       } catch (e) {
         KH.showError(e);
@@ -686,6 +687,17 @@ document.addEventListener("DOMContentLoaded", () => {
         syncInput(row);
         f(row, "kind").addEventListener("change", () => syncInput(row));
       }
+      if (row.dataset.row === "grant") {
+        // The key goes with the AI: the one it showed Keyholder last is filled in, for the owner to compare.
+        const known = () => f(row, "identity").selectedOptions[0]?.dataset.sshKey ?? "";
+        f(row, "ssh").addEventListener("change", (ev) => {
+          f(row, "ssh-parts").hidden = !ev.target.checked;
+          if (ev.target.checked && f(row, "ssh-key").value === "") f(row, "ssh-key").value = known();
+        });
+        f(row, "identity").addEventListener("change", () => {
+          f(row, "ssh-key").value = f(row, "ssh").checked ? known() : "";
+        });
+      }
       if (row.dataset.row === "task") {
         const name = f(row, "name");
         name.dataset.was = taskName(row);
@@ -772,10 +784,13 @@ document.addEventListener("DOMContentLoaded", () => {
           one_off: f(g, "one-off").checked,
           folders,
         };
-        // The form has no fields for an SSH entry yet, so it goes back as it came. Its key belongs to one AI and opens
-        // one account, so it doesn't move to another.
-        const { ssh, sshAccount, sshIdentity } = g.dataset;
-        if (ssh && account === sshAccount && identity === sshIdentity) grant.ssh = JSON.parse(ssh);
+        if (f(g, "ssh").checked) {
+          grant.ssh = {
+            key: f(g, "ssh-key").value.trim(),
+            max_minutes: whole(f(g, "ssh-minutes"), "The minutes for SSH"),
+            from: lines(f(g, "ssh-from")).map((l) => l.trim()),
+          };
+        }
         put(rules.accounts, account, grant, "account");
       }
       return rules;
@@ -816,8 +831,6 @@ document.addEventListener("DOMContentLoaded", () => {
           li.append(make("code", l));
           return li;
         }));
-        $("ssh-kept").replaceChildren(...r.ssh_kept.map((a) =>
-          make("p", `SSH entry for ${a} kept. This page can't change it yet. Removing the account here takes it away.`)));
         for (const t of r.tasks) {
           ask(`${t.name}: does ${t.command} run or install anything the AI can change?`,
             [...t.warnings, "Think of scripts, settings and folders its account can write to. If it can change one, it can become root with this task."],
@@ -830,6 +843,11 @@ document.addEventListener("DOMContentLoaded", () => {
           ask(`${w.account} may ask to change ${w.path}.`,
             ["If you, a service or a schedule starts a program or script from there, the AI decides what it does."],
             "I know what is started from there");
+        }
+        for (const k of r.ssh_keys) {
+          ask(`${k.identity} may ask to log in as ${k.account}, with the key ${k.fingerprint}.`,
+            ["Run kh ssh key on the AI's machine and compare. With another key, someone else could log in when you approve."],
+            "It shows the same there");
         }
         $("widens").hidden = !r.widens;
         $("rules-terms").hidden = true;

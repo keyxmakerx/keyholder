@@ -168,7 +168,7 @@ impl StepUpAction for PasskeyRemove {
                     .bind(&id)
                     .fetch_optional(tx.conn())
                     .await?;
-            let (keys, folders) = removed::ids(tx.conn(), &ctx.person, Some(&id)).await?;
+            let out = removed::ids(tx.conn(), &ctx.person, Some(&id)).await?;
             if !people::delete_passkey(tx.conn(), &ctx.person, &id).await? {
                 return Err(AppError::NotFound);
             }
@@ -188,12 +188,13 @@ impl StepUpAction for PasskeyRemove {
                 json!({
                     "proof": proof_id,
                     "sessions_ended": ended,
-                    "loans_out": keys.len(),
-                    "folders_out": folders.len(),
+                    "loans_out": out.keys.len(),
+                    "folders_out": out.folders.len(),
+                    "visits_out": out.visits.len(),
                 }),
             ))
             .await?;
-            let out = keys.len() + folders.len();
+            let out = out.keys.len() + out.folders.len() + out.visits.len();
             // Settings lists what is still out.
             let next = if keep.is_some() {
                 "/settings"

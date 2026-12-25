@@ -126,6 +126,41 @@ During a loan, a file can show more rights for its group than it had, and some p
 for that. It is right again afterwards. If you move a file out of the folder during a loan, the AI may still be able to
 open it: `setfacl -b <file>` removes that.
 
+## Letting an AI in over SSH
+
+An AI on another machine can ask to log in to this one for some time. You approve each visit with your passkey. It gets
+no password: it uses a key that it made itself, and this machine takes that key only while the visit is open. It needs
+OpenSSH 9.1 or newer here.
+
+1. Make an account for visits only, and add it with `sudo kh-hostd account add <account>`. **Outside a visit, everything
+   that runs under this account is ended**, so don't use the account that an AI lives in.
+2. On the AI's machine, let the AI run `kh ssh key`. It makes the key and shows its fingerprint.
+3. In this machine's rules in Keyholder, add the account and tick **May ask to log in over SSH**. The AI's key is filled
+   in. Set the longest time, and the addresses it may come from if they don't change. Compare the fingerprint with what
+   `kh ssh key` shows, not with what the AI tells you.
+4. Here, run `sudo kh-hostd policy accept`, and compare the fingerprint again.
+5. Here, run `sudo kh-hostd ssh setup`. It changes the SSH server's settings for this account only, and checks that
+   everyone else can log in as before.
+
+The AI then asks and works like this, on its own machine:
+
+```sh
+kh ssh web --for 30m --why 'Find out why the site is slow' -- uptime
+kh ssh web -- 'df -h | head'      # again, in the same visit
+kh ssh done s_…
+```
+
+`web` is the machine's name in Keyholder. If that name doesn't lead to it, add `--at` with its address the first time. The
+connection goes straight to this machine, so port 22, or the one you use, has to be open for the AI's machine.
+
+A visit ends when its time is up, when the AI is done, or with **Take back** on the Now page. Then nobody gets in, and all
+programs of the account are ended. It also ends if you change the rules for it, if recording stops, or if this machine can't
+reach Keyholder for 5 minutes.
+
+**Before you approve, know this:** the AI can do anything there that the account can, not just what it says. Count every
+file that the account can read as seen. The timeline shows the programs it started, not what a script did inside. At each login,
+many systems start a few programs as root themselves, such as those in `/etc/update-motd.d`. They are listed too.
+
 ## What is recorded
 
 For every account that you added, each program it starts is recorded with its arguments, and so is each program that an
@@ -262,8 +297,7 @@ says why. If the folder was moved or replaced, put it back at its path, and the 
 
 ### Someone can't log in over SSH after `kh-hostd ssh setup`
 
-`sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. Keyholder has
-no page for approving a visit yet, so there is no need to run it now. It writes one file, for those accounts only, and puts the old settings back if
+`sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. It writes one file, for those accounts only, and puts the old settings back if
 anything changes for anyone else or the server stops answering. Nobody can log in to an account for visits outside a
 visit, and that is on purpose. To take it all away: `sudo kh-hostd ssh remove`. If that doesn't work, by hand:
 

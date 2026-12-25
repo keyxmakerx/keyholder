@@ -59,6 +59,24 @@
         {% endif %}
       </li>
       {% endfor %}
+      {% for v in still_out.visits %}
+      <li class="kh-keytag" data-visit="{{ v.id }}">
+        <div class="kh-keytag__body">
+          <a class="kh-keytag__key" href="/visits/{{ v.id }}">{{ v.place }}</a>
+          <span class="kh-keytag__who">{{ v.who }} · SSH access</span>
+          <span class="kh-keytag__who">{{ v.state }}</span>
+          <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ v.why }}”</span>
+        </div>
+        {% if v.take_back %}
+        <div class="kh-keytag__foot">
+          <form method="post" action="/visits/{{ v.id }}/take-back">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="from" value="settings">
+            <button class="kh-btn kh-btn--small" type="submit">Take back<span class="kh-visually-hidden"> {{ v.place }} from {{ v.who }}</span></button>
+          </form>
+        </div>
+        {% endif %}
+      </li>
+      {% endfor %}
     </ul>
   </div>
   {% endif %}
