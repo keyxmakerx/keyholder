@@ -7,6 +7,7 @@ use crate::folders::walk::Pin;
 use crate::program::{hash, hex};
 use crate::records::{self, Approval};
 use kh_core::id::{FolderLoanId, HostId};
+use kh_core::root::delivery::{DELIVERY_APPROVE_ACTION, DeliveryDoc, DeliveryError};
 use kh_core::root::folder::{FolderDoc, FolderError};
 use kh_core::root::ssh::SSH_APPROVE_ACTION;
 use kh_core::root::{PolicyError, RunDoc, RunError, Section, VisitDoc, VisitError};
@@ -56,6 +57,9 @@ pub enum TrustError {
     /// The visit isn't allowed.
     #[error(transparent)]
     Visit(#[from] VisitError),
+    /// The delivery document doesn't fit the policy.
+    #[error(transparent)]
+    Delivery(#[from] DeliveryError),
     /// Someone else's account has this name now, or it was never added.
     #[error("the account {0:?} was not added at this machine's console")]
     Account(String),
@@ -118,6 +122,19 @@ pub struct Trust {
     /// Which real folder each path on the owner's lists was when the console accepted it.
     #[serde(default)]
     folders: BTreeMap<String, Pin>,
+    /// The broker that the owner accepted at the console. This machine's token goes nowhere else but to Keyholder.
+    #[serde(default)]
+    broker: Option<String>,
+}
+
+/// An address of `https` with a host, maybe a port, and nothing else.
+#[must_use]
+pub fn plain_https(origin: &str) -> Option<Url> {
+    let u = Url::parse(origin).ok()?;
+    let plain = u.scheme() == "https"
+        && u.host_str().is_some()
+        && u.origin().ascii_serialization() == origin.trim_end_matches('/');
+    plain.then_some(u)
 }
 
 fn nonce(text: &str) -> Result<[u8; 32], TrustError> {
@@ -160,6 +177,7 @@ impl Trust {
             pending: None,
             pending_keys: Vec::new(),
             folders: BTreeMap::new(),
+            broker: None,
         })
     }
 
@@ -173,6 +191,17 @@ impl Trust {
     #[must_use]
     pub const fn accepted_serial(&self) -> u64 {
         self.accepted
+    }
+
+    /// The broker that the owner accepted at the console.
+    #[must_use]
+    pub fn broker(&self) -> Option<&str> {
+        self.broker.as_deref()
+    }
+
+    /// Pins the broker. The owner has just agreed to it at the console.
+    pub fn pin_broker(&mut self, origin: String) {
+        self.broker = Some(origin);
     }
 
     /// What applies now. An account that wasn't added at the console has nothing, whatever the policy says.
@@ -311,6 +340,31 @@ impl Trust {
             .with("person", key.person.to_string())
             .with("folder", doc.text())
             .with("minutes", minutes.to_string());
+        self.signer(&a.passkey, &terms.text(), &a.nonce, &a.assertion)?;
+        Ok(())
+    }
+
+    /// Checks that an owner approved exactly this delivery, and that it still fits the policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns why nothing may be delivered.
+    pub fn check_delivery(&self, doc: &DeliveryDoc, a: &Approval) -> Result<(), TrustError> {
+        if doc.host != self.host {
+            return Err(TrustError::Form);
+        }
+        if self.accounts.get(&doc.account) != Some(&doc.uid) {
+            return Err(TrustError::Account(doc.account.clone()));
+        }
+        doc.check(&self.section())?;
+        let key = self
+            .keys
+            .iter()
+            .find(|k| k.id == a.passkey)
+            .ok_or(TrustError::UnknownKey)?;
+        let terms = Terms::new(DELIVERY_APPROVE_ACTION)
+            .with("person", key.person.to_string())
+            .with("delivery", doc.text());
         self.signer(&a.passkey, &terms.text(), &a.nonce, &a.assertion)?;
         Ok(())
     }

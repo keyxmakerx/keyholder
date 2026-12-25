@@ -126,6 +126,7 @@ impl World {
             program: PathBuf::new(),
             net_program: PathBuf::new(),
             net_ids: None,
+            systemd: None,
             beside_keyholder: true,
         }
     }

@@ -3,6 +3,7 @@
 //! Nothing here writes anything. A delivery is refused when an AI could reach the value anyway, and when that can't be
 //! told.
 
+pub mod keeper;
 mod shared;
 pub mod unit;
 
@@ -10,10 +11,12 @@ use crate::account::{self, gid_of, group_names, tool, uid_of};
 use crate::folders::holders::Uids;
 use crate::folders::survey::{Refusal, check_file_system};
 use crate::paths::{Who, could_change};
+use crate::trust::Trust;
+use kh_core::root::Section;
 use kh_core::root::delivery::{DeliveryRule, Reader, ServiceFact, Target};
 use rustix::fs::{Mode, OFlags};
 use shared::Alone;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -57,6 +60,20 @@ impl Ai {
             uids: Uids::of(account, uid).map_err(|e| no(&e))?,
         }))
     }
+}
+
+/// The accounts of every AI that these rules name or that was added here.
+///
+/// # Errors
+///
+/// One can't be looked up.
+pub fn every_ai(t: &Trust, section: &Section) -> Result<Vec<Ai>, Refusal> {
+    let names: BTreeSet<&String> = section.accounts.keys().chain(t.accounts().keys()).collect();
+    let mut all = Vec::new();
+    for a in names {
+        all.extend(Ai::of(a)?);
+    }
+    Ok(all)
 }
 
 /// What can't be told is refused.
@@ -183,14 +200,24 @@ pub struct Systemd {
     pub systemctl: PathBuf,
     /// The program that is asked for what `systemctl` can't print.
     pub busctl: PathBuf,
-    /// Whether values can be encrypted here, if systemd is new enough.
-    pub creds: bool,
+    /// The program that encrypts values, if it is there. It counts only if systemd is new enough.
+    pub creds: Option<PathBuf>,
+    /// Where the helper puts a drop-in.
+    pub dropins: PathBuf,
     /// Where units lie.
     pub units: Vec<PathBuf>,
     /// Where cgroups lie.
     pub cgroups: PathBuf,
     /// Where credentials are kept.
     pub credstore: PathBuf,
+}
+
+/// There is nothing to deliver to.
+pub(crate) fn no_systemd() -> Refusal {
+    Refusal::new(
+        "no_systemd",
+        "this machine has no systemd, so nothing can be delivered to a service",
+    )
 }
 
 impl Systemd {
@@ -200,16 +227,11 @@ impl Systemd {
     ///
     /// It has none.
     pub fn installed() -> Result<Self, Refusal> {
-        let none = || {
-            Refusal::new(
-                "no_systemd",
-                "this machine has no systemd, so nothing can be delivered to a service",
-            )
-        };
         Ok(Self {
-            systemctl: tool("systemctl").map_err(unclear)?.ok_or_else(none)?,
-            busctl: tool("busctl").map_err(unclear)?.ok_or_else(none)?,
-            creds: tool("systemd-creds").map_err(unclear)?.is_some(),
+            systemctl: tool("systemctl").map_err(unclear)?.ok_or_else(no_systemd)?,
+            busctl: tool("busctl").map_err(unclear)?.ok_or_else(no_systemd)?,
+            creds: tool("systemd-creds").map_err(unclear)?,
+            dropins: PathBuf::from("/etc/systemd/system"),
             units: unit::places(),
             cgroups: PathBuf::from("/sys/fs/cgroup"),
             credstore: PathBuf::from(CREDSTORE),
@@ -245,7 +267,7 @@ impl Systemd {
                     .ok_or_else(|| unclear("the credential store"))?;
                 check_path(a.ais, kept, "where the value is kept")?;
                 unit.check_credential(as_name, kept)?;
-                (self.creds && version >= ENCRYPTED_SINCE, None)
+                (self.creds.is_some() && version >= ENCRYPTED_SINCE, None)
             }
             Target::File { path, reader } => {
                 let id = check_reader(reader, a.ais)?;

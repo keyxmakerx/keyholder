@@ -1902,8 +1902,11 @@ components:
         assertion: { type: string, description: The browser's signed answer, as JSON text. }
     RootPolicy:
       type: object
-      required: [policy, passkeys, trusts]
+      required: [policy, passkeys, trusts, broker]
       properties:
+        broker:
+          type: [string, "null"]
+          description: The broker's origin, as a hint only. A machine asks its owner at the console before it uses a new one. `null` if this Keyholder has no broker.
         policy:
           type: [object, "null"]
           required: [serial, section, proof]

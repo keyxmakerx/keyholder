@@ -6,6 +6,8 @@
 
 mod common;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::{Cgroups, Key, ORIGIN, cgroup_mount, copy, host, root, safe_dir, script};
 use kh_core::activity::Batch;
 use kh_core::id::{FolderLoanId, HostId, IdentityId, KeyId, RootRunId};
@@ -13,12 +15,15 @@ use kh_core::root::folder::FolderDoc;
 use kh_core::root::talk::{
     Ask, LentFolder, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send,
 };
-use kh_core::root::{DeliveryRule, RunDoc, Section, SshRule};
+use kh_core::root::{DeliveryDoc, DeliveryRule, RunDoc, Section, SshRule};
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
+use kh_hostd::deliver::Systemd;
+use kh_hostd::deliver::keeper::Deliveries;
 use kh_hostd::folders::Folders;
 use kh_hostd::folders::keeper::{Keeper, Watch};
 use kh_hostd::folders::walk::{Pin, open_real};
+use kh_hostd::recording::files::Files;
 use kh_hostd::recording::{Ready, Stop};
 use kh_hostd::records::{Records, Report};
 use kh_hostd::run::Runner;
@@ -26,6 +31,7 @@ use kh_hostd::service::{Net, Service};
 use kh_hostd::trust::{Trust, TrustFile};
 use kh_hostd::wire::{Call, FolderReport, NewPolicy, Order, Reply};
 use kh_proof::enrol::Answer;
+use kh_seal::{Purpose, seal};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -60,6 +66,12 @@ enum Mood {
     TakesNoSummaries,
     /// Doesn't answer about folders.
     Away,
+    /// Says that its broker is somewhere else now.
+    Moves,
+    /// Has no broker.
+    Alone,
+    /// Its broker seals the value for another delivery.
+    Mixes,
 }
 
 thread_local! {
@@ -81,6 +93,7 @@ struct Fake {
     calls: Arc<Mutex<Vec<String>>>,
     results: Mutex<Vec<Report>>,
     folder: Mutex<Option<String>>,
+    delivery: Mutex<Option<String>>,
     /// What to do about the folder.
     order: Mutex<&'static str>,
     told: Mutex<Vec<FolderReport>>,
@@ -118,6 +131,11 @@ impl Net for Fake {
                 }),
                 passkeys: vec!["pk_1".to_owned()],
                 trusts: vec![],
+                broker: match mood {
+                    Mood::Alone => None,
+                    Mood::Moves => Some("https://other.example".to_owned()),
+                    _ => Some(BROKER.to_owned()),
+                },
             },
             Call::Ask { run, .. } => {
                 *self.run.lock().unwrap() = Some(run);
@@ -201,6 +219,65 @@ impl Net for Fake {
                 self.told.lock().unwrap().push(report);
                 Reply::Done
             }
+            Call::DeliveryAsk { delivery, .. } => {
+                *self.delivery.lock().unwrap() = Some(delivery);
+                Reply::Delivery {
+                    state: "pending".to_owned(),
+                    order: "wait".to_owned(),
+                    broker: Some(BROKER.to_owned()),
+                    proof: None,
+                }
+            }
+            Call::DeliveryWait { .. } => {
+                let doc = self.delivery.lock().unwrap().clone().unwrap();
+                let signed = if mood == Mood::Forges {
+                    doc.replace("site.service", "evil.service")
+                } else {
+                    doc
+                };
+                let t = key.terms("delivery.approve").with("delivery", signed);
+                let (state, order) = match mood {
+                    Mood::Declines => ("declined", "remove"),
+                    _ => ("approved", "fetch"),
+                };
+                Reply::Delivery {
+                    state: state.to_owned(),
+                    order: order.to_owned(),
+                    // Only what the owner accepted counts.
+                    broker: Some("https://other.example".to_owned()),
+                    proof: (mood != Mood::JustSaysSo).then(|| key.sign(&t.text())),
+                }
+            }
+            Call::DeliveryFetch { .. } if mood == Mood::RefusesStart => Reply::No {
+                code: "delivery_not_allowed".to_owned(),
+            },
+            Call::DeliveryFetch { id, broker } => {
+                assert_eq!(broker, BROKER);
+                let text = self.delivery.lock().unwrap().clone().unwrap();
+                let doc = DeliveryDoc::parse(&text).unwrap();
+                assert_eq!(doc.id, id);
+                let mut public = [0; 32];
+                for (i, b) in public.iter_mut().enumerate() {
+                    *b = u8::from_str_radix(&doc.seal_to[i * 2..i * 2 + 2], 16).unwrap();
+                }
+                let purpose = Purpose {
+                    host: doc.host,
+                    delivery: id,
+                    document: if mood == Mood::Mixes { "{}" } else { &text },
+                };
+                let sealed = seal(&public, purpose, b"the value").unwrap();
+                Reply::Sealed {
+                    sealed: STANDARD.encode(sealed),
+                }
+            }
+            Call::DeliveryRefused { rule, .. } => {
+                note = format!("delivery refused {rule}");
+                Reply::Done
+            }
+            Call::DeliveryReport { report, .. } => {
+                note = format!("delivery {}", serde_json::to_string(&report).unwrap());
+                Reply::Done
+            }
             Call::Orders => Reply::Orders {
                 orders: self.orders.lock().unwrap().clone(),
             },
@@ -214,6 +291,8 @@ impl Net for Fake {
         reply
     }
 }
+
+const BROKER: &str = "https://broker.example";
 
 /// Stands in for the recording, which has its own test.
 #[derive(Debug, Default)]
@@ -362,6 +441,37 @@ fn state(dir: &TempDir) -> PathBuf {
     d
 }
 
+/// Values delivered to `site.service`, by a stand-in for systemd, as `bin`, which nothing else runs as. `deliver.rs` has more of it.
+fn deliveries(dir: &TempDir) -> Deliveries {
+    let at = |n: &str| dir.path().join(n);
+    if !at("units").exists() {
+        fs::create_dir(at("units")).unwrap();
+        fs::write(at("units/site.service"), "[Service]\n").unwrap();
+        let text = format!(
+            "#!/bin/sh\ncase \"$1\" in --version) echo systemd 255;; show) cat <<E\nId=site.service\nLoadState=loaded\n\
+             NeedDaemonReload=no\nDynamicUser=no\nUser=bin\nFragmentPath={}\nExecStart={{ path=/bin/sh ; \
+             argv[]=/bin/sh ; ignore_errors=no ; pid=0 }}\nE\nesac\n",
+            at("units/site.service").display()
+        );
+        script(dir.path(), "systemctl", &text);
+        let none = r#"#!/bin/sh
+echo '{"type":"a(ss)","data":[]}'
+"#;
+        script(dir.path(), "busctl", none);
+    }
+    let systemd = Systemd {
+        systemctl: at("systemctl"),
+        busctl: at("busctl"),
+        creds: None,
+        dropins: at("units"),
+        units: vec![at("units")],
+        cgroups: at("none"),
+        credstore: at("store"),
+    };
+    let files = Files::new(at("files"), at("places"));
+    Deliveries::start(state(dir).join("deliveries"), Some(systemd), files, clock).unwrap()
+}
+
 fn folders(dir: &TempDir) -> Folders {
     Folders {
         records: state(dir).join("folders"),
@@ -372,13 +482,18 @@ fn folders(dir: &TempDir) -> Folders {
 
 impl World {
     fn new(text: &str) -> Self {
+        Self::with(text, false)
+    }
+
+    /// `delivers` puts a delivery in the rules.
+    fn with(text: &str, delivers: bool) -> Self {
         static ONE: Mutex<()> = Mutex::new(());
         let alone = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = safe_dir();
         let sams = sams_folder();
         let program = PathBuf::from(script(dir.path(), "job", text));
         let mut key = Key::new("pk_1");
-        let section: Section = serde_json::from_value(json!({
+        let mut section: Section = serde_json::from_value(json!({
             "host": host(1), "serial": 1,
             "accounts": { "nobody": {
                 "identity": IdentityId::from_parts(1, [1; 10]).unwrap(), "tasks": ["job", "show"], "one_off": true,
@@ -392,6 +507,14 @@ impl World {
             "alarms": [],
         }))
         .unwrap();
+        if delivers {
+            let to = json!({ "key": KeyId::from_parts(1, [3; 10]).unwrap(), "key_name": "db-password",
+                "service": "site.service", "to": { "as": "credential", "name": "db_password" }, "restart": false });
+            let rule = serde_json::from_value(to).unwrap();
+            section.deliveries.insert("site-db".to_owned(), rule);
+            let nobody = section.accounts.get_mut("nobody").unwrap();
+            nobody.deliveries.insert("site-db".to_owned());
+        }
         let mut t = Trust::new(Answer {
             host: host(1),
             name: "web-1".to_owned(),
@@ -418,6 +541,7 @@ impl World {
             calls: Arc::default(),
             results: Mutex::default(),
             folder: Mutex::default(),
+            delivery: Mutex::default(),
             order: Mutex::new("lend"),
             told: Mutex::default(),
             orders: Mutex::default(),
@@ -445,6 +569,7 @@ impl World {
                 .into(),
             running: Mutex::default(),
             busy: Mutex::default(),
+            deliveries: deliveries(&dir).into(),
         });
         Self {
             dir,
@@ -923,6 +1048,7 @@ impl World {
                 .into(),
             running: Mutex::default(),
             busy: Mutex::default(),
+            deliveries: deliveries(&dir).into(),
         });
         Self {
             dir,
@@ -948,6 +1074,7 @@ impl World {
             program: d.join("none"),
             net_program: d.join("none"),
             net_ids: None,
+            systemd: None,
             beside_keyholder: true,
         }
     }
@@ -964,6 +1091,97 @@ fn as_ai(script: &str) -> Option<String> {
     o.status
         .success()
         .then(|| String::from_utf8(o.stdout).unwrap())
+}
+
+#[test]
+fn a_delivery_ends_as_the_owner_and_the_broker_have_it() {
+    if !root() {
+        return;
+    }
+    let w = World::with("#!/bin/sh\n", true);
+    let kept = w.dir.path().join("store/site-db");
+    let ask = |name: &str| {
+        let mut a = about(What::Delivery {
+            name: name.to_owned(),
+        });
+        a.reason = "a reason".to_owned();
+        w.ask_as(65534, &[], &a)
+    };
+    let end = || ask("site-db").pop().unwrap();
+    let why = |s: &str| {
+        w.service.deliveries.tell(&w.net);
+        w.called(&format!(
+            "delivery {{\"state\":\"removed\",\"why\":\"{s}\"}}"
+        ))
+    };
+    w.mood(Mood::Honest);
+    assert_eq!(rule(&end()), "broker_not_accepted");
+    assert!(!w.called("delivery_ask"));
+    w.service
+        .trust
+        .with(|t| t.pin_broker(BROKER.to_owned()))
+        .unwrap();
+    w.mood(Mood::Forges);
+    assert_eq!(rule(&end()), "approval_not_valid");
+    assert!(!w.called("delivery_fetch") && why("approval_not_valid"));
+    w.mood(Mood::JustSaysSo);
+    assert!(matches!(end(), Say::Failed { started: false, .. }));
+    w.mood(Mood::Declines);
+    assert_eq!(end(), Say::Declined);
+    w.mood(Mood::Alone);
+    assert!(matches!(end(), Say::Failed { started: false, .. }));
+    assert!(!w.called("delivery_ask"));
+    // Nor is anyone asked while the owner hasn't accepted where the broker is.
+    w.mood(Mood::Moves);
+    assert_eq!(rule(&end()), "broker_changed");
+    assert!(w.called("delivery refused broker_changed") && !w.called("delivery_ask"));
+    for m in [Mood::RefusesStart, Mood::Mixes] {
+        w.mood(m);
+        assert_eq!(rule(&end()), "fetch_failed");
+        assert!(why("fetch_failed"));
+    }
+    w.mood(Mood::Honest);
+    assert_eq!(rule(&ask("other").pop().unwrap()), "delivery_not_allowed");
+    assert!(w.called("delivery refused delivery_not_allowed"));
+    assert!(!kept.exists());
+
+    let said = ask("site-db");
+    let [
+        Say::Received,
+        Say::DeliveryWaiting { id },
+        Say::Starting,
+        Say::Delivered { delivery },
+    ] = said.as_slice()
+    else {
+        panic!("{said:?}")
+    };
+    assert_eq!(delivery.id, Some(*id));
+    assert_eq!(delivery.place, "$CREDENTIALS_DIRECTORY/db_password");
+    assert_eq!(fs::read(&kept).unwrap(), b"the value");
+    assert!(!serde_json::to_string(&said).unwrap().contains("the value"));
+    let list = w.ask(&about(What::DeliveryList));
+    assert!(matches!(&list, Say::Deliveries { deliveries } if deliveries[0] == **delivery));
+
+    // With no service running, the console removes it itself.
+    let mut place = w.place();
+    place.systemd = Some(Systemd {
+        systemctl: w.dir.path().join("systemctl"),
+        busctl: w.dir.path().join("busctl"),
+        creds: None,
+        dropins: w.dir.path().join("units"),
+        units: vec![w.dir.path().join("units")],
+        cgroups: w.dir.path().join("none"),
+        credstore: w.dir.path().join("store"),
+    });
+    let mut out = Vec::new();
+    let mut c = Console {
+        from: &mut io::empty(),
+        to: &mut out,
+    };
+    c.delivery_end(&place, "d_1").unwrap_err();
+    drop(w.service);
+    c.delivery_end(&place, "all").unwrap();
+    assert!(!kept.exists());
 }
 
 #[test]

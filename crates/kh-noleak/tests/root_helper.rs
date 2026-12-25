@@ -10,10 +10,14 @@ mod common;
 #[path = "../../kh-hostd/tests/common/mod.rs"]
 mod helper;
 
-use common::{World, world};
+#[path = "world/mod.rs"]
+mod world;
+
+use common::tls_fronts;
 use helper::{Cgroups, copy, safe_dir, script};
 use kh_hostd::console::{Console, Stopped};
 use kh_hostd::daemon::{Place, serve};
+use kh_hostd::deliver::Systemd;
 use kh_hostd::run::Runner;
 use kh_hostd::trust::Trust;
 use kh_noleak::{Harness, Shape};
@@ -25,6 +29,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+use tokio::net::TcpListener;
+use world::{Doors, World, world_behind};
 
 const NOBODY: u32 = 65534;
 /// The owner of the folder. No such account has to be there.
@@ -81,6 +87,12 @@ impl Agent {
     fn folder(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
         let socket = self.socket.to_str().unwrap();
         self.start(&[&["--json", "folder"], args, &["--socket", socket]].concat())
+    }
+
+    /// Starts `kh deliver` there.
+    fn deliver(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
+        let socket = self.socket.to_str().unwrap();
+        self.start(&[&["--json", "deliver"], args, &["--socket", socket]].concat())
     }
 
     fn start(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
@@ -206,6 +218,150 @@ async fn lend(w: &mut World, h: &mut Harness, agent: &Agent, folder: &Path) {
     assert_eq!(why, "given_back");
 }
 
+/// Keyholder and its broker behind TLS, with their CA.
+async fn start() -> (World, String) {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let broker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = [&server, &broker].map(|l| l.local_addr().unwrap());
+    let (origins, ca) = tls_fronts(&at).await;
+    let doors = Doors {
+        server,
+        broker,
+        origins: origins.try_into().unwrap(),
+    };
+    (world_behind(doors, axum::Router::new()).await, ca)
+}
+
+/// A key with this value, which no AI has. Returns its id.
+async fn delivered_key(w: &mut World, value: &str) -> String {
+    let lent = w
+        .lend("db-password", "token", "bearer", "GET /**", value)
+        .await;
+    w.give_back(&lent).await;
+    sqlx::query_scalar("SELECT id FROM keys WHERE name = 'db-password'")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap()
+}
+
+/// A stand-in for systemd, with one service. Nothing else runs as `bin`. `scripts/test-deliver-systemd.sh` has the real one.
+fn systemd(dir: &Path) -> Systemd {
+    for d in ["units", "cgroups", "etc", "app"] {
+        fs::create_dir(dir.join(d)).unwrap();
+    }
+    let unit = dir.join("units/site.service");
+    fs::write(&unit, "[Service]\n").unwrap();
+    let show = format!(
+        "Id=site.service\nLoadState=loaded\nNeedDaemonReload=no\nDynamicUser=no\nUser=bin\nFragmentPath={}\n\
+         WorkingDirectory={}\nExecStart={{ path=/bin/sh ; argv[]=/bin/sh ; ignore_errors=no ; start_time=[n/a] ; pid=0 }}\n",
+        unit.display(),
+        dir.join("app").display()
+    );
+    fs::write(dir.join("show"), show).unwrap();
+    let text = format!(
+        "#!/bin/sh\ncase \"$1\" in --version) echo 'systemd 255';; show) exec cat {0}/show;; *) echo \"$@\" >>{0}/ran;; esac\n",
+        dir.display()
+    );
+    let none = r#"#!/bin/sh
+echo '{"type":"a(ss)","data":[]}'
+"#;
+    Systemd {
+        systemctl: script(dir, "systemctl", &text).into(),
+        busctl: script(dir, "busctl", none).into(),
+        creds: None,
+        dropins: dir.join("units"),
+        units: vec![dir.join("units")],
+        cgroups: dir.join("cgroups"),
+        credstore: dir.join("store"),
+    }
+}
+
+/// The one delivery, once it is in this state.
+async fn delivery_is(w: &World, state: &str) -> String {
+    for _ in 0..1200 {
+        let id: Option<String> =
+            sqlx::query_scalar("SELECT id FROM delivery_requests WHERE state = ?1 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.request_id = delivery_requests.id AND d.state = ?1)")
+                .bind(state)
+                .fetch_optional(w.store.pool())
+                .await
+                .unwrap();
+        if let Some(id) = id {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no delivery is {state}");
+}
+
+/// A value goes from the vault to a service, and the AI that asked hears only where the service finds it.
+async fn deliver(
+    w: &mut World,
+    h: &mut Harness,
+    agent: &Agent,
+    place: &Place,
+    file: &Path,
+    value: &str,
+) {
+    let o = agent.deliver(&["list"]).await.unwrap();
+    assert_eq!(end(&o).1["deliveries"][0]["id"], Value::Null, "{o:?}");
+    // The address counts only while it is the one that the owner accepted.
+    let broker = format!("https://{}", w.broker);
+    let old = "https://old.example".to_owned();
+    place.trust().with(|t| t.pin_broker(old)).unwrap();
+    let o = agent.deliver(&["site-db", "--why", WHY]).await.unwrap();
+    assert_eq!(end(&o).1["rule"], "broker_changed", "{o:?}");
+    let pinned = || {
+        place
+            .trust()
+            .with(|t| t.broker().map(str::to_owned))
+            .unwrap()
+    };
+    let no = "no\n".to_owned();
+    let (_, r) = at_console(place, no, |c, p| c.trust_broker(p)).await;
+    r.unwrap_err();
+    assert_eq!(pinned().unwrap(), "https://old.example");
+    let yes = "yes\n".to_owned();
+    let (shown, r) = at_console(place, yes, |c, p| c.trust_broker(p)).await;
+    r.unwrap();
+    assert!(shown.contains("https://old.example") && shown.contains(&broker));
+    assert_eq!(pinned().unwrap(), broker);
+    let run = agent.deliver(&["site-db", "--why", WHY]);
+    let id = delivery_is(w, "pending").await;
+    let (_, r) = w
+        .owner
+        .step_up("delivery.approve", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let o = run.await.unwrap();
+    let (code, said) = end(&o);
+    assert_eq!(code, Some(0), "{o:?}");
+    assert_eq!(said["delivery"]["place"], json!(file));
+    h.observe("kh deliver's standard output", &o.stdout);
+    h.observe("kh deliver's standard error", &o.stderr);
+    // The service's user has it, and nobody else but root.
+    assert_eq!(fs::read_to_string(file).unwrap(), value);
+    // Its number isn't the same everywhere.
+    let users = fs::read_to_string("/etc/passwd").unwrap();
+    let bin = users.lines().find_map(|l| l.strip_prefix("bin:x:"));
+    let bin = bin.unwrap().split(':').next().unwrap().parse().unwrap();
+    let m = fs::metadata(file).unwrap();
+    assert_eq!((m.uid(), m.mode() & 0o777), (bin, 0o400));
+    assert_eq!(
+        fs::read_to_string(file.parent().unwrap().parent().unwrap().join("ran")).unwrap(),
+        "try-restart --no-block -- site.service\n"
+    );
+    delivery_is(w, "written").await;
+    let o = agent.deliver(&["list"]).await.unwrap();
+    assert_eq!(end(&o).1["deliveries"][0]["id"], json!(id));
+    let (shown, r) = at_console(place, String::new(), |c, p| c.delivery_list(p)).await;
+    r.unwrap();
+    assert!(
+        shown.contains(&id) && shown.contains("site.service"),
+        "{shown}"
+    );
+}
+
 /// The owner sees what changed in the folder, and lets recording go on after a loss, each with one signature.
 async fn owner_looks(w: &mut World, place: &Place, in_file: &str) {
     let id = folder_is(w, "ended").await;
@@ -277,6 +433,7 @@ fn machine(dir: &Path) -> (Place, Agent) {
         program: dir.join("kh-hostd"),
         net_program: dir.join("kh-hostd-net"),
         net_ids: Some((NOBODY - 1, NOBODY - 1)),
+        systemd: Some(systemd(dir)),
         beside_keyholder: true,
     };
     let agent = Agent {
@@ -287,7 +444,7 @@ fn machine(dir: &Path) -> (Place, Agent) {
     (place, agent)
 }
 
-async fn enrol(w: &mut World, place: &Place) -> String {
+async fn enrol(w: &mut World, in_base64: &str, place: &Place) -> String {
     let (_, r) = w
         .owner
         .step_up("host.enrol", None, json!({ "name": "web" }), None)
@@ -297,11 +454,11 @@ async fn enrol(w: &mut World, place: &Place) -> String {
     let ca = place.state.join("ca.pem");
     let pem = format!(
         "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-        w.ca
+        in_base64
     );
     fs::write(&ca, pem).unwrap();
 
-    let origin = w.origin.clone();
+    let origin = w.server.clone();
     let far = Place {
         beside_keyholder: false,
         ..place.clone()
@@ -337,10 +494,12 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     let printed = h.plant("a root command's output", Shape::Secret);
     let in_file = h.plant("a file in a lent folder", Shape::Secret);
     let in_secret = h.plant("a file that a lent folder leaves out", Shape::Secret);
-    let mut w = world().await;
+    let (mut w, ca) = start().await;
+    let value = h.plant("a value that is delivered", Shape::Secret);
+    let key = delivered_key(&mut w, value.value()).await;
     let dir = safe_dir();
     let (place, agent) = machine(dir.path());
-    let host = enrol(&mut w, &place).await;
+    let host = enrol(&mut w, &ca, &place).await;
 
     let (_, r) = at_console(&place, String::new(), |c, p| c.account_add(p, "root")).await;
     r.unwrap_err();
@@ -379,10 +538,13 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     let folders = json!({ sams.path().to_str().unwrap(): { "write": true, "max_minutes": 60 } });
     let rules = json!({
         "accounts": { "nobody": {
-            "identity": w.bot, "tasks": ["job"], "one_off": true, "folders": folders } },
+            "identity": w.identity, "deliveries": ["site-db"], "tasks": ["job"], "one_off": true, "folders": folders } },
         "tasks": { "job": { "title": "A job", "program": job, "args": ["{who}"],
             "inputs": { "who": { "type": "name" } }, "timeout_secs": 20 } },
         "alarms": [],
+        "deliveries": { "site-db": { "key": key, "key_name": "db-password", "service": "site.service",
+            "to": { "as": "file", "path": dir.path().join("etc/db"), "reader": { "user": "bin" } },
+            "restart": true } },
     });
     save_policy(&mut w, &host, &rules).await;
     // The owner signed it, but nobody has accepted it here.
@@ -393,9 +555,12 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         .await
         .1
         .unwrap_err();
-    let yes = "yes\n".to_owned();
+    // One for the broker's address and one for the rules.
+    let yes = "yes\nyes\n".to_owned();
     let (shown, r) = at_console(&place, yes, |c, p| c.policy_accept(p)).await;
     r.unwrap();
+    let broker = format!("https://{}", w.broker);
+    assert!(shown.contains(&broker), "{shown}");
     assert!(
         shown.contains(&format!("+ tasks.job.program = \"{job}\"")),
         "{shown}"
@@ -471,6 +636,9 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         "{used:?}"
     );
 
+    let db = dir.path().join("etc/db");
+    deliver(&mut w, &mut h, &agent, &place, &db, value.value()).await;
+
     owner_looks(&mut w, &place, in_file.value()).await;
 
     // The task again, now that the owner has taken everything away: it applies at once, with no console.
@@ -478,6 +646,15 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     save_policy(&mut w, &host, &none).await;
     let o = agent.sudo(&["job", "who=me"]).await.unwrap();
     assert_eq!(end(&o).0, Some(120), "{o:?}");
+
+    // And the value goes with the rule.
+    delivery_is(&w, "removed").await;
+    assert!(!db.exists());
+    h.observe_dir("what the helper keeps of deliveries", &place.deliveries())
+        .unwrap();
+    for e in w.store.events_after(0, 10_000).await.unwrap() {
+        h.observe_str("event data", &e.record.data);
+    }
 
     // The output is on this machine, for root only.
     let kept: Vec<PathBuf> = fs::read_dir(place.state.join("output"))
@@ -496,7 +673,7 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         "the machine's log of runs",
         &fs::read(place.state.join("runs.log")).unwrap(),
     );
-    h.observe_dir("everything Keyholder keeps", &w.data)
+    h.observe_dir("everything Keyholder keeps", w.data.path())
         .unwrap();
     let r = w.agent.get("/api/v1/status").await.unwrap();
     h.observe_str("the agent's status", &r.body);
@@ -514,7 +691,7 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     let token = serde_json::from_str::<Value>(&token).unwrap()["token"].to_string();
     let token = token.trim_matches('"').to_owned();
     assert!(token.starts_with("khh_"));
-    for p in fs::read_dir(&w.data).unwrap() {
+    for p in fs::read_dir(w.data.path()).unwrap() {
         let bytes = fs::read(p.unwrap().path()).unwrap_or_default();
         assert!(!bytes.windows(token.len()).any(|b| b == token.as_bytes()));
     }

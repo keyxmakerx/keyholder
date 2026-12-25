@@ -3,19 +3,34 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use kh_core::id::KeyId;
-use kh_core::root::delivery::{DeliveryRule, Reader};
+mod common;
+
+use common::{Key, ORIGIN, approval, host};
+use kh_core::id::{DeliveryId, IdentityId, KeyId};
+use kh_core::root::Section;
+use kh_core::root::delivery::{DeliveryDoc, DeliveryRule, Reader};
+use kh_core::root::talk::Delivered;
+use kh_hostd::deliver::keeper::{self, Deliveries};
 use kh_hostd::deliver::{Ai, Around, Found, ReaderId, Systemd, check_reader};
+use kh_hostd::folders::survey::Refusal;
+use kh_hostd::recording::files::Files;
+use kh_hostd::service::Net;
+use kh_hostd::trust::{Trust, TrustFile};
+use kh_hostd::wire::{Call, DeliveryReport, DeliveryTask, Reply};
+use kh_proof::enrol::Answer;
+use kh_seal::{OneTimeKey, Purpose, seal};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{PermissionsExt as _, chown, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tempfile::TempDir;
 
 fn root() -> bool {
@@ -51,6 +66,16 @@ impl Account {
     }
 }
 
+impl Account {
+    fn gid(&self) -> u32 {
+        let o = Command::new("id")
+            .args(["-g", &self.name])
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap().trim().parse().unwrap()
+    }
+}
+
 impl Drop for Account {
     fn drop(&mut self) {
         let _ = Command::new("userdel").args(["-f", &self.name]).output();
@@ -78,7 +103,7 @@ impl World {
             .unwrap();
         fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
         let at = |n: &str| dir.path().join(n);
-        for d in ["units", "app", "app/lib", "store", "cgroups", "etc"] {
+        for d in ["units", "app", "app/lib", "cgroups", "etc"] {
             fs::create_dir(at(d)).unwrap();
         }
         fs::write(at("units/site.service"), "[Service]\n").unwrap();
@@ -89,7 +114,7 @@ impl World {
         fs::write(at("*.show"), "Id=cron.service\nUser=\nGroup=\n").unwrap();
         let ctl = at("systemctl");
         let text = format!(
-            "#!/bin/sh\ncase \"$1\" in --version) exec cat {0}/version;; esac\nfor u; do :; done\nexec cat \"{0}/$u.show\"\n",
+            "#!/bin/sh\ncase \"$1\" in --version) exec cat {0}/version;; esac\nfor u; do :; done\ncase \"$1\" in show) ;; *) echo \"$@\" >>{0}/ran; exit 0;; esac\nexec cat \"{0}/$u.show\"\n",
             dir.path().display()
         );
         fs::write(&ctl, text).unwrap();
@@ -120,7 +145,8 @@ impl World {
         let s = Systemd {
             systemctl: ctl,
             busctl: bus,
-            creds: true,
+            creds: Some("/bin/false".into()),
+            dropins: at("units"),
             units: vec![at("units")],
             cgroups: at("cgroups"),
             credstore: at("store"),
@@ -241,7 +267,7 @@ fn a_service_is_described_and_an_older_systemd_refused() {
     let to = json!({ "as": "file", "path": w.text("etc/db"), "reader": { "user": w.site.name } });
     assert!(w.look_at(&to, &[], &[]).is_ok());
     fs::write(w.at("version"), "systemd 255\n").unwrap();
-    w.s.creds = false;
+    w.s.creds = None;
     assert!(!w.look().unwrap().encrypted);
 
     // A port that systemd holds for it.
@@ -454,6 +480,7 @@ fn nothing_that_decides_what_the_service_does_may_be_an_ais() {
         return;
     }
     let mut w = World::new();
+    fs::create_dir(w.at("store")).unwrap();
     fs::write(w.at("app/run"), "#!/usr/bin/env python3\n").unwrap();
     fs::set_permissions(w.at("app/run"), Permissions::from_mode(0o755)).unwrap();
     fs::write(w.at("etc/env"), "").unwrap();
@@ -785,5 +812,547 @@ fn the_machines_own_systemd_is_understood() {
     look().unwrap();
     run("systemctl", &["start", OTHER]);
     assert_eq!(look().err(), Some("user_is_shared"));
+    drop(clean);
+}
+
+thread_local! {
+    /// How far this test's clock is ahead.
+    static AHEAD: Cell<u64> = const { Cell::new(0) };
+}
+
+fn clock() -> u64 {
+    1000 + AHEAD.get()
+}
+
+fn later(secs: u64) {
+    AHEAD.set(AHEAD.get() + secs);
+}
+
+/// A Keyholder that notes what it is told.
+#[derive(Default)]
+struct Told {
+    all: Mutex<Vec<(DeliveryId, DeliveryReport)>>,
+    work: Mutex<Vec<DeliveryTask>>,
+    away: AtomicBool,
+    /// Doesn't know this machine any more.
+    unknown: AtomicBool,
+}
+
+impl Net for Told {
+    fn call(&self, call: Call) -> Reply {
+        match call {
+            _ if self.away.load(Ordering::SeqCst) => Reply::Unreachable,
+            Call::DeliveryWork if self.unknown.load(Ordering::SeqCst) => Reply::No {
+                code: "unauthorized".to_owned(),
+            },
+            Call::DeliveryWork => Reply::DeliveryWork {
+                work: self.work.lock().unwrap().clone(),
+            },
+            Call::DeliveryReport { id, report } => {
+                self.all.lock().unwrap().push((id, report));
+                Reply::Done
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The rules of an owner, and a helper that delivers by them.
+struct Desk {
+    key: Key,
+    section: Section,
+    trust: TrustFile,
+    d: Deliveries,
+    net: Told,
+    records: PathBuf,
+    ai: String,
+}
+
+const VALUE: &[u8] = b"correct horse battery";
+
+impl Desk {
+    fn new(w: &World, s: Systemd, rule: &DeliveryRule) -> Self {
+        let state = w.at("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+        let mut key = Key::new("pk_1");
+        let section: Section = serde_json::from_value(json!({
+            "host": host(1), "serial": 1,
+            "accounts": { &w.ai.name: {
+                "identity": IdentityId::from_parts(1, [1; 10]).unwrap(), "tasks": [], "one_off": false,
+                "deliveries": ["site-db"] } },
+            "tasks": {}, "alarms": [], "deliveries": { "site-db": rule },
+        }))
+        .unwrap();
+        let mut t = Trust::new(Answer {
+            host: host(1),
+            name: "web-1".to_owned(),
+            origin: ORIGIN.to_owned(),
+            rp_id: "keyholder.example".to_owned(),
+            passkeys: vec![key.known.clone()],
+            server_random: String::new(),
+        })
+        .unwrap();
+        t.add_account(&w.ai.name, w.ai.uid);
+        t.take_policy(&key.policy(&[&section]), Some(&section.text()))
+            .unwrap();
+        t.accept_policy(&t.pending_mark()).unwrap();
+        let trust = TrustFile::new(state.join("trust.json"));
+        trust.create(&t).unwrap();
+        let records = state.join("deliveries");
+        let files = Files::new(state.join("files"), w.at("places"));
+        let d = Deliveries::start(records.clone(), Some(s), files, clock).unwrap();
+        Self {
+            key,
+            section,
+            trust,
+            d,
+            net: Told::default(),
+            records,
+            ai: w.ai.name.clone(),
+        }
+    }
+
+    /// Another helper takes over, as after a restart.
+    fn again(&mut self, w: &World, s: Systemd) {
+        let files = Files::new(w.at("state/files"), w.at("places"));
+        self.d = Deliveries::start(self.records.clone(), Some(s), files, clock).unwrap();
+    }
+
+    fn doc(&self, n: u8, key: &OneTimeKey) -> Result<DeliveryDoc, Refusal> {
+        let id = DeliveryId::from_parts(1, [n; 10]).unwrap();
+        self.d
+            .write_doc(&self.trust, &[], (id, &self.ai), "site-db", key)
+    }
+
+    fn signed(&mut self, doc: &DeliveryDoc) -> kh_hostd::records::Approval {
+        let t = self.key.terms("delivery.approve");
+        approval(self.key.sign(&t.with("delivery", doc.text()).text()))
+    }
+
+    fn deliver(&mut self, n: u8, value: &[u8]) -> Result<Delivered, Refusal> {
+        let key = OneTimeKey::generate();
+        let doc = self.doc(n, &key)?;
+        let a = self.signed(&doc);
+        let text = doc.text();
+        let purpose = Purpose {
+            host: doc.host,
+            delivery: doc.id,
+            document: &text,
+        };
+        let sealed = seal(key.public(), purpose, value).unwrap();
+        self.d
+            .deliver(&self.trust, &[], doc, a, key, &mut || Ok(sealed.clone()))
+    }
+
+    fn tick(&self) {
+        self.d.tick(&self.trust, &[]);
+    }
+
+    /// What Keyholder hears now.
+    fn hears(&self) -> Vec<DeliveryReport> {
+        self.d.tell(&self.net);
+        let all = std::mem::take(&mut *self.net.all.lock().unwrap());
+        all.into_iter().map(|(_, r)| r).collect()
+    }
+
+    fn stand(&self) -> Vec<DeliveryId> {
+        let all = keeper::all(&self.records).unwrap();
+        all.into_iter().map(|(id, _)| id).collect()
+    }
+}
+
+fn gone(why: &str) -> Vec<DeliveryReport> {
+    vec![DeliveryReport::Removed {
+        why: why.to_owned(),
+    }]
+}
+
+fn written(restarted: bool) -> Vec<DeliveryReport> {
+    vec![DeliveryReport::Written { restarted }]
+}
+
+fn mode(p: &Path) -> (u32, u32, u32) {
+    let m = fs::metadata(p).unwrap();
+    (m.uid(), m.gid(), m.mode() & 0o7777)
+}
+
+/// Whether any file under here has the value in it.
+fn holds(dir: &Path, value: &[u8]) -> bool {
+    fs::read_dir(dir).unwrap().any(|e| {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            holds(&p, value)
+        } else {
+            let b = fs::read(&p).unwrap_or_default();
+            b.windows(value.len()).any(|x| x == value)
+        }
+    })
+}
+
+impl World {
+    /// The stand-in answers, and encrypts by turning the bits over.
+    fn ready(&mut self) {
+        let _ = self.look();
+        let creds = self.at("creds");
+        let text = "#!/bin/sh\n[ \"$1 $2\" = \"encrypt --name=db_password\" ] || exit 1\nexec od -An -tx1\n";
+        fs::write(&creds, text).unwrap();
+        fs::set_permissions(&creds, Permissions::from_mode(0o755)).unwrap();
+        self.s.creds = Some(creds);
+    }
+
+    fn dropin(&self) -> PathBuf {
+        self.at("units/site.service.d/60-keyholder-site-db.conf")
+    }
+
+    fn ran(&self) -> String {
+        let all = fs::read_to_string(self.at("ran")).unwrap_or_default();
+        let _ = fs::remove_file(self.at("ran"));
+        all
+    }
+}
+
+#[test]
+fn a_credential_is_written_looked_after_and_removed() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    w.ready();
+    let mut r = rule("site.service", &credential());
+    r.restart = true;
+    let mut k = Desk::new(&w, w.s.clone(), &r);
+    let got = k.deliver(1, VALUE).unwrap();
+    assert_eq!(got.place, "$CREDENTIALS_DIRECTORY/db_password");
+    assert_eq!(
+        k.d.list(&k.trust, &k.ai).unwrap(),
+        std::slice::from_ref(&got)
+    );
+    let kept = w.at("store/site-db");
+    assert_eq!(mode(&kept), (0, 0, 0o400));
+    assert_eq!(mode(&w.at("store")), (0, 0, 0o700));
+    let conf = fs::read_to_string(w.dropin()).unwrap();
+    let line = format!("LoadCredentialEncrypted=db_password:{}\n", kept.display());
+    assert!(conf.ends_with(&line), "{conf}");
+    // Encrypted, and nowhere else either.
+    assert!(!holds(w.dir.path(), VALUE));
+    assert_eq!(
+        w.ran(),
+        "daemon-reload\ntry-restart --no-block -- site.service\n"
+    );
+    assert_eq!(k.hears(), written(true));
+
+    // A new helper knows of it, and it stands without Keyholder.
+    k.again(&w, w.s.clone());
+    k.net.away.store(true, Ordering::SeqCst);
+    assert!(!k.d.follow(&k.net));
+    for _ in 0..20 {
+        later(60);
+        k.tick();
+    }
+    assert!(kept.exists());
+    k.net.away.store(false, Ordering::SeqCst);
+    assert_eq!(k.hears(), []);
+
+    // A new value of the same rule takes its place.
+    k.deliver(2, b"another").unwrap();
+    assert_eq!(k.stand().len(), 1);
+    let mut heard = written(true);
+    heard.extend(gone("replaced"));
+    assert_eq!(k.hears(), heard);
+    k.tick();
+
+    // Keyholder names it, and then wants it gone.
+    let id = k.stand()[0];
+    let task = |order: &str| DeliveryTask {
+        id,
+        order: order.to_owned(),
+    };
+    *k.net.work.lock().unwrap() = vec![task("keep")];
+    assert!(k.d.follow(&k.net));
+    k.tick();
+    assert!(kept.exists());
+    *k.net.work.lock().unwrap() = vec![task("remove")];
+    assert!(k.d.follow(&k.net));
+    w.ran();
+    k.tick();
+    assert!(!kept.exists() && !w.dropin().exists() && !w.at("units/site.service.d").exists());
+    assert_eq!(w.ran(), "daemon-reload\n");
+    assert_eq!(k.hears(), gone("taken_back"));
+    assert_eq!(k.hears(), []);
+    // One that it takes for delivered and that isn't here.
+    assert!(k.d.follow(&k.net));
+    assert_eq!(k.hears(), gone("not_here"));
+
+    k.deliver(3, VALUE).unwrap();
+    k.net.unknown.store(true, Ordering::SeqCst);
+    assert!(!k.d.follow(&k.net));
+    k.tick();
+    assert!(!kept.exists());
+}
+
+#[test]
+fn a_file_goes_when_it_is_no_longer_right() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    w.ready();
+    let at = w.at("etc/db");
+    let to =
+        json!({ "as": "file", "path": at.to_str().unwrap(), "reader": { "group": w.site.name } });
+    let mut k = Desk::new(&w, w.s.clone(), &rule("site.service", &to));
+    let mut n = 0;
+    let mut again = |k: &mut Desk| {
+        n += 1;
+        k.deliver(n, VALUE).unwrap();
+        assert_eq!(fs::read(&at).unwrap(), VALUE);
+        assert_eq!(k.hears(), written(false));
+        k.tick();
+        assert!(at.exists());
+        later(31);
+    };
+    again(&mut k);
+    assert_eq!(mode(&at), (0, w.site.gid(), 0o440));
+    assert!(!holds(&w.at("state"), VALUE));
+
+    // The AI could change what the service does.
+    w.give("app/lib/util.py");
+    k.tick();
+    assert!(!at.exists());
+    assert_eq!(k.hears(), gone("ai_could_change"));
+    assert_eq!(k.deliver(50, VALUE).unwrap_err().rule, "ai_could_change");
+    w.take("app/lib/util.py");
+
+    // Someone gave another service the same user.
+    again(&mut k);
+    let units = fs::read_to_string(w.at("*.show")).unwrap();
+    let other = format!("{units}\nId=other.service\nUser={}\n", w.site.name);
+    fs::write(w.at("*.show"), other).unwrap();
+    k.tick();
+    assert!(!at.exists());
+    assert_eq!(k.hears(), gone("user_is_shared"));
+    assert_eq!(k.deliver(51, VALUE).unwrap_err().rule, "user_is_shared");
+    fs::write(w.at("*.show"), units).unwrap();
+
+    // The service runs as someone else.
+    again(&mut k);
+    let user = w.has.insert("User", "daemon".to_owned()).unwrap();
+    let _ = w.look();
+    k.tick();
+    assert!(!at.exists());
+    let why = k.hears();
+    assert!(
+        why == gone("service_has_another_user") || why == gone("reader_is_not_the_service"),
+        "{why:?}"
+    );
+    w.has.insert("User", user);
+    let _ = w.look();
+
+    // The owner is changing the unit. That may take a while, but not for ever.
+    again(&mut k);
+    let _ = w.with("NeedDaemonReload", "yes");
+    k.tick();
+    later(200);
+    k.tick();
+    assert!(at.exists());
+    later(200);
+    k.tick();
+    assert_eq!(k.hears(), gone("service_changed"));
+    let _ = w.look();
+
+    // Someone removed it, or the owner at the console.
+    again(&mut k);
+    fs::remove_file(&at).unwrap();
+    k.tick();
+    assert_eq!(k.hears(), gone("gone"));
+    again(&mut k);
+    keeper::ask_to_remove(&k.records, k.stand()[0]).unwrap();
+    k.tick();
+    assert!(!at.exists());
+    assert_eq!(k.hears(), gone("console"));
+
+    // A folder on the way was swapped for a link to another. What lies there isn't touched.
+    again(&mut k);
+    fs::rename(w.at("etc"), w.at("etc.old")).unwrap();
+    fs::create_dir(w.at("other")).unwrap();
+    fs::write(w.at("other/db"), "mine").unwrap();
+    symlink(w.at("other"), w.at("etc")).unwrap();
+    k.tick();
+    assert_eq!(fs::read(w.at("other/db")).unwrap(), b"mine");
+    assert_eq!(k.hears(), [DeliveryReport::Stuck]);
+    k.tick();
+    assert_eq!(k.hears(), []);
+    fs::remove_file(w.at("etc")).unwrap();
+    fs::rename(w.at("etc.old"), w.at("etc")).unwrap();
+    later(31);
+    k.tick();
+    assert!(!at.exists());
+    assert_eq!(k.hears().len(), 1);
+    assert_eq!(k.stand(), []);
+}
+
+#[test]
+fn nothing_is_written_without_the_owners_signature_and_the_right_value() {
+    if !root() {
+        return;
+    }
+    let mut w = World::new();
+    w.ready();
+    let mut k = Desk::new(&w, w.s.clone(), &rule("site.service", &credential()));
+    let never = &mut || -> Result<Vec<u8>, Refusal> { panic!("the value was fetched") };
+
+    // Signed for another request, and for one that Keyholder wrote.
+    let key = OneTimeKey::generate();
+    let doc = k.doc(1, &key).unwrap();
+    let mut other = doc.clone();
+    other.nonce = "00".repeat(32);
+    let a = k.signed(&other);
+    let e = k.d.deliver(&k.trust, &[], doc, a, key, never).unwrap_err();
+    assert_eq!(e.rule, "approval_not_valid");
+    assert_eq!(k.hears(), gone("approval_not_valid"));
+
+    // The program changed since the owner was asked.
+    let key = OneTimeKey::generate();
+    let doc = k.doc(2, &key).unwrap();
+    let a = k.signed(&doc);
+    fs::write(w.at("units/site.service"), "[Service]\nNice=1\n").unwrap();
+    let e = k.d.deliver(&k.trust, &[], doc, a, key, never).unwrap_err();
+    assert_eq!(e.rule, "service_changed_since");
+    k.hears();
+
+    // Sealed for another delivery.
+    let (key, old) = (OneTimeKey::generate(), OneTimeKey::generate());
+    let (doc, before) = (k.doc(3, &key).unwrap(), k.doc(4, &old).unwrap());
+    let a = k.signed(&doc);
+    let text = before.text();
+    let purpose = Purpose {
+        host: before.host,
+        delivery: before.id,
+        document: &text,
+    };
+    let sealed = seal(key.public(), purpose, VALUE).unwrap();
+    let mut fetch = || Ok(sealed.clone());
+    let e =
+        k.d.deliver(&k.trust, &[], doc, a, key, &mut fetch)
+            .unwrap_err();
+    assert_eq!(e.rule, "fetch_failed");
+    assert_eq!(k.hears(), gone("fetch_failed"));
+    assert!(!w.at("store/site-db").exists());
+
+    // Half written: nothing of it is left.
+    let mut s = w.s.clone();
+    s.creds = Some("/bin/false".into());
+    k.again(&w, s);
+    assert_eq!(k.deliver(5, VALUE).unwrap_err().rule, "cannot_write");
+    assert_eq!(k.hears(), gone("cannot_write"));
+    assert!(!w.dropin().exists() && k.stand().is_empty());
+
+    // The helper was killed while it wrote.
+    k.again(&w, w.s.clone());
+    k.deliver(6, VALUE).unwrap();
+    k.hears();
+    let file = k.records.join(format!("{}.delivery", k.stand()[0]));
+    let text = fs::read_to_string(&file).unwrap();
+    let half = text.replace("\"written\":true", "\"written\":false");
+    assert_ne!(text, half);
+    fs::write(&file, half).unwrap();
+    k.again(&w, w.s.clone());
+    k.tick();
+    assert!(!w.at("store/site-db").exists() && !w.dropin().exists());
+    assert_eq!(k.hears(), gone("helper_restarted"));
+
+    // Not on this account's list any longer, by rules that the owner signed.
+    k.deliver(7, VALUE).unwrap();
+    k.hears();
+    let mut section = k.section.clone();
+    section.serial = 2;
+    section.accounts.get_mut(&k.ai).unwrap().deliveries.clear();
+    let signed = k.key.policy(&[&section]);
+    k.trust
+        .with(|t| t.take_policy(&signed, Some(&section.text())))
+        .unwrap()
+        .unwrap();
+    later(31);
+    k.tick();
+    assert_eq!(k.hears(), gone("rules_changed"));
+    let key = OneTimeKey::generate();
+    assert_eq!(k.doc(8, &key).unwrap_err().rule, "delivery_not_allowed");
+}
+
+/// The whole way with the machine's own systemd: the service gets the value and only it does, and afterwards it is gone.
+#[test]
+fn the_machines_own_systemd_hands_the_value_over() {
+    const NAME: &str = "kh-deliver-whole.service";
+    if !root() {
+        return;
+    }
+    if std::env::var_os("KH_TEST_SYSTEMD").is_none() {
+        eprintln!("skipped: needs systemd and KH_TEST_SYSTEMD=1");
+        return;
+    }
+    struct Clean;
+    impl Drop for Clean {
+        fn drop(&mut self) {
+            let _ = Command::new("systemctl").args(["stop", NAME]).output();
+            let at = Path::new("/etc/systemd/system");
+            let _ = fs::remove_file(at.join(NAME));
+            let _ = fs::remove_dir_all(at.join(format!("{NAME}.d")));
+            let _ = Command::new("systemctl").arg("daemon-reload").output();
+        }
+    }
+    let w = World::new();
+    fs::create_dir(w.at("out")).unwrap();
+    chown(w.at("out"), Some(w.site.uid), None).unwrap();
+    // What a service does with its password is its own business. This one writes it down.
+    let main = "import os, pathlib, sys, time\nd = os.environ.get('CREDENTIALS_DIRECTORY')\n\
+                p = pathlib.Path(d or '/nowhere', 'db_password')\nv = p.read_bytes() if p.exists() else b'none'\n\
+                pathlib.Path(sys.argv[1]).write_bytes(v)\ntime.sleep(600)\n";
+    fs::write(w.at("app/main.py"), main).unwrap();
+    let clean = Clean;
+    let unit = format!(
+        "[Service]\nUser={}\nWorkingDirectory={}\nExecStart=/usr/bin/python3 main.py {}\n",
+        w.site.name,
+        w.text("app"),
+        w.text("out/v")
+    );
+    fs::write(Path::new("/etc/systemd/system").join(NAME), unit).unwrap();
+    run("systemctl", &["daemon-reload"]);
+    run("systemctl", &["start", NAME]);
+    let sees = |what: &[u8]| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while fs::read(w.at("out/v")).ok().as_deref() != Some(what) {
+            let now = fs::read(w.at("out/v"));
+            assert!(std::time::Instant::now() < until, "{now:?}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    sees(b"none");
+    let s = Systemd {
+        credstore: w.at("store"),
+        ..Systemd::installed().unwrap()
+    };
+    let mut r = rule(NAME, &credential());
+    r.restart = true;
+    let mut k = Desk::new(&w, s, &r);
+    k.deliver(1, VALUE)
+        .unwrap_or_else(|e| panic!("{}: {}", e.rule, e.message));
+    sees(VALUE);
+    fs::remove_file(w.at("out/v")).unwrap();
+    assert!(!holds(w.dir.path(), VALUE));
+    assert_eq!(k.hears(), written(true));
+    // Its own drop-in is no reason to remove it, or to refuse the next value.
+    later(31);
+    k.tick();
+    assert_eq!(k.hears(), []);
+    k.deliver(2, b"the next one")
+        .unwrap_or_else(|e| panic!("{}: {}", e.rule, e.message));
+    sees(b"the next one");
+    k.hears();
+    keeper::ask_to_remove(&k.records, k.stand()[0]).unwrap();
+    k.tick();
+    assert_eq!(k.hears(), gone("console"));
+    run("systemctl", &["restart", NAME]);
+    sees(b"none");
     drop(clean);
 }

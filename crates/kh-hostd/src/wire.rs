@@ -4,7 +4,7 @@
 use crate::records::Report;
 use crate::trust::Signed;
 use kh_core::activity::{Answer, Batch, Recording};
-use kh_core::id::{FolderLoanId, RootRunId, SshVisitId};
+use kh_core::id::{DeliveryId, FolderLoanId, RootRunId, SshVisitId};
 use kh_proof::enrol::TrustedKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -199,6 +199,84 @@ pub enum Call {
         /// How many were ended.
         programs_ended: u32,
     },
+    /// Pass on that an account asks for a delivery.
+    DeliveryAsk {
+        /// The delivery document's exact text.
+        delivery: String,
+        /// The agent's reason.
+        reason: String,
+    },
+    /// Record a delivery that was refused here.
+    DeliveryRefused {
+        /// Its id.
+        id: DeliveryId,
+        /// The account.
+        account: String,
+        /// The rule that it named.
+        delivery: String,
+        /// The agent's reason.
+        reason: String,
+        /// The rule.
+        rule: String,
+    },
+    /// Wait for the owner's decision, up to 25 seconds.
+    DeliveryWait {
+        /// The request.
+        id: DeliveryId,
+    },
+    /// The agent gave up.
+    DeliveryCancel {
+        /// The request.
+        id: DeliveryId,
+    },
+    /// Fetch the sealed value from the broker. That works once.
+    DeliveryFetch {
+        /// The delivery.
+        id: DeliveryId,
+        /// The broker's address, as Keyholder said it.
+        broker: String,
+    },
+    /// Ask what to do about the deliveries here, waiting up to 25 seconds for something new.
+    DeliveryWork,
+    /// Report what became of a delivery.
+    DeliveryReport {
+        /// The delivery.
+        id: DeliveryId,
+        /// What.
+        report: DeliveryReport,
+    },
+}
+
+/// What Keyholder wants done about one delivery.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeliveryTask {
+    /// The delivery.
+    pub id: DeliveryId,
+    /// `keep` or `remove`.
+    pub order: String,
+}
+
+/// What became of a delivery, in the form that Keyholder takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DeliveryReport {
+    /// The value is where the service finds it.
+    Written {
+        /// Whether the service was restarted.
+        restarted: bool,
+    },
+    /// Someone who isn't the service read it.
+    ReadByOther {
+        /// Who.
+        uid: u32,
+    },
+    /// It can't be removed yet.
+    Stuck,
+    /// It is gone from the machine, or never came.
+    Removed {
+        /// Why.
+        why: String,
+    },
 }
 
 /// What Keyholder wants done about one visit.
@@ -357,6 +435,27 @@ pub enum Reply {
         /// Every visit to this machine that isn't over.
         work: Vec<SshWork>,
     },
+    /// How a delivery stands.
+    Delivery {
+        /// The state of the request, as in [`Reply::State`].
+        state: String,
+        /// `wait`, `fetch`, `keep` or `remove`.
+        order: String,
+        /// Where the value can be fetched. `None` if there is no broker.
+        broker: Option<String>,
+        /// The owner's signature, once approved.
+        proof: Option<Signed>,
+    },
+    /// A value that only the helper's key for this delivery opens.
+    Sealed {
+        /// In base64.
+        sealed: String,
+    },
+    /// What to do about deliveries.
+    DeliveryWork {
+        /// Every delivery to this machine whose value was fetched and isn't gone.
+        work: Vec<DeliveryTask>,
+    },
     /// What the owner signed for the recording.
     Orders {
         /// Oldest first.
@@ -368,6 +467,8 @@ pub enum Reply {
         policy: Option<NewPolicy>,
         /// The owners' passkeys that still exist.
         passkeys: Vec<String>,
+        /// Where Keyholder says that its broker is. Only a hint until the owner accepts it here.
+        broker: Option<String>,
         /// The newer ones, with who vouched for them.
         trusts: Vec<Vouched>,
     },

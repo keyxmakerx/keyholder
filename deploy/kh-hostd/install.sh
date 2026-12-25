@@ -36,6 +36,9 @@ if [ "${1:-}" = --remove ]; then
 	if [ -x "$bin/kh-hostd" ] && [ -d "$state/folders" ]; then
 		"$bin/kh-hostd" folder end all || die "a lent folder isn't taken back yet; see journalctl -u kh-hostd"
 	fi
+	if [ -x "$bin/kh-hostd" ] && [ -d "$state/deliveries" ]; then
+		"$bin/kh-hostd" delivery end all || die "a delivered value isn't removed yet; see journalctl -u kh-hostd"
+	fi
 	if [ -e /etc/ssh/sshd_config.d/00-keyholder.conf ]; then
 		# It asks for each account that an AI could visit. If the file stays, it keeps everyone out of the accounts that it
 		# names, and changes nothing for anyone else.

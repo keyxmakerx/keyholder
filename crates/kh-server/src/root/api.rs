@@ -241,6 +241,7 @@ async fn policy(State(app): State<AppState>, m: Machine) -> ApiResult {
         "policy": signed,
         "passkeys": keys.iter().map(|k| &k.id).collect::<Vec<_>>(),
         "trusts": trusts,
+        "broker": super::deliveries::broker(&app),
     })))
 }
 

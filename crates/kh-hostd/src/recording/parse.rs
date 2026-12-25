@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 pub const KEY_COMMAND: &str = "kh-cmd";
 /// How the key of the rules for a lent folder begins. The loan's id follows.
 pub const KEY_FILE: &str = "kh-file:";
+/// How the key of the rule for a delivered value begins. The delivery's id follows.
+pub const KEY_READ: &str = "kh-read:";
 /// The key of the rules for tries to open a file that were refused.
 pub const KEY_TRY: &str = "kh-try";
 /// The key of the rules for `io_uring`.
@@ -406,6 +408,7 @@ impl Assembler {
             o.syscall(body);
             if ![KEY_COMMAND, KEY_RING, KEY_TRY].contains(&o.event.key.as_str())
                 && !o.event.key.starts_with(KEY_FILE)
+                && !o.event.key.starts_with(KEY_READ)
             {
                 return None;
             }

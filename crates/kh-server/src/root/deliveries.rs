@@ -35,13 +35,20 @@ fn delivery_id(s: &str) -> Result<DeliveryId, ApiError> {
 }
 
 /// The request as it stands and what to do now. Once approved, it carries the owner's signature for the helper to check.
+/// The broker's origin. For a machine it is only a hint: it sends its token to the address that its owner accepted at the
+/// console.
+pub(super) fn broker(app: &AppState) -> Option<String> {
+    let b = app.cfg.broker.as_ref()?;
+    Some(b.origin.origin().ascii_serialization())
+}
+
 async fn view(app: &AppState, r: &DeliveryView, order: DeliveryOrder) -> ApiResult {
     let mut v = json!({
         "id": r.id.to_string(),
         "state": r.state.as_str(),
         "order": order.as_str(),
-        // Only a hint: the machine sends its token to the address that its owner accepted at the console. Said from the start, so that the owner isn't asked for something that no broker can hand over.
-        "broker": app.cfg.broker.as_ref().map(|b| b.origin.origin().ascii_serialization()),
+        // Said from the start, so that the owner isn't asked for something that no broker can hand over.
+        "broker": broker(app),
     });
     if r.state == RootState::Approved
         && let Some(p) = &r.proof_id

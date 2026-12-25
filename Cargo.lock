@@ -1881,6 +1881,7 @@ dependencies = [
  "base64 0.23.1",
  "kh-core",
  "kh-proof",
+ "kh-seal",
  "kh-testkit",
  "rustix",
  "serde",
@@ -1890,6 +1891,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+ "zeroize",
 ]
 
 [[package]]

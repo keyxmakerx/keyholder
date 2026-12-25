@@ -19,6 +19,12 @@ use url::Url;
 /// Passes connections on to `to`, with TLS taken off, or as they are if they came without it. Gives the origin and
 /// the CA, in base64.
 pub async fn tls_front(to: SocketAddr) -> (String, String) {
+    let (mut origins, ca) = tls_fronts(&[to]).await;
+    (origins.remove(0), ca)
+}
+
+/// The same for several, all with the same CA.
+pub async fn tls_fronts(to: &[SocketAddr]) -> (Vec<String>, String) {
     let ca_key = KeyPair::generate().unwrap();
     let mut p = CertificateParams::new(Vec::new()).unwrap();
     p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -39,29 +45,37 @@ pub async fn tls_front(to: SocketAddr) -> (String, String) {
         )
         .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("https://localhost:{}", l.local_addr().unwrap().port());
-    tokio::spawn(async move {
-        loop {
-            let (s, _) = l.accept().await.unwrap();
-            let acceptor = acceptor.clone();
-            tokio::spawn(async move {
-                let mut s = s;
-                let mut first = [0];
-                let _ = s.peek(&mut first).await;
-                let mut plain = TcpStream::connect(to).await.unwrap();
-                // How every TLS connection begins.
-                if first == [0x16] {
-                    if let Ok(mut tls) = acceptor.accept(s).await {
-                        let _ = copy_bidirectional(&mut tls, &mut plain).await;
-                    }
-                } else {
-                    let _ = copy_bidirectional(&mut s, &mut plain).await;
+    let mut origins = Vec::new();
+    for to in to.iter().copied() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        origins.push(format!(
+            "https://localhost:{}",
+            l.local_addr().unwrap().port()
+        ));
+        tokio::spawn(pass_on(l, acceptor.clone(), to));
+    }
+    (origins, ca)
+}
+
+async fn pass_on(l: TcpListener, acceptor: tokio_rustls::TlsAcceptor, to: SocketAddr) {
+    loop {
+        let (s, _) = l.accept().await.unwrap();
+        let acceptor = acceptor.clone();
+        tokio::spawn(async move {
+            let mut s = s;
+            let mut first = [0];
+            let _ = s.peek(&mut first).await;
+            let mut plain = TcpStream::connect(to).await.unwrap();
+            // How every TLS connection begins.
+            if first == [0x16] {
+                if let Ok(mut tls) = acceptor.accept(s).await {
+                    let _ = copy_bidirectional(&mut tls, &mut plain).await;
                 }
-            });
-        }
-    });
-    (origin, ca)
+            } else {
+                let _ = copy_bidirectional(&mut s, &mut plain).await;
+            }
+        });
+    }
 }
 
 pub struct World {

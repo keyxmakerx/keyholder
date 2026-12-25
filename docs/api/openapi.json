@@ -1748,6 +1748,13 @@
       },
       "RootPolicy": {
         "properties": {
+          "broker": {
+            "description": "The broker's origin, as a hint only. A machine asks its owner at the console before it uses a new one. `null` if this Keyholder has no broker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "passkeys": {
             "description": "The ids of the owners' passkeys that still exist.",
             "items": {
@@ -1805,7 +1812,8 @@
         "required": [
           "policy",
           "passkeys",
-          "trusts"
+          "trusts",
+          "broker"
         ],
         "type": "object"
       },

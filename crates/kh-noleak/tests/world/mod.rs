@@ -102,8 +102,30 @@ pub struct World {
     _secrets: tempfile::TempDir,
 }
 
+/// Where the server and the broker listen, and what they are called from outside.
+pub struct Doors {
+    pub server: TcpListener,
+    pub broker: TcpListener,
+    /// The server's origin, and then the broker's.
+    pub origins: [String; 2],
+}
+
 /// Starts everything. `service` answers for `forge.example`.
 pub async fn world(service: Router) -> World {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let broker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origins =
+        [&server, &broker].map(|l| format!("http://localhost:{}", l.local_addr().unwrap().port()));
+    let doors = Doors {
+        server,
+        broker,
+        origins,
+    };
+    world_behind(doors, service).await
+}
+
+/// The same, for a test that brings its own way in.
+pub async fn world_behind(doors: Doors, service: Router) -> World {
     let data = tempfile::tempdir().unwrap();
     let secrets = tempfile::tempdir().unwrap();
 
@@ -148,10 +170,9 @@ pub async fn world(service: Router) -> World {
     let app = Router::new().fallback(any(move |req| vault_http(v.clone(), b.clone(), req)));
     tokio::spawn(async move { axum::serve(l, app).await });
 
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://localhost:{}", l.local_addr().unwrap().port());
-    let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let broker_host = format!("localhost:{}", b.local_addr().unwrap().port());
+    let (l, b) = (doors.server, doors.broker);
+    let [origin, broker_origin] = doors.origins;
+    let broker_host = broker_origin.split_once("//").unwrap().1.to_owned();
     let mut cfg = Config::new(&origin, "127.0.0.1:0", data.path().to_path_buf()).unwrap();
     let token_file = match &real {
         Some(_) => std::env::var("KH_TEST_VAULT_TOKEN_FILE").unwrap().into(),
@@ -163,7 +184,7 @@ pub async fn world(service: Router) -> World {
     };
     let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
     let desk = BrokerConfig {
-        origin: format!("http://{broker_host}").parse().unwrap(),
+        origin: broker_origin.parse().unwrap(),
         socket: secrets.path().join("desk.sock"),
         uid,
     };

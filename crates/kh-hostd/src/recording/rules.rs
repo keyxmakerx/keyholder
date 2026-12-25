@@ -1,7 +1,7 @@
 //! The audit rules that the helper puts in the kernel, in the kernel's own form (`struct audit_rule_data`).
 
-use super::parse::{KEY_COMMAND, KEY_FILE, KEY_RING, KEY_TRY};
-use kh_core::id::FolderLoanId;
+use super::parse::{KEY_COMMAND, KEY_FILE, KEY_READ, KEY_RING, KEY_TRY};
+use kh_core::id::{DeliveryId, FolderLoanId};
 
 const LIST_EXIT: u32 = 4;
 const LIST_EXCLUDE: u32 = 5;
@@ -18,11 +18,13 @@ const ARCH: u32 = 11;
 const MESSAGE: u32 = 12;
 const EXIT: u32 = 103;
 const SUCCESS: u32 = 104;
+const WATCH: u32 = 105;
 const PERM: u32 = 106;
 const DIR: u32 = 107;
 const KEY: u32 = 210;
 
 const EQUAL: u32 = 0x4000_0000;
+const NOT_EQUAL: u32 = 0x3000_0000;
 const AT_LEAST: u32 = 0x6000_0000;
 const AT_MOST: u32 = 0x5000_0000;
 
@@ -66,7 +68,8 @@ const EVERY_CALL: [u32; 64] = {
 };
 /// Writing, reading, and changing rights. Starting a program is left to the rules for programs, since the first rule
 /// that matches is the only one that counts.
-const USES: u32 = 2 | 4 | 8;
+const USES: u32 = 2 | READING | 8;
+const READING: u32 = 4;
 
 /// One rule, as the kernel lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,15 +87,16 @@ impl Rule {
     fn with(
         list: u32,
         mask: &[u32; 64],
-        dir: Option<&str>,
+        place: Option<(u32, &str)>,
         fields: &[(u32, u32, u32)],
         key: &str,
     ) -> Self {
         let mut words = vec![0_u32; FIXED_BYTES / 4];
         let len = |t: &str| u32::try_from(t.len()).unwrap_or(0);
+        let text = place.map(|(_, p)| p);
         // The texts follow the numbers, in the order of their fields.
-        let all: Vec<(u32, u32, u32)> = dir
-            .map(|d| (DIR, EQUAL, len(d)))
+        let all: Vec<(u32, u32, u32)> = place
+            .map(|(field, p)| (field, EQUAL, len(p)))
             .into_iter()
             .chain(fields.iter().copied())
             .chain([(KEY, EQUAL, len(key))])
@@ -106,9 +110,9 @@ impl Rule {
             words[67 + FIELDS + i] = *value;
             words[67 + 2 * FIELDS + i] = *op;
         }
-        words[67 + 3 * FIELDS] = dir.map_or(0, len) + len(key);
+        words[67 + 3 * FIELDS] = text.map_or(0, len) + len(key);
         let mut b: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
-        b.extend(dir.unwrap_or_default().as_bytes());
+        b.extend(text.unwrap_or_default().as_bytes());
         b.extend(key.as_bytes());
         Self(b)
     }
@@ -168,6 +172,7 @@ impl Rule {
                 .iter()
                 .any(|w| k == w.as_bytes())
                 || k.starts_with(KEY_FILE.as_bytes())
+                || k.starts_with(KEY_READ.as_bytes())
         })
     }
 
@@ -210,9 +215,19 @@ pub fn for_folder(uid: u32, ranges: &[(u32, u32)], loan: FolderLoanId, path: &st
         .map(|mut w| {
             w.splice(0..0, [(PERM, EQUAL, USES)]);
             w.push((SUCCESS, EQUAL, 1));
-            Rule::with(LIST_EXIT, &EVERY_CALL, Some(path), &w, &key)
+            Rule::with(LIST_EXIT, &EVERY_CALL, Some((DIR, path)), &w, &key)
         })
         .collect()
+}
+
+/// The rule for reads of a delivered value by anyone but these uids.
+#[must_use]
+pub fn for_reads(delivery: DeliveryId, path: &str, but: &[u32]) -> Rule {
+    let mut fields = vec![(PERM, EQUAL, READING)];
+    fields.extend(but.iter().map(|u| (UID, NOT_EQUAL, *u)));
+    fields.push((SUCCESS, EQUAL, 1));
+    let key = format!("{KEY_READ}{delivery}");
+    Rule::with(LIST_EXIT, &EVERY_CALL, Some((WATCH, path)), &fields, &key)
 }
 
 /// The rules for refused tries of an account that has a lent folder. Their name can be anywhere: if the folder above a
@@ -317,6 +332,11 @@ mod tests {
             .into_iter()
             .chain(for_folder(7, &[(9, 10)], loan, "/srv/site"))
             .chain(for_tries(7))
+            .chain([for_reads(
+                DeliveryId::from_parts(1, [1; 10]).unwrap(),
+                "/etc/site/db",
+                &[0, 33],
+            )])
         {
             assert!(r.is_ours());
             assert_eq!(Rule::listed(r.bytes()), Some(r.clone()));

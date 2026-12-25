@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
 use kh_cli::wait::Waited;
-use kh_cli::{Error, broker, duration, folder, output, ssh, sudo, visit};
+use kh_cli::{Error, broker, deliver, duration, folder, output, ssh, sudo, visit};
 use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
@@ -115,6 +115,19 @@ enum Cmd {
         122 not approved in time, 123 the helper or Keyholder failed, 124 the helper went away while it opened."
     )]
     Folder(FolderCmd),
+    /// Have the value of a key put where a service on this machine finds it.
+    ///
+    /// The owner approves each one. You never see the value, only where the service finds it.
+    #[command(
+        args_conflicts_with_subcommands = true,
+        after_help = "Examples:\n  \
+        kh deliver list\n  \
+        kh deliver db-password --why 'The site needs the new database password'\n\n\
+        Only the place where the service finds the value goes to standard output. Exit codes: 0 done, 120 refused,\n\
+        121 declined, 122 not approved in time, 123 the helper or Keyholder failed, 124 the helper went away while it\n\
+        wrote."
+    )]
+    Deliver(DeliverCmd),
     /// Get into another machine for some time.
     ///
     /// The owner approves each visit. The connection goes to the machine itself, and at the end every program that you
@@ -197,6 +210,25 @@ struct FolderCmd {
     ask: Option<FolderAsk>,
     #[arg(long, hide = true, global = true)]
     socket: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct DeliverCmd {
+    #[command(subcommand)]
+    what: Option<DeliverWhat>,
+    /// The name of the delivery, as `kh deliver list` shows it.
+    name: Option<String>,
+    /// Why, in at least 15 characters. Shown to the owner as your claim.
+    #[arg(long, requires = "name")]
+    why: Option<String>,
+    #[arg(long, hide = true, global = true)]
+    socket: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum DeliverWhat {
+    /// Show what this account may ask for, and what is delivered.
+    List,
 }
 
 #[derive(Subcommand, Debug)]
@@ -374,6 +406,21 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             })?;
             return Ok(sudo::run(&ask, s.socket.clone(), cli.json));
         }
+        Cmd::Deliver(d) => {
+            let ask = match (&d.what, &d.name, &d.why) {
+                (Some(DeliverWhat::List), ..) => deliver::list(),
+                (None, Some(name), Some(why)) => {
+                    check_text(TextField::Reason, why)?;
+                    deliver::ask(name, why)
+                }
+                _ => {
+                    return Err(Error::Usage(
+                        "say which delivery and --why, or list".to_owned(),
+                    ));
+                }
+            };
+            return Ok(deliver::run(&ask, d.socket.clone(), cli.json));
+        }
         Cmd::Folder(f) => {
             let ask = match (&f.what, &f.ask) {
                 (Some(FolderWhat::List), _) => folder::list(),
@@ -400,7 +447,7 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
     }
     let api = connect(&cli)?;
     match &cli.cmd {
-        Cmd::Sudo(_) | Cmd::Folder(_) => Ok(0),
+        Cmd::Sudo(_) | Cmd::Folder(_) | Cmd::Deliver(_) => Ok(0),
         Cmd::Whoami => {
             show_value(cli.json, &api.whoami()?);
             Ok(0)

@@ -3,8 +3,9 @@
 use crate::ca;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use kh_hostd::trust::Signed;
-use kh_hostd::wire::{Call, Connect, NewPolicy, Order, Reply, SshWork, Vouched};
+use kh_core::id::DeliveryId;
+use kh_hostd::trust::{Signed, plain_https};
+use kh_hostd::wire::{Call, Connect, DeliveryTask, NewPolicy, Order, Reply, SshWork, Vouched};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::{redirect, retry};
 use serde::Deserialize;
@@ -54,6 +55,7 @@ struct Policy {
     policy: Option<NewPolicy>,
     passkeys: Vec<String>,
     trusts: Vec<Vouched>,
+    broker: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +66,24 @@ struct Orders {
 #[derive(Deserialize)]
 struct Work {
     work: Vec<SshWork>,
+}
+
+#[derive(Deserialize)]
+struct Delivery {
+    state: String,
+    order: String,
+    broker: Option<String>,
+    proof: Option<Signed>,
+}
+
+#[derive(Deserialize)]
+struct Sealed {
+    sealed: String,
+}
+
+#[derive(Deserialize)]
+struct Deliveries {
+    work: Vec<DeliveryTask>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +141,13 @@ fn answer<T: DeserializeOwned>(r: RequestBuilder) -> Result<T, Failed> {
         return Err(Failed::Unreachable);
     }
     Err(Failed::No(p.error.code))
+}
+
+/// Where the broker hands over a delivery. Only an `https://` address with nothing after the host and port will do.
+fn broker_url(broker: &str, id: DeliveryId) -> Option<Url> {
+    let mut u = plain_https(broker)?;
+    u.set_path(&format!("/deliveries/{id}"));
+    Some(u)
 }
 
 impl Keyholder {
@@ -204,6 +231,12 @@ impl Keyholder {
             minutes: f.minutes,
             proof: f.proof,
         };
+        let delivery = |d: Delivery| Reply::Delivery {
+            state: d.state,
+            order: d.order,
+            broker: d.broker,
+            proof: d.proof,
+        };
         match call {
             Call::Find => self.find(),
             Call::Enrol { random, proof } => {
@@ -219,6 +252,7 @@ impl Keyholder {
                 policy: p.policy,
                 passkeys: p.passkeys,
                 trusts: p.trusts,
+                broker: p.broker,
             }),
             Call::Status {
                 accepted_serial,
@@ -356,6 +390,51 @@ impl Keyholder {
                 let body = json!({ "account": account, "programs_ended": programs_ended });
                 answer(self.post("ssh/strays", &body)).map(done)
             }
+            Call::DeliveryAsk {
+                delivery: doc,
+                reason,
+            } => {
+                let body = json!({ "delivery": doc, "reason": reason });
+                answer(self.post("deliveries", &body)).map(delivery)
+            }
+            Call::DeliveryRefused {
+                id,
+                account,
+                delivery: name,
+                reason,
+                rule,
+            } => {
+                let body = json!({
+                    "id": id, "account": account, "delivery": name, "reason": reason, "rule": rule,
+                });
+                answer(self.post("deliveries/refusals", &body)).map(delivery)
+            }
+            Call::DeliveryWait { id } => answer(
+                self.get(&format!("deliveries/{id}?wait={WAIT_SECS}"))
+                    .timeout(Duration::from_secs(WAIT_SECS) + CALL_TIME),
+            )
+            .map(delivery),
+            Call::DeliveryCancel { id } => answer(
+                self.client
+                    .delete(self.url(&format!("deliveries/{id}")))
+                    .bearer_auth(self.token.as_str()),
+            )
+            .map(done),
+            Call::DeliveryFetch { id, broker } => {
+                let url = broker_url(&broker, id).ok_or(Failed::Unreachable)?;
+                // Checked against the same pinned CA as Keyholder. The broker asks Keyholder and the vault first.
+                let r = self.client.post(url).bearer_auth(self.token.as_str());
+                answer(r.timeout(ANSWER_TIME)).map(|s: Sealed| Reply::Sealed { sealed: s.sealed })
+            }
+            Call::DeliveryWork => answer(
+                self.get(&format!("deliveries/work?wait={WAIT_SECS}"))
+                    .timeout(Duration::from_secs(WAIT_SECS) + CALL_TIME),
+            )
+            .map(|w: Deliveries| Reply::DeliveryWork { work: w.work }),
+            Call::DeliveryReport { id, report } => {
+                let body = serde_json::to_value(&report).map_err(|_| Failed::Unreachable)?;
+                answer(self.post(&format!("deliveries/{id}/report"), &body)).map(done)
+            }
         }
     }
 
@@ -386,5 +465,35 @@ impl Keyholder {
         Ok((bare, 0)
             .to_socket_addrs()?
             .any(|a| UdpSocket::bind((a.ip(), 0)).is_ok()))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_is_fetched_only_from_a_plain_https_address() {
+        let id = DeliveryId::from_parts(1, [1; 10]).unwrap();
+        let url = |b: &str| broker_url(b, id).map(|u| u.to_string());
+        for b in [
+            "https://broker.example:8443",
+            "https://broker.example:8443/",
+        ] {
+            let want = format!("https://broker.example:8443/deliveries/{id}");
+            assert_eq!(url(b), Some(want));
+        }
+        for b in [
+            "http://broker.example",
+            "https://broker.example/x",
+            "https://user@broker.example",
+            "https://broker.example?x=",
+            "https://broker.example#x",
+            "broker.example",
+            "",
+        ] {
+            assert_eq!(url(b), None, "{b}");
+        }
     }
 }
