@@ -69,7 +69,7 @@ its value over a rule that nobody has accepted yet. Taking a delivery away, or i
 
 ## Where the value goes
 
-**As a systemd credential.** The helper writes the value to `/etc/keyholder/credstore/<name>`, root's, mode `0400`, in a
+**As a systemd credential.** The helper writes the value to `/etc/keyholder/credstore/<name of the rule>`, root's, mode `0400`, in a
 folder that only root can enter. It adds a drop-in to the unit with `LoadCredential=<credential>:<that path>`, and
 reloads systemd. This needs systemd 247. systemd gives the service its own copy under `$CREDENTIALS_DIRECTORY`, readable
 only by the service's user, on a file system that isn't swapped out, and never in the environment, where
@@ -87,12 +87,20 @@ The helper restarts the service only when the rule says so. Otherwise it says th
 The helper checks these when the request is made, again right before it writes, and every 30 seconds while the
 delivery stands. If one becomes true later, the value is removed and the owner is alerted.
 
-- The service runs as the AI's account, one of its subuid ranges, or a group the AI's account is in; or it has
-  `DynamicUser=` and could share a uid with it.
-- **The AI can change what the service does at start**: it can write the unit file or a drop-in, the program in
-  `ExecStart=` and the others, a folder on their paths, an `EnvironmentFile=`, the `WorkingDirectory=`, or a file
-  the unit names with `ReadWritePaths=` or the like. The helper reads the unit as systemd shows it
-  (`systemctl show`) and checks each path, as `kh sudo` checks programs.
+- The service runs as the AI's account, one of its subuid ranges, or with a group that an AI's account is in. The same
+  goes for its processes, if it runs now: a unit can say one user and its program become another.
+- The service has `DynamicUser=`. Its user changes and could be one of the AI's, and the helper couldn't tell its reads
+  from others'. A unit that starts its program with `sudo`, `su` or the like is refused for the same reason.
+- **The AI can change what the service does at start**: it can write the unit file or a drop-in, or the folder where one
+  could be added, the program in `ExecStart=` and the others, a folder on their paths, an `EnvironmentFile=`, the
+  `WorkingDirectory=`, or a file the unit names with `ReadWritePaths=` or the like. The helper reads the unit as systemd
+  shows it (`systemctl show`) and checks each path, as `kh sudo` checks programs, and every path in the arguments and the
+  environment. It looks through everything in the folder that the service works in and next to its scripts, because one
+  module that the AI owns is enough. More than 100,000 files there can't be checked, and are refused.
+- The unit was changed since systemd read it, or systemd knows it under another name.
+- For a file: a reader that is an AI's account or root, a group that an AI's account is in, or a user who shares a group
+  with one. The console refuses such a rule outright, and the helper looks again before each write. The reader must also
+  be the one the service runs as, or the service starts as root.
 - The AI can write anywhere on the path to the credential store or to a `file` target, or the target is inside a
   folder that is lent to an AI.
 - The service runs inside a container, or under another service manager, where the helper can't see who reads it.

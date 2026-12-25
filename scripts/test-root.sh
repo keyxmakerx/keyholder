@@ -12,13 +12,14 @@ if [ "${1:-}" = alpine ]; then target="--target $(uname -m)-unknown-linux-musl";
 # shellcheck disable=SC2086 # Two words, or none.
 cargo build --locked $target -p kh-cli -p kh-hostd -p kh-hostd-net
 # shellcheck disable=SC2086
-bins=$(cargo test --locked $target -p kh-hostd -p kh-noleak --test root --test service --test recording --test folders --test ssh --test root_helper \
+bins=$(cargo test --locked $target -p kh-hostd -p kh-noleak --test root --test service --test recording --test folders --test ssh --test deliver --test root_helper \
 	--no-run --message-format=json |
 	jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable')
-[ "$(echo "$bins" | wc -l)" -eq 6 ]
+[ "$(echo "$bins" | wc -l)" -eq 7 ]
 for bin in $bins; do
-	# One tests the kernel, which is the same one, and the other OpenSSH's server. The container has the tools for neither.
-	case "$target,$bin" in ?*,*/recording-* | ?*,*/ssh-*) continue ;; esac
+	# One tests the kernel, which is the same one, and the others OpenSSH's server and systemd. The container has the tools for
+	# none of them.
+	case "$target,$bin" in ?*,*/recording-* | ?*,*/ssh-* | ?*,*/deliver-*) continue ;; esac
 	if [ -z "$target" ]; then
 		sudo env KH_TEST_ROOT=1 "$bin"
 	else

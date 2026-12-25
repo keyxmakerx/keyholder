@@ -4,6 +4,8 @@
 
 use crate::account;
 use crate::daemon::Place;
+use crate::deliver::{Ai, Around, Systemd, check_reader};
+use crate::folders::survey::Refusal;
 use crate::folders::walk::{Pin, Seen, open_real};
 use crate::folders::{check_kernel, check_ranges};
 use crate::netproc::Source;
@@ -20,7 +22,7 @@ use crate::wire::{Call, Connect, Reply};
 use kh_core::activity::NO_TEXT;
 use kh_core::id::FolderLoanId;
 use kh_core::root::Section;
-use kh_core::root::delivery::{Reader, Target};
+use kh_core::root::delivery::{DeliveryRule, Reader, Target};
 use kh_core::root::policy::Grant;
 use kh_core::root::shown::shown;
 use kh_proof::enrol::{Answer, Code, MAX_ANSWER_BYTES};
@@ -103,6 +105,39 @@ fn look_at_folders(t: &Trust, section: &Section) -> io::Result<Look> {
         look.pins.insert(path.clone(), now);
     }
     Ok(look)
+}
+
+/// The accounts of every AI that these rules name or that was added here.
+fn every_ai(t: &Trust, section: &Section) -> Result<Vec<Ai>, Refusal> {
+    let names: BTreeSet<&String> = section.accounts.keys().chain(t.accounts().keys()).collect();
+    let mut all = Vec::new();
+    for a in names {
+        all.extend(Ai::of(a)?);
+    }
+    Ok(all)
+}
+
+/// Looks whether each delivery of these rules could be made on this machine now. Returns why not, by name.
+fn look_at_deliveries(place: &Place, ais: &[Ai], section: &Section) -> Vec<(String, Refusal)> {
+    let lent = || -> io::Result<Vec<String>> {
+        let folders = place.folders();
+        let all = folders.all()?;
+        all.into_iter()
+            .map(|id| Ok(folders.load(id)?.loan.doc.path))
+            .collect()
+    };
+    let lent = lent().map_err(|e| Refusal::new("cannot_look", format!("the lent folders: {e}")));
+    let look = |name: &str, rule: &DeliveryRule| {
+        let a = Around {
+            ais,
+            lent: &lent.clone()?,
+            ours: &[],
+        };
+        Systemd::installed()?.look(name, rule, a)
+    };
+    let all = section.deliveries.iter();
+    all.filter_map(|(name, rule)| Some((name.clone(), look(name, rule).err()?)))
+        .collect()
 }
 
 /// The owner at the machine.
@@ -476,6 +511,27 @@ impl Console<'_> {
                 rule.service,
                 if rule.restart { " The service restarts." } else { "" }
             ))?;
+        }
+        if !new.deliveries.is_empty() {
+            let ais = every_ai(&t, new).map_err(|e| Stopped(e.message))?;
+            for (name, rule) in &new.deliveries {
+                // A file that an AI could read is wrong whatever becomes of the service. One that isn't set up yet is not.
+                if let Target::File { reader, .. } = &rule.to
+                    && let Err(e) = check_reader(reader, &ais)
+                    && e.rule != "no_such_reader"
+                {
+                    return stop(format!(
+                        "delivery {name}: {}. Nothing was accepted",
+                        e.message
+                    ));
+                }
+            }
+            for (name, e) in look_at_deliveries(place, &ais, new) {
+                self.say(format!(
+                    "\nAs this machine is now, delivery {name} would be refused: {}",
+                    shown(&e.message)
+                ))?;
+            }
         }
         if !self.yes("\nAllow this on this machine?")? {
             return stop("nothing was accepted");
@@ -936,6 +992,17 @@ impl Console<'_> {
                 "note     the visit {id} to {} is open",
                 shown(&d.account)
             ))?;
+        }
+        if !t.in_force().deliveries.is_empty() {
+            match every_ai(&t, t.in_force()) {
+                Ok(ais) => {
+                    for (name, e) in look_at_deliveries(place, &ais, t.in_force()) {
+                        let why = shown(&e.message);
+                        bad(self, format!("delivery {name} would be refused: {why}"))?;
+                    }
+                }
+                Err(e) => bad(self, e.message)?,
+            }
         }
         match records.low_disk() {
             Ok(false) => self.say("ok       disk space")?,

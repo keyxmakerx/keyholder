@@ -65,6 +65,8 @@ jobs:
       # Ubuntu may start it at the first connection only.
       - run: sudo systemctl start ssh.service && systemctl status --no-pager ssh.service
       - run: scripts/test-ssh-systemd.sh
+      - name: What systemd says of a service, for deliveries
+        run: scripts/test-deliver-systemd.sh
       - if: failure()
         run: sudo journalctl --no-pager -n 200 -u ssh.service
 
