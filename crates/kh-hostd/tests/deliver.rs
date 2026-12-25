@@ -419,10 +419,27 @@ fn a_service_that_shares_its_user_is_refused() {
     fs::write(own.parent().unwrap().join("cgroup.procs"), "").unwrap();
     fs::write(own.join("cgroup.procs"), job.id().to_string()).unwrap();
     let inside = [&credential(), &user, &group].map(look);
+    // It started after systemd was first asked.
+    let file = w.at("site.service.show");
+    let started = fs::read_to_string(&file).unwrap();
+    let stopped = started.replace("ControlGroup=", "ControlGroup=\nWas=");
+    fs::write(w.at("stopped"), stopped).unwrap();
+    let late = format!(
+        "case \"$*\" in *Id,*site.service) exec cat {}/stopped;; esac\nexec cat",
+        w.dir.path().display()
+    );
+    let ctl = fs::read_to_string(&w.s.systemctl).unwrap();
+    fs::write(
+        &w.s.systemctl,
+        ctl.replace("\nexec cat", &format!("\n{late}")),
+    )
+    .unwrap();
+    let late = [&credential(), &user, &group].map(look);
     job.kill().unwrap();
     job.wait().unwrap();
     assert_eq!(outside, [Some("user_is_shared"); 3]);
     assert_eq!(inside, [None; 3]);
+    assert_eq!(late, [None; 3]);
 }
 
 #[test]

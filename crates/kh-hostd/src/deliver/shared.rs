@@ -47,7 +47,20 @@ impl Alone<'_> {
             return Ok(());
         }
         self.units(s)?;
-        self.processes(cgroups)
+        let first = self.processes(cgroups);
+        if first.is_ok() {
+            return first;
+        }
+        // The service may have started after systemd was asked for its cgroup, and the process be its own.
+        let has = s.show(self.service, &["ControlGroup"])?;
+        let group = has
+            .get("ControlGroup")
+            .and_then(|v| v.first())
+            .map_or("", String::as_str);
+        if group == self.group {
+            return first;
+        }
+        Alone { group, ..*self }.processes(cgroups)
     }
 
     fn units(&self, s: &Systemd) -> Result<(), Refusal> {
