@@ -2013,7 +2013,9 @@ components:
             (the vault's policies or settings changed and no person has checked them yet), `audit_mismatch`
             (the vault's log shows something Keyholder did not approve, or can't be read, and no person has
             checked it yet), `log_mismatch` (Keyholder's own event log was changed, and no person has checked
-            it yet).
+            it yet), `database_behind` (Keyholder's database is an older copy, and nobody has run
+            `keyholder restored` yet), `database_unchecked` (Keyholder has not yet compared its database
+            with the vault since it started).
           enum:
             - sealed
             - vault_unreachable
@@ -2022,6 +2024,8 @@ components:
             - vault_drift
             - audit_mismatch
             - log_mismatch
+            - database_behind
+            - database_unchecked
         message:
           type: string
 

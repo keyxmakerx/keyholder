@@ -20,6 +20,7 @@ pub mod health;
 pub mod init;
 pub mod layout;
 mod loan;
+mod mark;
 mod reader;
 mod secret;
 pub mod snapshot;
@@ -35,5 +36,6 @@ pub use kh_core::id::{KeyId, LoanId, UseId};
 pub use loan::{
     Accessor, IssuedLoan, LoanTerms, MAX_TTL, MAX_USES, MIN_TTL, Revoked, TokenInfo, WrappedLoan,
 };
+pub use mark::Mark;
 pub use reader::LoanReader;
 pub use secret::{LoanToken, SecretValue, VaultToken, WrappingToken};

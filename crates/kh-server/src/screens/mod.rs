@@ -174,6 +174,21 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
                 label: "I looked into this: acknowledge with passkey",
             }),
         }),
+        Ok(Some(Halt::StoreBehind)) => Some(HaltView {
+            text: "This is an older copy of Keyholder's database, so nothing is lent and nothing can be approved. It may still trust AI tokens, passkeys and a recovery code that were taken away since. If you put a backup back, run “docker exec -it keyholder keyholder restored” on Keyholder's machine. It ends every AI token, pauses every AI, and shows you the passkeys to check. If you did not put a backup back, someone changed Keyholder's database: press “Shut it all down” and look at this machine.",
+            detail: crate::restored::state(&app.store)
+                .await
+                .ok()
+                .and_then(|s| s.finding),
+            detail_label: "What did not match:",
+            action: None,
+        }),
+        Ok(Some(Halt::StoreUnchecked)) => Some(HaltView {
+            text: "Keyholder is checking that its database is not an older copy. Nothing is lent and nothing can be approved until that is done. If this stays for more than a minute, look at Keyholder's log.",
+            detail: None,
+            detail_label: "",
+            action: None,
+        }),
         Ok(Some(Halt::AuditMismatch)) => Some(HaltView {
             text: "The vault's own log does not match what you approved, so nothing is lent or read. If you can't explain it, someone may hold Keyholder's vault token: press “Shut it all down”, make a new vault token, replace the values of the keys named here, and add your alert channels again in Settings: the old token was the key to them. Halting alone does not lock out a stolen token.",
             detail: match crate::audit::open_findings(&app.store).await {

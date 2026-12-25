@@ -575,6 +575,14 @@ async fn logs_that_do_not_match_stop_root_too() {
             "UPDATE anchor_state SET halted_at = 1, finding = 'x', next_epoch = 2, next_from = 1",
             Halt::LogMismatch,
         ),
+        (
+            "UPDATE store_state SET behind_at = 1, finding = 'x', vault_epoch = 0",
+            Halt::StoreBehind,
+        ),
+        (
+            "UPDATE store_state SET waiting_since = 1",
+            Halt::StoreUnchecked,
+        ),
     ] {
         let w = World::new().await;
         let approved = w.asked().await;

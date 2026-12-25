@@ -292,8 +292,13 @@ pub async fn end_host_requests(
 }
 
 /// Refuses while everything is shut down, or while the vault's log shows a use of Keyholder's keys that nobody
-/// approved: then someone may be inside Keyholder. A sealed vault doesn't matter here.
+/// approved: then someone may be inside Keyholder. A sealed vault matters only after a start, until Keyholder could
+/// compare its database with the vault's note: an older copy may still trust what was taken away since.
 pub(crate) async fn not_stopped(conn: &mut SqliteConnection) -> Result<(), LendError> {
+    let store = crate::store_state(&mut *conn).await?;
+    if store.behind {
+        return Err(LendError::Halted(Halt::StoreBehind));
+    }
     let shut: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM lending_state WHERE shut_down_at IS NOT NULL)",
     )
@@ -313,6 +318,9 @@ pub(crate) async fn not_stopped(conn: &mut SqliteConnection) -> Result<(), LendE
     }
     if crate::audit::halted_by_finding(conn).await? {
         return Err(LendError::Halted(Halt::AuditMismatch));
+    }
+    if store.waiting {
+        return Err(LendError::Halted(Halt::StoreUnchecked));
     }
     Ok(())
 }
