@@ -138,3 +138,102 @@ async fn a_sealed_vault_alert_reaches_a_sealed_channel() {
     drop(tx);
     task.await.unwrap();
 }
+
+/// One start of the server beside a vault in state `s`, up to the alert it sends, if any.
+async fn start_beside(
+    store: &kh_server::events::Store,
+    key: &Arc<kh_server::sealed::AlertKey>,
+    s: SealState,
+) {
+    let before = vault_events(store).await.len();
+    let (tx, rx) = watch::channel(s);
+    let on_unseal: OnUnseal = Box::new(|| Box::pin(async {}));
+    let task = tokio::spawn(follow(
+        rx,
+        store.clone(),
+        kh_server::alerts::http_client().unwrap(),
+        Some(key.clone()),
+        on_unseal,
+    ));
+    settle(store, before + 1).await;
+    drop(tx);
+    // Ends once the alert, if any, was sent.
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn restarts_beside_a_sealed_vault_alert_once() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let store = store().await;
+    let key = Arc::new(kh_server::sealed::AlertKey::derive(b"s.seal-test-token"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicU32::new(0));
+    let counter = hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            // The first alert is refused, so it told nobody.
+            let answer = if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                "500 Internal Server Error"
+            } else {
+                "200 OK"
+            };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !String::from_utf8_lossy(&got).contains("Keyholder: vault") {
+                let m = s.read(&mut buf).await.unwrap();
+                assert!(m > 0);
+                got.extend_from_slice(&buf[..m]);
+            }
+            let answer =
+                format!("HTTP/1.1 {answer}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            s.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    let url = kh_server::alerts::validate_url(&format!("http://127.0.0.1:{port}/hook")).unwrap();
+    kh_server::alerts::add(
+        store.pool(),
+        &key,
+        kh_server::alerts::ChannelKind::Webhook,
+        "Phone",
+        &url,
+    )
+    .await
+    .unwrap();
+    let hits = || hits.load(Ordering::SeqCst);
+
+    start_beside(&store, &key, SealState::Sealed).await;
+    assert_eq!(hits(), 1);
+    // An alert about something else gets through five minutes later. It says nothing about the vault.
+    let http = kh_server::alerts::http_client().unwrap();
+    let sent = kh_server::alerts::notify_all(
+        store.pool(),
+        Some(&key),
+        &http,
+        "Keyholder: vault drift, lending halted",
+        "Something else.",
+    )
+    .await;
+    assert_eq!(sent, (1, 0));
+    assert_eq!(hits(), 2);
+    sqlx::query("UPDATE alert_deliveries SET at_ms = at_ms + 300000")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    start_beside(&store, &key, SealState::Sealed).await;
+    assert_eq!(hits(), 3, "the first one did not get through");
+    for _ in 0..3 {
+        start_beside(&store, &key, SealState::Sealed).await;
+    }
+    assert_eq!(hits(), 3, "already told");
+    let last = vault_events(&store).await.pop().unwrap();
+    assert!(last.1.contains(r#""repeat":true"#), "{}", last.1);
+
+    // Unsealed in between, so the next seal is news.
+    start_beside(&store, &key, SealState::Unsealed).await;
+    start_beside(&store, &key, SealState::Sealed).await;
+    assert_eq!(hits(), 4);
+    store.verify(&[]).await.unwrap();
+}
