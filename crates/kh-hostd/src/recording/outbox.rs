@@ -12,7 +12,7 @@ use crate::program::hex;
 use crate::records;
 use crate::service::random;
 use kh_core::activity::{
-    Batch, FileAction, MAX_FILES_BYTES, MAX_ROWS, MAX_ROWS_BYTES, Ran, Touched,
+    Batch, FileAction, MAX_FILES_BYTES, MAX_ROWS, MAX_ROWS_BYTES, Ran, Refused, Touched,
 };
 use kh_core::id::HostId;
 use rustix::fs::OFlags;
@@ -31,6 +31,9 @@ const EVERY: Duration = Duration::from_secs(60);
 const MOST: usize = 500;
 /// How many of a batch's files may only have been read, so that reading can't crowd out changes.
 const MOST_READ: usize = MAX_ROWS / 2;
+/// How many rows of a batch only tries of left-out files may take, so that nothing else can crowd them out.
+const FOR_LEFT_OUT: usize = 50;
+const BYTES_FOR_LEFT_OUT: usize = 40 * 1024;
 /// How many different things done with files one batch remembers, to write each of them once.
 const MOST_KNOWN: usize = 50_000;
 
@@ -89,9 +92,18 @@ impl Open {
             return Some(i);
         }
         let bytes = serde_json::to_vec(&t).map_or(usize::MAX, |v| v.len() + 1);
-        let read = t.action == FileAction::Read;
-        if self.files.len() >= MAX_ROWS
-            || self.files_bytes.saturating_add(bytes) > MAX_FILES_BYTES
+        let left_out = t.refused == Some(Refused::LeftOut);
+        let read = t.action == FileAction::Read && !left_out;
+        let (rows, room) = if left_out {
+            (MAX_ROWS, MAX_FILES_BYTES)
+        } else {
+            (
+                MAX_ROWS - FOR_LEFT_OUT,
+                MAX_FILES_BYTES - BYTES_FOR_LEFT_OUT,
+            )
+        };
+        if self.files.len() >= rows
+            || self.files_bytes.saturating_add(bytes) > room
             || (read && self.files_read >= MOST_READ)
         {
             self.more_files += 1;
@@ -266,6 +278,7 @@ impl To {
             cut: d.cut,
             root: d.uid == 0 || d.euid == 0,
             login: login.flatten().map(|l| l.name.clone()),
+            refused: d.refused,
         });
         if o.known.len() < MOST_KNOWN {
             o.known.insert(same(d), at);
@@ -278,7 +291,9 @@ impl To {
         if f.program.is_some() {
             let rows = self.open.iter_mut().flat_map(|o| &mut o.files);
             for r in rows.filter(|r| r.loan == f.loan && r.path == f.path) {
-                if matches!(r.action, FileAction::Created | FileAction::Written) {
+                if r.refused.is_none()
+                    && matches!(r.action, FileAction::Created | FileAction::Written)
+                {
                     r.size = size;
                 }
             }
@@ -299,6 +314,7 @@ impl To {
             cut: false,
             root: false,
             login: None,
+            refused: None,
         });
     }
 }
@@ -704,6 +720,7 @@ mod tests {
             uid: 1001,
             euid: 1001,
             cut: false,
+            refused: None,
         }
     }
 
@@ -721,6 +738,28 @@ mod tests {
             }),
             program: program.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn nothing_crowds_out_a_try_of_what_was_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        let mut o = open(d.path(), 1);
+        for i in 0..MAX_ROWS {
+            o.file(&deed(1, FileAction::Written, &format!("w{i}")))
+                .unwrap();
+        }
+        let tried = Deed {
+            refused: Some(Refused::LeftOut),
+            ..deed(2, FileAction::Read, ".env")
+        };
+        o.file(&tried).unwrap();
+        o.close().unwrap();
+        let sent = all(&mut o, 1);
+        let b = &sent[0];
+        assert_eq!(b.files.len(), MAX_ROWS - FOR_LEFT_OUT + 1);
+        assert_eq!(b.more_files, FOR_LEFT_OUT as u64);
+        assert_eq!(b.files.last().unwrap().refused, Some(Refused::LeftOut));
+        b.check().unwrap();
     }
 
     #[test]

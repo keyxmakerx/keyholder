@@ -348,12 +348,13 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
         cut: bool,
         as_root: bool,
         login: Option<String>,
+        refused: Option<String>,
         folder: String,
         machine: String,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT f.id, f.at, f.times, f.account, f.loan_id, f.action, f.path, f.new_path, f.program, f.size, f.cut,
-                f.as_root, f.login, r.path AS folder, h.name AS machine
+                f.as_root, f.login, f.refused, r.path AS folder, h.name AS machine
            FROM activity_files f JOIN hosts h ON h.id = f.host_id JOIN folder_requests r ON r.id = f.loan_id
           WHERE f.identity_id = ?1 AND f.at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR f.host_id = ?4)
           ORDER BY f.at DESC, f.id DESC LIMIT ?5",
@@ -367,6 +368,12 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
     .await?;
     for r in rows {
         let what = match (r.action.as_str(), &r.account) {
+            _ if r.refused.as_deref() == Some("left_out") => {
+                "Tried to open a file that was left out of the loan, and didn't get it"
+            }
+            ("read", _) if r.refused.is_some() => "Tried to read a file, and was refused",
+            ("created", _) if r.refused.is_some() => "Tried to make a file here, and was refused",
+            _ if r.refused.is_some() => "Tried to change a file, and was refused",
             ("unchecked", _) if r.path.is_empty() => {
                 "The folder couldn't be looked at wholly when the loan ended, so some changes there may not be known"
             }
@@ -438,7 +445,7 @@ async fn gaps(
         }
         let rows: Vec<(i64, i64, String, Option<String>)> = sqlx::query_as(
             "SELECT seq, at_ms, kind, json_extract(data, '$.why') FROM events
-              WHERE subject = ? AND kind IN ('activity.stopped', 'activity.resumed', 'activity.refused')
+              WHERE subject = ? AND kind IN ('activity.stopped', 'activity.resumed', 'activity.refused', 'activity.gap_seen')
                 AND at_ms BETWEEN ? AND ? ORDER BY at_ms DESC LIMIT ?",
         )
         .bind(host)
@@ -455,6 +462,7 @@ async fn gaps(
             link: Some(format!("/machines/{host}")),
             what: match kind.as_str() {
                 "activity.resumed" => "Recording works again".to_owned(),
+                "activity.gap_seen" => "You said that you have looked at the lost records".to_owned(),
                 "activity.refused" => {
                     "A summary from this machine didn't follow the last one, so something may be missing".to_owned()
                 }

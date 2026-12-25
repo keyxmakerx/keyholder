@@ -304,6 +304,30 @@ pub struct Touched {
     pub root: bool,
     /// As in [`Ran`].
     pub login: Option<String>,
+    /// If it was only tried, why it didn't work. Then `action` is what the program wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+}
+
+/// Why a file couldn't be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refused {
+    /// The account has no right to do that with it.
+    NoAccess,
+    /// The loan left it out, such as one that looks like a secret.
+    LeftOut,
+}
+
+impl Refused {
+    /// The word for it in the API and the database.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoAccess => "no_access",
+            Self::LeftOut => "left_out",
+        }
+    }
 }
 
 impl Touched {
@@ -331,6 +355,7 @@ impl Touched {
             == (o.loan, o.action, &o.path, &o.to, &o.program)
             && (&self.account, self.cut, self.root, &self.login)
                 == (&o.account, o.cut, o.root, &o.login)
+            && self.refused == o.refused
     }
 }
 
@@ -420,6 +445,14 @@ impl Batch {
                 (f.action == FileAction::Renamed) == f.to.is_some(),
                 "only a renamed file has another name",
             )?;
+            bad(
+                f.refused.is_none()
+                    || matches!(
+                        f.action,
+                        FileAction::Read | FileAction::Created | FileAction::Written
+                    ),
+                "only opening can be refused",
+            )?;
             f.account.as_deref().map_or(Ok(()), name)?;
             f.login.as_deref().map_or(Ok(()), name)?;
             bad(fits(&f.program, MAX_PROGRAM), "a program can't be shown")?;
@@ -446,6 +479,88 @@ impl Batch {
     #[must_use]
     pub fn sha256(&self) -> [u8; 32] {
         Sha256::digest(serde_json::to_vec(self).unwrap_or_default()).into()
+    }
+}
+
+/// The most bytes of JSON that say what changed in a folder.
+pub const MAX_CHANGES_BYTES: usize = 1024 * 1024;
+/// The most files that one such answer names.
+pub const MAX_CHANGES: usize = 2000;
+/// The most programs that one [`Change`] names.
+pub const MAX_CHANGE_PROGRAMS: usize = 5;
+/// The longest path in it.
+const MAX_CHANGED_PATH: usize = 4096;
+
+/// Why there are no lines to show for a file.
+pub const NO_TEXT: &str = "Its contents aren't kept: it is a folder or a link, too large, not text, or it looks like it holds a secret.";
+
+/// How one file in a lent folder differs from what it was before the loan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    /// The file, from the lent folder.
+    pub path: String,
+    /// Its size before, or `None` if it wasn't there.
+    pub was: Option<u64>,
+    /// Its size at the last look, or `None` if it was gone.
+    pub now: Option<u64>,
+    /// The programs that the kernel's records name for it. If there are none, it isn't known who changed it.
+    pub programs: Vec<String>,
+    /// Whether some of the changes have no record.
+    pub unexplained: bool,
+    /// What it held in the end is what it held before.
+    pub same: bool,
+    /// The lines that differ, or `None` if the machine kept no text of it.
+    pub lines: Option<String>,
+    /// Whether some of the lines are left out here.
+    pub cut: bool,
+}
+
+impl Change {
+    /// Whether its names are short enough for an answer.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        self.path.len() <= MAX_CHANGED_PATH
+            && self.programs.len() <= MAX_CHANGE_PROGRAMS
+            && self.programs.iter().all(|p| p.len() <= MAX_CHANGED_PATH)
+    }
+}
+
+/// What a machine answers to an order that the owner signed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Answer {
+    /// What changed in the folder.
+    Changes {
+        /// By path.
+        files: Vec<Change>,
+        /// How many more changed than are listed.
+        more: u32,
+    },
+    /// Recording may go on after lost records.
+    Seen {},
+    /// The machine has nothing of the kind.
+    Nothing {},
+    /// The machine doesn't believe the order.
+    Refused {},
+    /// It couldn't be done. The machine's own log says why.
+    Failed {},
+}
+
+impl Answer {
+    /// Whether it keeps to the limits.
+    ///
+    /// # Errors
+    ///
+    /// It doesn't.
+    pub fn check(&self) -> Result<(), BadBatch> {
+        let Self::Changes { files, .. } = self else {
+            return Ok(());
+        };
+        if files.len() > MAX_CHANGES || !files.iter().all(Change::fits) {
+            return Err(BadBatch("there is more than fits in one answer"));
+        }
+        Ok(())
     }
 }
 
@@ -539,6 +654,7 @@ mod tests {
                 cut: false,
                 root: false,
                 login: None,
+                refused: None,
             }
             .fit()
         };

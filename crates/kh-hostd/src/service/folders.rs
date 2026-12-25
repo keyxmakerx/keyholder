@@ -274,7 +274,7 @@ impl<N: Net> Service<N> {
         // Keyholder starts nothing for a machine that it hasn't heard this from lately.
         let accepted = self.trust.with(|t| t.accepted_serial()).map_err(machine)?;
         self.net
-            .call(status(accepted, &self.records, Some(Recording::On)));
+            .call(status(accepted, &self.records, Some(Recording::On), None));
         match self.net.call(Call::FolderStart { id }) {
             Reply::Done => Ok(()),
             no => Err(keyholder_no(&no)),

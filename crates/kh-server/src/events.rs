@@ -42,9 +42,12 @@ pub fn parse_person(s: &str) -> Option<PersonId> {
 
 /// Every event kind this crate writes, so a typo fails a test rather than a request.
 pub const KINDS: &[&str] = &[
+    "activity.gap_seen",
+    "activity.left_out_tried",
     "activity.recorded",
     "activity.refused",
     "activity.resumed",
+    "activity.shown",
     "activity.stopped",
     "alerts.channel_added",
     "alerts.channel_removed",

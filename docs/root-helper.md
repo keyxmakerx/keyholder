@@ -136,14 +136,22 @@ own in `/var/log/audit`. Keep that folder readable by root only.
 **In a lent folder,** each file that the AI reads, makes, changes, renames or deletes is recorded too. The helper also
 looks at the folder itself, every 5 minutes and once more at the end, and lists what is different. If no record says who
 changed a file, the page says so. That can be you, or a program that kept the file open for a long time.
-A refused try, such as reading a file that was left out, isn't listed. You see only the command, if there was one.
+If the AI tries to open a file and is refused, that is listed too. For a file that was left out of the loan you also get
+an alert, at most one an hour for each loan. A search through the whole folder sets it off as well, so look at which
+program it was. Other refused tries, such as deleting a file, aren't listed.
 Very large folders, or very many changes at once, can't always be looked at wholly before the loan ends. The page says
 so then. Keyholder also lists at most 10,000 lines for each account and each loan in 24 hours, and counts the rest. The
 whole record is on the machine.
 
 The helper keeps the text of a changed file from before and after, in `/var/lib/kh-hostd/files/`, for root to read. It
 does that for text files up to 256 KB that don't look like secrets, for 90 days at most and up to 2 GB for loans that
-are over. This never leaves the machine.
+are over.
+
+**To see what changed,** open the folder in Keyholder and press **Show what changed**, or run
+`sudo kh-hostd activity show <folder id>` at the machine. The page needs your passkey, and the machine checks its
+signature before it sends anything. It sends the lines that differ, up to 1 MB, and names what doesn't fit. Keyholder
+holds them in memory for 10 minutes, for you alone, and writes down only that you looked. If someone has taken over
+your Keyholder, they can read what you ask to see, but they can't ask for it themselves.
 
 About once a minute the helper sends Keyholder a summary, which you find under Identities, on the AI's page: the
 programs, their arguments up to 1,000 characters, how often each ran, and the names and sizes of files used in lent
@@ -238,7 +246,8 @@ ends all of them. `doctor` may also need up to 30 seconds after `kh-hostd accoun
 rules, though nothing of that account starts unrecorded meanwhile.
 
 If records were lost, someone has to look first, because an AI can cause that on purpose by doing very much very fast.
-Look at the record around that time, then run `sudo kh-hostd recording resume`.
+Look at the record around that time. Then say so with your passkey on the machine's page in Keyholder, or run
+`sudo kh-hostd recording resume` at the machine.
 
 If summaries don't reach Keyholder for an hour, recording counts as stopped too. It goes on by itself once they do. If
 `journalctl -u kh-hostd` says that Keyholder refused one, the two no longer agree on what was sent, for example because

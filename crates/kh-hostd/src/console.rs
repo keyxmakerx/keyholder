@@ -9,12 +9,15 @@ use crate::folders::{check_kernel, check_ranges};
 use crate::netproc::Source;
 use crate::paths::could_read;
 use crate::program::{hash, hex};
+use crate::recording::changes::{Limits, changes};
 use crate::recording::{self, AUDITD_LOG};
 use crate::records;
 use crate::run::Runner;
 use crate::service::{Net, refresh};
 use crate::trust::Trust;
 use crate::wire::{Call, Connect, Reply};
+use kh_core::activity::NO_TEXT;
+use kh_core::id::FolderLoanId;
 use kh_core::root::Section;
 use kh_core::root::shown::shown;
 use kh_proof::enrol::{Answer, Code, MAX_ANSWER_BYTES};
@@ -324,7 +327,7 @@ impl Console<'_> {
     }
 
     fn fetch(&mut self, place: &Place) -> io::Result<()> {
-        if refresh(&place.net(), &place.trust(), &place.records()?, None).is_err() {
+        if refresh(&place.net(), &place.trust(), &place.records()?, None, None).is_err() {
             self.say("Keyholder can't be reached. This is the newest that this machine has seen.")?;
         }
         Ok(())
@@ -417,7 +420,7 @@ impl Console<'_> {
             .with(|t| t.accept_policy(&mark).map(|()| t.pin_folders(look.pins)))?
             .map_err(|e| Stopped(e.to_string()))?;
         // So that the machine's page shows it. The service does the same within a minute.
-        let _ = refresh(&place.net(), &place.trust(), &place.records()?, None);
+        let _ = refresh(&place.net(), &place.trust(), &place.records()?, None, None);
         self.say("Done.")?;
         Ok(())
     }
@@ -562,6 +565,51 @@ impl Console<'_> {
         Ok(())
     }
 
+    /// Shows what changed in a lent folder, while it is lent and for 90 days after that.
+    ///
+    /// # Errors
+    ///
+    /// Nothing is kept of such a loan, or it can't be read.
+    pub fn activity_show(&mut self, place: &Place, loan: &str) -> Done {
+        let Ok(id) = FolderLoanId::parse(loan) else {
+            return stop(
+                "a folder's id looks like g_01jfz3q8w2k7m4n6p8r0s2t4va; Keyholder shows it with the folder",
+            );
+        };
+        let dir = place.files_of(id);
+        let Some((files, _)) = changes(&dir, Limits::CONSOLE)? else {
+            return stop("nothing is kept here about that folder");
+        };
+        if files.is_empty() {
+            self.say("No file in it was found changed. Renames are in the record alone.")?;
+        }
+        for c in files {
+            let size = |s: Option<u64>| s.map_or("not there".to_owned(), |s| format!("{s} bytes"));
+            self.say(format!(
+                "\n{}  ({} before, {} after)",
+                shown(&c.path),
+                size(c.was),
+                size(c.now)
+            ))?;
+            if !c.programs.is_empty() {
+                self.say(format!("  opened by {}", shown(&c.programs.join(", "))))?;
+            }
+            if c.unexplained {
+                self.say("  changed by someone else too, or it isn't known by whom")?;
+            }
+            match c.lines {
+                _ if c.same => self.say("  it holds the same as before")?,
+                None => self.say(format!("  {NO_TEXT}"))?,
+                Some(t) => {
+                    for l in t.lines() {
+                        self.say(format!("  {}", shown(l)))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Lets recording start again after records were lost.
     ///
     /// # Errors
@@ -605,7 +653,7 @@ impl Console<'_> {
             Err(e) => bad(self, e.to_string())?,
         }
         let records = place.records()?;
-        match refresh(&place.net(), &place.trust(), &records, None) {
+        match refresh(&place.net(), &place.trust(), &records, None, None) {
             Ok(()) => self.say("ok       Keyholder answers")?,
             Err(_) => bad(
                 self,

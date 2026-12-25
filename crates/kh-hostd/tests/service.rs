@@ -24,7 +24,7 @@ use kh_hostd::records::{Records, Report};
 use kh_hostd::run::Runner;
 use kh_hostd::service::{Net, Service};
 use kh_hostd::trust::{Trust, TrustFile};
-use kh_hostd::wire::{Call, FolderReport, NewPolicy, Reply};
+use kh_hostd::wire::{Call, FolderReport, NewPolicy, Order, Reply};
 use kh_proof::enrol::Answer;
 use serde_json::json;
 use std::cell::Cell;
@@ -84,6 +84,8 @@ struct Fake {
     /// What to do about the folder.
     order: Mutex<&'static str>,
     told: Mutex<Vec<FolderReport>>,
+    /// What the owner signed about the recording. It stays there, as if Keyholder never took an answer.
+    orders: Mutex<Vec<Order>>,
 }
 
 fn folder_state(state: &str, order: &str) -> Reply {
@@ -199,6 +201,13 @@ impl Net for Fake {
                 self.told.lock().unwrap().push(report);
                 Reply::Done
             }
+            Call::Orders => Reply::Orders {
+                orders: self.orders.lock().unwrap().clone(),
+            },
+            Call::Answered { answer, .. } => {
+                note = format!("answered {}", serde_json::to_string(&answer).unwrap());
+                Reply::Done
+            }
             _ => Reply::Done,
         };
         self.calls.lock().unwrap().push(note);
@@ -241,6 +250,21 @@ impl Ready for Gate {
         assert_eq!(self.unsent.lock().unwrap().remove(0).number, number);
         Ok(())
     }
+
+    fn lost(&self) -> io::Result<Option<u64>> {
+        Ok(Some(7))
+    }
+
+    fn seen(&self, at: u64) -> io::Result<bool> {
+        Ok(at == 7)
+    }
+
+    fn changes(&self, _: FolderLoanId) -> io::Result<kh_core::activity::Answer> {
+        Ok(kh_core::activity::Answer::Changes {
+            files: Vec::new(),
+            more: 0,
+        })
+    }
 }
 
 /// Stands in for the record of what is done with files. It notes when it is called, and whether anyone had access
@@ -252,6 +276,8 @@ struct Eye {
     broken: AtomicBool,
     /// The last look at a folder doesn't end while this is set.
     slow: AtomicBool,
+    /// What it was told that the loan leaves out.
+    out: Mutex<std::collections::HashSet<u64>>,
 }
 
 impl Eye {
@@ -268,6 +294,9 @@ impl Eye {
 impl Watch for Eye {
     fn watch(&self, _: &FolderDoc, _: &OwnedFd) -> io::Result<()> {
         self.note("watch")
+    }
+    fn leaves_out(&self, _: FolderLoanId, _: &Path, inodes: std::collections::HashSet<u64>) {
+        *self.out.lock().unwrap() = inodes;
     }
     fn settle(&self, _: FolderLoanId) -> io::Result<()> {
         self.note("settle")?;
@@ -385,12 +414,14 @@ impl World {
             folder: Mutex::default(),
             order: Mutex::new("lend"),
             told: Mutex::default(),
+            orders: Mutex::default(),
         });
         let eye = Arc::new(Eye {
             calls: net.calls.clone(),
             folder: sams.path().join("site"),
             broken: AtomicBool::default(),
             slow: AtomicBool::new(false),
+            out: Mutex::default(),
         });
         let cgroups = Cgroups::new();
         let gate = Arc::new(Gate::default());
@@ -935,6 +966,9 @@ fn a_folder_opens_for_the_approved_time_and_its_owner_gets_the_files() {
         "hello"
     );
     assert_eq!(as_ai(&format!("cat {p}/.env")), None);
+    let env = fs::metadata(w.eye.folder.join(".env")).unwrap();
+    let env = std::os::unix::fs::MetadataExt::ino(&env);
+    assert_eq!(*w.eye.out.lock().unwrap(), [env].into());
     assert_eq!(w.later(1), ["opened"]);
     assert_eq!(w.later(29 * 60), [""; 0]);
     assert_eq!(w.later(60), ["ended time_up 1"]);
@@ -1217,4 +1251,43 @@ fn the_owner_takes_folders_back_at_the_console() {
     let site = sams.path().join("site");
     assert!(text.contains(site.to_str().unwrap()), "{text}");
     assert_eq!(folders(&dir).all().unwrap().len(), 1);
+}
+
+#[test]
+fn what_the_owner_signed_to_see_is_told_once_also_after_a_restart() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let proof = {
+        let mut key = w.net.key.lock().unwrap();
+        let t = key
+            .terms("activity.show")
+            .with("machine", host(1).to_string())
+            .with(
+                "loan",
+                FolderLoanId::from_parts(1, [1; 10]).unwrap().to_string(),
+            )
+            .with("asked_at", now.as_secs().to_string());
+        key.sign(&t.text())
+    };
+    w.net.orders.lock().unwrap().push(Order {
+        id: "su_1".to_owned(),
+        action: "activity.show".to_owned(),
+        proof,
+    });
+    let answers = |w: &World| {
+        assert!(w.service.follow_orders());
+        let calls = std::mem::take(&mut *w.net.calls.lock().unwrap());
+        calls.iter().filter(|c| c.starts_with("answered")).count()
+    };
+    assert_eq!((answers(&w), answers(&w)), (1, 0));
+    let w = w.again();
+    assert_eq!(answers(&w), 0);
+    // Under another name it is still the same signature.
+    w.net.orders.lock().unwrap()[0].id = "su_2".to_owned();
+    assert_eq!(answers(&w), 0);
 }

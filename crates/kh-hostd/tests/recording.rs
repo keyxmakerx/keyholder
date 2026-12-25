@@ -8,14 +8,14 @@
 mod common;
 
 use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir};
-use kh_core::activity::{FileAction, Recording, Touched};
+use kh_core::activity::{self, FileAction, Recording, Refused, Touched};
 use kh_core::id::{FolderLoanId, IdentityId};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::folders::keeper::Watch;
 use kh_hostd::folders::walk::open_real;
 use kh_hostd::recording::files::Files;
 use kh_hostd::recording::kernel::{Control, Heard, Listener};
-use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, resume, x32};
+use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, x32};
 use kh_hostd::run::Runner;
 use kh_hostd::trust::{Trust, TrustFile};
 use kh_proof::enrol::Answer;
@@ -148,6 +148,72 @@ fn rows(r: &Recorder) -> Vec<Touched> {
     all
 }
 
+/// Tries that the kernel refuses, with rights as a loan sets them.
+fn refused_tries(r: &Recorder, files: &Files) {
+    use FileAction::{Created, Read, Written};
+    let site = tempfile::Builder::new()
+        .prefix("kh-lent-")
+        .tempdir_in("/srv")
+        .unwrap();
+    let at = |p: &str| site.path().join(p);
+    let mode = |p: &str, m| fs::set_permissions(at(p), Permissions::from_mode(m)).unwrap();
+    fs::create_dir_all(at("sub/.ssh/deep")).unwrap();
+    fs::create_dir(at("fixed")).unwrap();
+    for (p, m) in [("", 0o755), ("sub", 0o755), ("fixed", 0o755)] {
+        mode(p, m);
+    }
+    for p in [".env", "plain", "sub/.ssh/id", "sub/.ssh/deep/key"] {
+        fs::write(at(p), "x").unwrap();
+    }
+    for (p, m) in [(".env", 0o600), ("plain", 0o600), ("sub/.ssh", 0o700)] {
+        mode(p, m);
+    }
+    let doc = lent(site.path(), 4);
+    let top = open_real(&doc.path).unwrap();
+    files.watch(&doc, &top).unwrap();
+    let inode = |p: &str| fs::metadata(at(p)).unwrap().ino();
+    let closed = [".env", "sub/.ssh", "sub/.ssh/id", "sub/.ssh/deep"].map(inode);
+    files.leaves_out(doc.id, Path::new("/nowhere"), closed.into());
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!(
+                "cd {}/sub; exec 2> /dev/null; cat ../.env ../.env; echo x >> ../.env; cat .ssh/id; \
+                 cat ../fixed/../sub/.ssh/deep/key; ls .ssh; cat ../plain; echo x > ../fixed/new; cat ../none; \
+                 cat /etc/shadow; cat /root/.ssh/id; true",
+                doc.path
+            ),
+        ])
+        .uid(AGENT.1)
+        .gid(AGENT.1)
+        .status()
+        .unwrap();
+    files.settle(doc.id).unwrap();
+    let all = rows(r);
+    let mut got: Vec<_> = all
+        .iter()
+        .filter(|t| t.refused.is_some())
+        .map(|t| (t.path.as_str(), t.action, t.refused.unwrap(), t.times))
+        .collect();
+    got.sort_by_key(|g| (g.0, g.1.as_str()));
+    let out = Refused::LeftOut;
+    assert_eq!(
+        got,
+        [
+            (".env", Read, out, 2),
+            (".env", Written, out, 1),
+            ("fixed/", Created, Refused::NoAccess, 1),
+            ("plain", Read, Refused::NoAccess, 1),
+            ("sub/.ssh", Read, out, 1),
+            ("sub/.ssh/deep/key", Read, out, 1),
+            ("sub/.ssh/id", Read, out, 1),
+        ],
+        "{all:#?}"
+    );
+    assert!(all.iter().all(|t| t.account.as_deref() == Some("nobody")));
+    files.unwatch(doc.id).unwrap();
+}
+
 fn in_a_lent_folder(r: &Recorder, files: &Files, log: &Path) {
     use FileAction::{Created, Deleted, Read, Renamed, Rights, Written};
     let site = tempfile::Builder::new()
@@ -248,6 +314,20 @@ fn in_a_lent_folder(r: &Recorder, files: &Files, log: &Path) {
         );
     }
     assert_eq!(text(&change("gone")["was"]), "gone before\n");
+    let activity::Answer::Changes { files: told, more } = r.changes(doc.id).unwrap() else {
+        panic!("no changes");
+    };
+    let of = |p: &str| told.iter().find(|c| c.path == p).unwrap();
+    assert_eq!(more, 0);
+    assert_eq!(
+        of("edited").lines.as_deref(),
+        Some("@@ -1 +1,2 @@\n edited before\n+more\n")
+    );
+    assert_eq!(
+        (of("theirs").unexplained, of("edited").unexplained),
+        (true, false)
+    );
+    assert_eq!(of(".env").lines, None);
     let env = change(".env");
     assert_eq!(
         (&env["was"]["copy"], &env["now"]["copy"]),
@@ -460,6 +540,7 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     assert_eq!(r.unsent(host(1)).unwrap(), None);
 
     in_a_lent_folder(&r, &files, &places.log);
+    refused_tries(&r, &files);
 
     a_test_program_that_hangs(&r, &trust, &runner);
 
@@ -526,12 +607,22 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     r.ready("nobody").unwrap();
 
     // After a loss it stays stopped until the owner has looked.
-    fs::write(places.log.join("lost.json"), "{}").unwrap();
+    fs::write(
+        places.log.join("lost.json"),
+        "{\"at\":5,\"how\":\"kernel\"}",
+    )
+    .unwrap();
+    let own = Permissions::from_mode(0o600);
+    fs::set_permissions(places.log.join("lost.json"), own).unwrap();
+    assert_eq!(r.lost().unwrap(), Some(5));
+    // What the owner saw was an earlier one.
+    assert!(!r.seen(4).unwrap());
     assert_eq!(r.ready("nobody"), Err(Stop::Lost));
     assert!(last_found(&places).unwrap().unwrap().contains("resume"));
     as_agent("/bin/echo while-it-waits");
     recorded(&places.log, "while-it-waits");
-    resume(&places).unwrap();
+    assert!(r.seen(5).unwrap());
+    assert_eq!(r.lost().unwrap(), None);
     r.ready("nobody").unwrap();
 
     // One that reads too slowly is told that records are gone, while the kernel's own count stays as it was.

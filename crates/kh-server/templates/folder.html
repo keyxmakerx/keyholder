@@ -18,6 +18,7 @@
     <button class="kh-btn" type="submit">Take back</button>
   </form>
   {% endif %}
+  {% if changes %}<p><a href="/folders/{{ id }}/changes" id="changes">Show what changed</a></p>{% endif %}
   <p><a href="/requests">Back to requests</a>{% if let Some(h) = machine_href %} · <a href="{{ h }}">{{ machine }}</a>{% endif %}</p>
 </div>
 {% endif %}

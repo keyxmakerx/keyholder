@@ -22,7 +22,7 @@ use kh_hostd::folders::{Folders, Loan, OpenError, Undo};
 use kh_hostd::paths::Who;
 use kh_hostd::records::Approval;
 use rustix::fs::{CWD, FileType, Mode, OFlags};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::OwnedFd;
@@ -1061,6 +1061,7 @@ impl Watch for NoWatch {
     fn watch(&self, _: &FolderDoc, _: &OwnedFd) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    fn leaves_out(&self, _: FolderLoanId, _: &Path, _: HashSet<u64>) {}
     fn settle(&self, _: FolderLoanId) -> io::Result<()> {
         Ok(())
     }

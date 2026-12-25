@@ -180,7 +180,7 @@ async fn lend(w: &mut World, h: &mut Harness, agent: &Agent, folder: &Path) {
             .success()
     };
     assert!(as_ai(format!(
-        "cat {place}/notes >/dev/null && echo x > {place}/new"
+        "cat {place}/notes >/dev/null && echo x > {place}/new && echo more >> {place}/notes"
     )));
     assert!(!as_ai(format!("cat {place}/.env 2>/dev/null")));
 
@@ -197,6 +197,56 @@ async fn lend(w: &mut World, h: &mut Harness, agent: &Agent, folder: &Path) {
         .await
         .unwrap();
     assert_eq!(why, "given_back");
+}
+
+/// The owner sees what changed in the folder, and lets recording go on after a loss, each with one signature.
+async fn owner_looks(w: &mut World, place: &Place, in_file: &str) {
+    let id = folder_is(w, "ended").await;
+    let (_, r) = w
+        .owner
+        .step_up("activity.show", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    let next = r.ok_json().unwrap()["next"].as_str().unwrap().to_owned();
+    let page = w.owner.browser.get(&next).await.unwrap().body;
+    // It is the owner's own file, and only their page shows it.
+    for t in ["+more", "+x", "new, 2 bytes", in_file] {
+        assert!(page.contains(t), "{t}: {page}");
+    }
+    assert!(!page.contains(".env"));
+    let (shown, r) = at_console(place, String::new(), move |c, p| c.activity_show(p, &id)).await;
+    r.unwrap();
+    assert!(
+        shown.contains("+more") && shown.contains(in_file),
+        "{shown}"
+    );
+
+    let lost = place.recording().log.join("lost.json");
+    fs::write(&lost, "{\"at\":123,\"how\":\"kernel\"}").unwrap();
+    fs::set_permissions(&lost, Permissions::from_mode(0o600)).unwrap();
+    let state = async |want: &str| {
+        for _ in 0..1200 {
+            let s: String = sqlx::query_scalar("SELECT state FROM host_recording")
+                .fetch_one(w.store.pool())
+                .await
+                .unwrap();
+            if s == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("recording never was {want}");
+    };
+    state("lost").await;
+    let host = place.trust().with(|t| t.host().to_string()).unwrap();
+    let (_, r) = w
+        .owner
+        .step_up("activity.gap_seen", Some(&host), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    state("on").await;
+    assert!(!lost.exists());
 }
 
 fn end(o: &Output) -> (Option<i32>, Value) {
@@ -313,7 +363,7 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         .prefix("kh-helper-test-")
         .tempdir_in("/srv")
         .unwrap();
-    fs::write(sams.path().join("notes"), in_file.value()).unwrap();
+    fs::write(sams.path().join("notes"), format!("{}\n", in_file.value())).unwrap();
     fs::write(sams.path().join(".env"), in_secret.value()).unwrap();
     for p in ["", "notes", ".env"] {
         chown(sams.path().join(p), Some(SAM), Some(SAM)).unwrap();
@@ -412,6 +462,8 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         used.iter().all(|(.., account)| account.is_some()),
         "{used:?}"
     );
+
+    owner_looks(&mut w, &place, in_file.value()).await;
 
     // The task again, now that the owner has taken everything away: it applies at once, with no console.
     let none = json!({ "accounts": {}, "tasks": {}, "alarms": [] });

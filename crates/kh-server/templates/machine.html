@@ -12,6 +12,18 @@
 <div class="kh-flag"><p>{{ t }} Nothing starts as root there, and no folder opens, until it does. This says more, on that machine: <code>sudo kh-hostd doctor</code></p></div>
 {% endif %}
 
+{% if let Some(t) = m.lost %}
+<div class="kh-flag" role="alert" id="error" hidden></div>
+<section class="kh-panel kh-panel--needs" aria-labelledby="lost-h" id="lost">
+  <h2 id="lost-h" class="kh-h">Records were lost there, {{ t }}</h2>
+  <p>An AI can cause that on purpose, by doing very much very fast. Look at what its accounts did around that time: open the AI under <a href="/identities">AI identities</a>, then what it did. The machine has more, in <code>/var/lib/kh-hostd/activity</code> and <code>/var/log/audit</code>.</p>
+  <p>Root tasks and lent folders wait there until you say that you have looked. The machine checks your passkey's signature itself.</p>
+  <dl class="kh-facts kh-small" id="look-terms-list"></dl>
+  <div class="kh-row"><button type="button" class="kh-btn" data-step-up="activity.gap_seen" data-subject="{{ m.id }}" data-done="look-done">I have looked, let it go on</button></div>
+  <p id="look-done" role="status" hidden>Signed. The machine takes it up within a minute if it is on and connected. Load this page again to see.</p>
+</section>
+{% endif %}
+
 {% if !waiting.is_empty() %}
 <section class="kh-panel kh-panel--needs" aria-labelledby="wait-h" id="waiting">
   <h2 id="wait-h" class="kh-h">The new rules wait for you at {{ m.name }}</h2>

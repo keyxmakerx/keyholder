@@ -11,11 +11,12 @@ use crate::folders::keeper::{Around, Keeper};
 use crate::paths::{Who, could_change_args};
 use crate::program::{self, Program, hash};
 use crate::recording::Ready;
+use crate::recording::log::now_ms;
 use crate::records::{Approval, RecordError, Records, Report};
 use crate::run::Runner;
-use crate::trust::{Trust, TrustFile};
-use crate::wire::{Call, Reply};
-use kh_core::activity::Recording;
+use crate::trust::{Look, Trust, TrustFile};
+use crate::wire::{Call, Order, Reply};
+use kh_core::activity::{Answer, Recording};
 use kh_core::id::RootRunId;
 use kh_core::root::account::root_group;
 use kh_core::root::policy::{ONE_OFF, is_slug};
@@ -312,6 +313,7 @@ pub fn refresh(
     trust: &TrustFile,
     records: &Records,
     recording: Option<Recording>,
+    lost_at: Option<u64>,
 ) -> io::Result<()> {
     let Reply::Policy {
         policy,
@@ -335,16 +337,22 @@ pub fn refresh(
         t.keep_passkeys(&passkeys);
         t.accepted_serial()
     })?;
-    net.call(status(accepted_serial, records, recording));
+    net.call(status(accepted_serial, records, recording, lost_at));
     Ok(())
 }
 
 /// How things stand here.
-fn status(accepted_serial: u64, records: &Records, recording: Option<Recording>) -> Call {
+fn status(
+    accepted_serial: u64,
+    records: &Records,
+    recording: Option<Recording>,
+    lost_at: Option<u64>,
+) -> Call {
     Call::Status {
         accepted_serial,
         low_disk: records.low_disk().unwrap_or(true),
         recording,
+        lost_at,
     }
 }
 
@@ -355,7 +363,71 @@ impl<N: Net> Service<N> {
     ///
     /// As [`refresh`].
     pub fn refresh(&self) -> io::Result<()> {
-        refresh(&self.net, &self.trust, &self.records, self.recorded())
+        let lost_at = self.recording.lost().ok().flatten();
+        refresh(
+            &self.net,
+            &self.trust,
+            &self.records,
+            self.recorded(),
+            lost_at,
+        )
+    }
+
+    /// Waits for what the owner signed about the recording here, and does it. Returns whether Keyholder answered.
+    pub fn follow_orders(&self) -> bool {
+        let Reply::Orders { orders } = self.net.call(Call::Orders) else {
+            return false;
+        };
+        for o in orders {
+            let id = o.id.clone();
+            let Some(answer) = self.follow(&o) else {
+                continue;
+            };
+            if let Reply::No { code } = self.net.call(Call::Answered { id, answer }) {
+                eprintln!("kh-hostd: Keyholder didn't take an answer about the recording: {code}");
+            }
+        }
+        true
+    }
+
+    /// `None` if this signature was used already.
+    fn follow(&self, o: &Order) -> Option<Answer> {
+        let now = now_ms() / 1000;
+        let look = match self.trust.with(|t| t.take_order(&o.action, &o.proof, now)) {
+            Ok(Ok(l)) => l,
+            Ok(Err(e)) => {
+                eprintln!("kh-hostd: an order about the recording was refused: {e}");
+                return Some(Answer::Refused {});
+            }
+            Err(e) => {
+                eprintln!("kh-hostd: an order about the recording can't be checked: {e}");
+                return Some(Answer::Failed {});
+            }
+        };
+        // Each signature counts once. The nonce is part of what was signed.
+        match self.trust.first_use(&o.proof.nonce, now) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                eprintln!("kh-hostd: an order about the recording can't be noted: {e}");
+                return Some(Answer::Failed {});
+            }
+        }
+        let did = match look {
+            Look::Seen(at) => self.recording.seen(at).map(|hit| {
+                if hit {
+                    eprintln!("kh-hostd: the owner has seen that records were lost, so recording may go on");
+                    Answer::Seen {}
+                } else {
+                    Answer::Nothing {}
+                }
+            }),
+            Look::Changes(loan) => self.recording.changes(loan),
+        };
+        Some(did.unwrap_or_else(|e| {
+            eprintln!("kh-hostd: an order about the recording could not be followed: {e}");
+            Answer::Failed {}
+        }))
     }
 
     /// How recording stood at the last look, for Keyholder.
@@ -719,7 +791,7 @@ impl<N: Net> Service<N> {
         // Keyholder starts nothing for a machine that it hasn't heard this from lately.
         let accepted = self.trust.with(|t| t.accepted_serial()).map_err(machine)?;
         self.net
-            .call(status(accepted, &self.records, Some(Recording::On)));
+            .call(status(accepted, &self.records, Some(Recording::On), None));
         match self.net.call(Call::Start { id }) {
             Reply::Done => {}
             no => return Err(keyholder_no(&no)),

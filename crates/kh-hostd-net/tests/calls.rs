@@ -117,6 +117,7 @@ async fn a_machine_enrols_and_takes_its_policy_over_tls() {
         accepted_serial: 0,
         low_disk: false,
         recording: Some(Recording::On),
+        lost_at: None,
     };
     assert!(matches!(call(&net, status).await, Reply::Done));
     let batch = |number| Call::Activity {

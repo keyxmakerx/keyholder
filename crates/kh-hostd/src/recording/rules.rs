@@ -1,6 +1,6 @@
 //! The audit rules that the helper puts in the kernel, in the kernel's own form (`struct audit_rule_data`).
 
-use super::parse::{KEY_COMMAND, KEY_FILE, KEY_RING};
+use super::parse::{KEY_COMMAND, KEY_FILE, KEY_RING, KEY_TRY};
 use kh_core::id::FolderLoanId;
 
 const LIST_EXIT: u32 = 4;
@@ -16,6 +16,7 @@ const UID: u32 = 1;
 const LOGIN_UID: u32 = 9;
 const ARCH: u32 = 11;
 const MESSAGE: u32 = 12;
+const EXIT: u32 = 103;
 const SUCCESS: u32 = 104;
 const PERM: u32 = 106;
 const DIR: u32 = 107;
@@ -36,6 +37,21 @@ type Calls = (u32, u32, u32);
 const CALLS: &[Calls] = &[(0xC000_003E, 59, 322), (0x4000_0003, 11, 358)];
 #[cfg(target_arch = "aarch64")]
 const CALLS: &[Calls] = &[(0xC000_00B7, 221, 281), (0x4000_0028, 11, 387)];
+
+/// The calls that open a file by name, or change its length: `open`, `openat`, `openat2`, `creat`, `truncate` and
+/// `truncate64`, by architecture.
+#[cfg(target_arch = "x86_64")]
+const OPENS: &[(u32, &[u32])] = &[
+    (0xC000_003E, &[2, 257, 437, 85, 76]),
+    (0x4000_0003, &[5, 295, 437, 8, 92, 193]),
+];
+#[cfg(target_arch = "aarch64")]
+const OPENS: &[(u32, &[u32])] = &[
+    (0xC000_00B7, &[56, 437, 45]),
+    (0x4000_0028, &[5, 322, 437, 8, 92, 193]),
+];
+/// The answers that count as refused: no permission, and a mount that is for reading only.
+const REFUSED: [i32; 2] = [-13, -30];
 
 /// The `io_uring` operations that reach files by name: `openat`, `openat2`, `renameat`, `unlinkat`, `mkdirat`,
 /// `symlinkat` and `linkat`.
@@ -148,7 +164,9 @@ impl Rule {
         let len = self.fields().find(|(f, ..)| *f == KEY).map(|(.., v)| v);
         let key = len.and_then(|l| text.get(text.len().checked_sub(l as usize)?..));
         key.is_some_and(|k| {
-            [KEY_COMMAND, KEY_RING].iter().any(|w| k == w.as_bytes())
+            [KEY_COMMAND, KEY_RING, KEY_TRY]
+                .iter()
+                .any(|w| k == w.as_bytes())
                 || k.starts_with(KEY_FILE.as_bytes())
         })
     }
@@ -195,6 +213,24 @@ pub fn for_folder(uid: u32, ranges: &[(u32, u32)], loan: FolderLoanId, path: &st
             Rule::with(LIST_EXIT, &EVERY_CALL, Some(path), &w, &key)
         })
         .collect()
+}
+
+/// The rules for refused tries of an account that has a lent folder. Their name can be anywhere: if the folder above a
+/// file is closed, the kernel stops there, and a rule for the lent folder wouldn't match.
+#[must_use]
+pub fn for_tries(uid: u32) -> Vec<Rule> {
+    let mut all = Vec::new();
+    for w in whom(uid, &[]) {
+        for (arch, calls) in OPENS {
+            for exit in REFUSED {
+                let mut fields = vec![(ARCH, EQUAL, *arch)];
+                fields.extend(&w);
+                fields.push((EXIT, EQUAL, exit.cast_unsigned()));
+                all.push(Rule::new(LIST_EXIT, calls, &fields, KEY_TRY));
+            }
+        }
+    }
+    all
 }
 
 /// The rules for one account, with the uid ranges that its containers may use.
@@ -280,6 +316,7 @@ mod tests {
         for r in wanted(7, &[])
             .into_iter()
             .chain(for_folder(7, &[(9, 10)], loan, "/srv/site"))
+            .chain(for_tries(7))
         {
             assert!(r.is_ours());
             assert_eq!(Rule::listed(r.bytes()), Some(r.clone()));

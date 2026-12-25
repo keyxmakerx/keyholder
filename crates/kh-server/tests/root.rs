@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use kh_core::activity::{Batch, FileAction, Ran, Touched};
+use kh_core::activity::{Batch, FileAction, Ran, Refused, Touched};
 use kh_core::id::IdentityId;
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::Terms;
@@ -1200,6 +1200,12 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         cut: false,
         root: false,
         login: account.map(|_| "other".to_owned()),
+        refused: None,
+    };
+    let tried = |path, why| Touched {
+        size: None,
+        refused: Some(why),
+        ..used(FileAction::Read, path, Some("agent"))
     };
     let mut b = batch(1, &[]);
     (b.from, b.to, b.more, b.more_files) = (now, now, 0, 9);
@@ -1208,6 +1214,8 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
         used(FileAction::Written, "<b>x</b>", Some("agent")),
         used(FileAction::Written, "theirs", None),
         used(FileAction::Unchecked, "", None),
+        tried(".env", Refused::LeftOut),
+        tried("plain", Refused::NoAccess),
         Touched {
             loan: kh_core::id::FolderLoanId::from_parts(7, [7; 10]).unwrap(),
             ..used(FileAction::Read, "of-no-loan", Some("agent"))
@@ -1242,8 +1250,23 @@ async fn the_timeline_shows_what_was_done_with_files_and_who_is_not_known() {
     let data: serde_json::Value = serde_json::from_str(&data).unwrap();
     assert_eq!(
         (&data["files"], &data["more_files"]),
-        (&json!(5), &json!(9))
+        (&json!(7), &json!(9))
     );
+    at(&page, "Tried to open a file that was left out of the loan");
+    at(&page, "/srv/projects/site/.env");
+    at(&page, "Tried to read a file, and was refused");
+    // The owner hears of it once an hour for each loan, however often it is tried.
+    assert_eq!(w.events("activity.left_out_tried").await, 1);
+    b.number = 2;
+    b.files = vec![tried(".env", Refused::LeftOut)];
+    let again = serde_json::to_value(&b).unwrap();
+    m.api
+        .post("/api/v1/root/activity", &again)
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(w.events("activity.left_out_tried").await, 1);
     for sql in [
         "DELETE FROM activity_files",
         "UPDATE activity_files SET path = ''",
@@ -1277,6 +1300,7 @@ async fn one_accounts_activity_fills_neither_the_disk_nor_anothers_room() {
         cut: false,
         root: false,
         login: None,
+        refused: None,
     };
     let send = async |b: &Batch| {
         let v = serde_json::to_value(b).unwrap();
@@ -1305,6 +1329,10 @@ async fn one_accounts_activity_fills_neither_the_disk_nor_anothers_room() {
         used(1, FileAction::Read, "more"),
         used(1, FileAction::Written, "changed"),
         used(2, FileAction::Read, "of another loan"),
+        Touched {
+            refused: Some(Refused::LeftOut),
+            ..used(1, FileAction::Read, "left out")
+        },
     ];
     send(&b).await;
     let kept: (i64, i64, i64, i64) = sqlx::query_as(
@@ -1313,13 +1341,13 @@ async fn one_accounts_activity_fills_neither_the_disk_nor_anothers_room() {
     .fetch_one(w.store.pool())
     .await
     .unwrap();
-    assert_eq!(kept, (2, 3 + 5, 4, 2));
+    assert_eq!(kept, (2, 3 + 5, 6, 2));
     let rows: Vec<String> =
         sqlx::query_scalar("SELECT path FROM activity_files WHERE batch = 2 ORDER BY id")
             .fetch_all(w.store.pool())
             .await
             .unwrap();
-    assert_eq!(rows, ["changed", "of another loan"]);
+    assert_eq!(rows, ["changed", "of another loan", "left out"]);
     // The same batch again is still the same one.
     send(&b).await;
 }
@@ -1409,4 +1437,174 @@ async fn the_folder_pages_follow_a_loan_and_the_rules_form_keeps_the_list() {
     let r = w.owner.browser.post_form(&to, &[]).await.unwrap();
     assert_eq!(r.location(), "/requests");
     at(&w.page("/requests").await, "declined");
+}
+
+#[tokio::test]
+async fn what_changed_comes_from_the_machine_for_one_signature_and_stays_in_memory() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    w.sign_policy(&m, false).await;
+    let section = m.section().await.unwrap();
+    let doc = m.folder(&section, "agent", "/srv/projects/site").unwrap();
+    let id = doc.id.to_string();
+    let at_api = format!("/api/v1/root/folders/{id}");
+    let post = async |path: &str, body: &Value| m.api.post(path, body).await.unwrap();
+    let ask = json!({ "folder": doc.text(), "reason": WHY });
+    post("/api/v1/root/folders", &ask).await.ok_json().unwrap();
+    let show = format!("/folders/{id}/changes");
+    let r = w.owner.browser.get(&show).await.unwrap();
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "it was never open");
+    let (_, r) = w
+        .owner
+        .step_up("grant.approve", Some(&id), json!({ "minutes": 30 }), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    m.report("on").await.unwrap().ok_json().unwrap();
+    for (part, body) in [
+        ("start", json!({})),
+        ("report", json!({ "state": "opened" })),
+    ] {
+        post(&format!("{at_api}/{part}"), &body)
+            .await
+            .ok_json()
+            .unwrap();
+    }
+    at(&w.page(&format!("/folders/{id}")).await, &show);
+    at(&w.page(&show).await, "data-step-up=\"activity.show\"");
+
+    let orders = async |of: &Machine| {
+        let r = of.api.get("/api/v1/root/activity/orders").await.unwrap();
+        r.ok_json().unwrap()["orders"].as_array().unwrap().clone()
+    };
+    assert!(orders(&m).await.is_empty());
+    let (_, r) = w
+        .owner
+        .step_up("activity.show", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(r.ok_json().unwrap()["next"], show);
+    let all = orders(&m).await;
+    let [order] = all.as_slice() else {
+        panic!("{all:?}")
+    };
+    let terms = order["proof"]["terms"].as_str().unwrap();
+    verify(&m, terms, &order["proof"]).unwrap();
+    at(terms, &id);
+    at(terms, &m.answer.host.to_string());
+
+    // Another machine neither hears of it nor answers it.
+    let other = w.machine("db").await;
+    assert!(orders(&other).await.is_empty());
+    let to = format!(
+        "/api/v1/root/activity/orders/{}",
+        order["id"].as_str().unwrap()
+    );
+    let marker = "a line of the owner's own file";
+    let change = |path: &str, lines: Option<String>, cut: bool| {
+        json!({ "path": path, "was": 5, "now": null, "programs": ["/usr/bin/<i>"], "unexplained": true,
+            "same": false, "lines": lines, "cut": cut })
+    };
+    let answer = json!({ "answer": "changes", "more": 4, "files": [
+        change("<b>x</b>", Some(format!("@@ -1 +1 @@\n-{marker}\n+\u{202e}<u>\n")), true),
+        change("secret.key", None, false),
+    ] });
+    let r = other.api.post(&to, &answer).await.unwrap();
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let mut long = answer.clone();
+    long["files"][0]["path"] = json!("x".repeat(5000));
+    assert_eq!(post(&to, &long).await.status, StatusCode::BAD_REQUEST);
+    long["files"][0]["path"] = json!("x".repeat(1024 * 1024));
+    assert_eq!(post(&to, &long).await.status, StatusCode::PAYLOAD_TOO_LARGE);
+    post(&to, &answer).await.ok_json().unwrap();
+    // Once.
+    assert_eq!(post(&to, &answer).await.status, StatusCode::NOT_FOUND);
+    assert!(orders(&m).await.is_empty());
+
+    let page = w.page(&show).await;
+    for t in [
+        "-a line of the owner&#39;s own file",
+        "&#60;b&#62;x&#60;/b&#62;",
+        "deleted, was 5 bytes, with /usr/bin/&#60;i&#62;, and also by someone else",
+        "Its contents aren&#39;t kept",
+        "4 more changed than fit here",
+        "Not all of it fits here",
+    ] {
+        at(&page, t);
+    }
+    assert!(!page.contains('\u{202e}') && !page.contains("<u>") && !page.contains("<i>"));
+    assert_eq!(w.events("activity.shown").await, 1);
+    let kept: Vec<String> = sqlx::query_scalar("SELECT data FROM events")
+        .fetch_all(w.store.pool())
+        .await
+        .unwrap();
+    assert!(
+        !kept
+            .iter()
+            .any(|d| d.contains("own file") || d.contains("secret.key"))
+    );
+
+    // Ten minutes later it is gone from the page.
+    sqlx::query("UPDATE activity_orders SET created_at = created_at - 600001")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    assert!(!w.page(&show).await.contains("own file"));
+}
+
+#[tokio::test]
+async fn lost_records_wait_for_the_owner_and_each_loss_for_itself() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let host = m.answer.host.to_string();
+    let page = format!("/machines/{host}");
+    let report = async |state: &str, lost: Option<u64>| {
+        let body =
+            json!({ "accepted_serial": 1, "low_disk": false, "recording": state, "lost_at": lost });
+        let r = m.api.post("/api/v1/root/report", &body).await.unwrap();
+        r.ok_json().unwrap();
+    };
+    let orders = async || {
+        let r = m.api.get("/api/v1/root/activity/orders").await.unwrap();
+        r.ok_json().unwrap()["orders"].as_array().unwrap().clone()
+    };
+    report("on", None).await;
+    assert!(!w.page(&page).await.contains("activity.gap_seen"));
+    let seen = "activity.gap_seen";
+    // Nothing is lost, so there is nothing to sign.
+    assert!(
+        w.owner
+            .step_up(seen, Some(&host), json!({}), None)
+            .await
+            .is_err()
+    );
+    report("lost", Some(1_700_000_000_123)).await;
+    at(&w.page(&page).await, "data-step-up=\"activity.gap_seen\"");
+    let (_, r) = w
+        .owner
+        .step_up(seen, Some(&host), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    assert_eq!(w.events(seen).await, 1);
+    let all = orders().await;
+    let [order] = all.as_slice() else {
+        panic!("{all:?}")
+    };
+    let terms = order["proof"]["terms"].as_str().unwrap();
+    verify(&m, terms, &order["proof"]).unwrap();
+    at(terms, "1700000000123");
+    let to = format!(
+        "/api/v1/root/activity/orders/{}",
+        order["id"].as_str().unwrap()
+    );
+    m.api
+        .post(&to, &json!({ "answer": "seen" }))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert!(orders().await.is_empty());
+    report("on", None).await;
+    assert!(!w.page(&page).await.contains("Records were lost"));
 }

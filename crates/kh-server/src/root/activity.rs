@@ -1,6 +1,6 @@
 //! What machines say about their recording, and the summaries they send. Decision 0005.
 
-use kh_core::activity::{Batch, FileAction, Recording};
+use kh_core::activity::{Batch, FileAction, Recording, Refused};
 use kh_core::id::HostId;
 use kh_core::root::policy::Section;
 use kh_store::{Store, WriteTx};
@@ -18,6 +18,10 @@ const KEEP_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 /// counted, so that no AI can fill the disk with what may not be deleted, or use up the room of another one. Reading a file
 /// leaves half of the room to what changes one.
 const MOST_A_DAY: i64 = 10_000;
+/// How many more a loan's left-out files may take, so that nothing else can crowd them out.
+const FOR_LEFT_OUT: i64 = 1000;
+/// The least time between two alerts about left-out files of one loan.
+const LEFT_OUT_MS: i64 = 60 * 60 * 1000;
 /// How many rows a whole machine may take in a day.
 const MOST_OF_A_MACHINE: i64 = 100_000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -32,7 +36,7 @@ const QUIET_MS: i64 = 15 * 60 * 1000;
 pub(super) async fn note(
     tx: &mut WriteTx,
     host: HostId,
-    state: Recording,
+    (state, lost_at): (Recording, Option<i64>),
     now: i64,
 ) -> AppResult<bool> {
     let id = host.to_string();
@@ -53,14 +57,17 @@ pub(super) async fn note(
     let stops = !on && was_on != Some(false);
     let tell = stops && last_alert.is_none_or(|a| now - a > QUIET_MS);
     sqlx::query(
-        "INSERT INTO host_recording (host_id, state, since, reported_at, stop_alerted_at) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (host_id) DO UPDATE SET state = ?2, since = ?3, reported_at = ?4, stop_alerted_at = ?5",
+        "INSERT INTO host_recording (host_id, state, since, reported_at, stop_alerted_at, lost_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (host_id) DO UPDATE
+            SET state = ?2, since = ?3, reported_at = ?4, stop_alerted_at = ?5, lost_at = ?6",
     )
     .bind(&id)
     .bind(state.as_str())
     .bind(since)
     .bind(now)
     .bind(if tell { Some(now) } else { last_alert })
+    .bind(lost_at)
     .execute(tx.conn())
     .await?;
     if !on && was != Some(state.as_str()) {
@@ -97,7 +104,10 @@ pub(super) fn tell_stopped(app: &AppState) {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Taken {
     /// It is stored, now or since before.
-    Yes,
+    Yes {
+        /// Whether the owner should hear that a left-out file was tried.
+        left_out: bool,
+    },
     /// Its number doesn't follow, or belongs to another batch.
     No {
         /// Whether the owner should hear of it.
@@ -149,7 +159,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         .fetch_optional(tx.conn())
         .await?;
         if known.is_some_and(|k| k == sha256) {
-            return Ok(Taken::Yes);
+            return Ok(Taken::Yes { left_out: false });
         }
         let told: Option<Option<i64>> =
             sqlx::query_scalar("SELECT refused_alerted_at FROM host_recording WHERE host_id = ?")
@@ -179,6 +189,8 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         }
         return Ok(Taken::No { tell });
     }
+    // Before some rows may fall out.
+    let left_out = left_out(&mut tx, &id, b, now).await?;
     let mut b = b.clone();
     fit_the_day(&mut tx, &id, &mut b, now).await?;
     let b = &b;
@@ -245,7 +257,52 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     ))
     .await?;
     tx.commit().await?;
-    Ok(Taken::Yes)
+    Ok(Taken::Yes { left_out })
+}
+
+/// Writes an event for each loan of which a left-out file was tried, at most one an hour. Returns whether there was one.
+async fn left_out(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<bool> {
+    let mut loans: BTreeMap<String, u64> = BTreeMap::new();
+    for f in &b.files {
+        if f.refused == Some(Refused::LeftOut) {
+            *loans.entry(f.loan.to_string()).or_default() += u64::from(f.times);
+        }
+    }
+    let mut tell = false;
+    for (loan, times) in loans {
+        let new: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM folder_requests WHERE id = ?1 AND host_id = ?2)
+                AND NOT EXISTS (SELECT 1 FROM events WHERE subject = ?1 AND kind = 'activity.left_out_tried' AND at_ms > ?3)",
+        )
+        .bind(&loan)
+        .bind(host)
+        .bind(now - LEFT_OUT_MS)
+        .fetch_one(tx.conn())
+        .await?;
+        if new {
+            // Which files stays out of the log, since events stay for good.
+            tx.append_event(ev(
+                "activity.left_out_tried",
+                Actor::System,
+                Some(loan),
+                json!({ "host": host, "batch": b.number, "times": times }),
+            ))
+            .await?;
+            tell = true;
+        }
+    }
+    Ok(tell)
+}
+
+/// Tells the owner that an AI tried to open what a loan left out.
+pub(super) fn tell_left_out(app: &AppState) {
+    alert(
+        app,
+        "Keyholder: an AI tried to open a file that was left out",
+        "In a folder that you lent, an AI tried to open a file that was left out because it looks like a secret. It didn't \
+         get it. A search through the whole folder does that too, so it doesn't have to mean anything. Open the AI's page \
+         under Identities and then what it did, to see which file and which program.",
+    );
 }
 
 /// Takes out the rows for which there is no more room today, and counts them with those that the machine left out.
@@ -284,6 +341,7 @@ async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> A
     });
     b.files.retain(|f| {
         let most = match f.action {
+            _ if f.refused == Some(Refused::LeftOut) => MOST_A_DAY + FOR_LEFT_OUT,
             FileAction::Read => MOST_A_DAY / 2,
             _ => MOST_A_DAY,
         };
@@ -315,8 +373,8 @@ async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<(
         sqlx::query(
             "INSERT INTO activity_files
                  (host_id, batch, at, times, loan_id, identity_id, account, action, path, new_path, program, size, cut,
-                  as_root, login, until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  as_root, login, refused, until)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(host)
         .bind(int(b.number))
@@ -333,6 +391,7 @@ async fn files(tx: &mut WriteTx, host: &str, b: &Batch, now: i64) -> AppResult<(
         .bind(f.cut)
         .bind(f.root)
         .bind(&f.login)
+        .bind(f.refused.map(Refused::as_str))
         .bind(now + KEEP_MS)
         .execute(tx.conn())
         .await?;

@@ -480,6 +480,13 @@ fn rights(e: &Entry<'_>) -> io::Result<Rights> {
 }
 
 impl Undo {
+    /// The numbers of what the account gets nothing of.
+    #[must_use]
+    pub fn left_out(&self) -> HashSet<u64> {
+        let closed = self.was.values().filter(|w| w.closed);
+        closed.map(|w| w.inode).collect()
+    }
+
     /// Opens a loan again that [`Undo::close`] closed.
     ///
     /// # Errors

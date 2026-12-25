@@ -4,6 +4,7 @@
 //! also starts a harmless program as the account and waits for the record of it. Nothing may run as root, and no
 //! folder may be lent, unless [`Ready::ready`] says yes.
 
+pub mod changes;
 pub mod files;
 pub mod kernel;
 pub mod log;
@@ -19,11 +20,11 @@ use crate::service::random;
 use crate::trust::TrustFile;
 use files::{Files, Found};
 use kernel::{Control, Heard, Listener, Status};
-use kh_core::activity::{Batch, Recording};
+use kh_core::activity::{Answer, Batch, Recording};
 use kh_core::id::{FolderLoanId, HostId};
 use log::{Line, now_ms};
 use outbox::Outbox;
-use parse::{Assembler, CONFIG_CHANGE, Event, KEY_FILE};
+use parse::{Assembler, CONFIG_CHANGE, Event, KEY_FILE, KEY_TRY};
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -202,6 +203,27 @@ pub trait Ready: std::fmt::Debug + Send + Sync {
     ///
     /// It can't be removed here. Then it is sent again.
     fn delivered(&self, to: HostId, number: u64) -> io::Result<()>;
+
+    /// When records were lost, in Unix milliseconds, if the owner hasn't looked since.
+    ///
+    /// # Errors
+    ///
+    /// It can't be determined.
+    fn lost(&self) -> io::Result<Option<u64>>;
+
+    /// The owner has looked at the loss of that time. Returns whether that is the one that waits.
+    ///
+    /// # Errors
+    ///
+    /// The note can't be removed.
+    fn seen(&self, at: u64) -> io::Result<bool>;
+
+    /// What changed in a lent folder, for the owner alone.
+    ///
+    /// # Errors
+    ///
+    /// It can't be read.
+    fn changes(&self, loan: FolderLoanId) -> io::Result<Answer>;
 }
 
 /// Where the recorder has its things.
@@ -795,7 +817,12 @@ impl Recorder {
         Ok(())
     }
 
-    /// Notes lost records in a file that only the console removes.
+    fn look_soon(&self) {
+        self.shared.told().changed = true;
+        self.shared.news.notify_all();
+    }
+
+    /// Notes lost records in a file that only the owner has removed.
     fn losses(&self, boot: &mut Boot, status: Status) -> Result<(), Stop> {
         let known = *boot.lost.get_or_insert(status.lost);
         let here = self.shared.told().lost;
@@ -923,11 +950,28 @@ impl Ready for Recorder {
     fn delivered(&self, to: HostId, number: u64) -> io::Result<()> {
         self.log().delivered(to, number)?;
         if self.state() == Err(Stop::Unsent) {
-            // Look again soon.
-            self.shared.told().changed = true;
-            self.shared.news.notify_all();
+            self.look_soon();
         }
         Ok(())
+    }
+
+    fn lost(&self) -> io::Result<Option<u64>> {
+        lost_at(&self.places)
+    }
+
+    fn seen(&self, at: u64) -> io::Result<bool> {
+        // No later loss can be noted meanwhile.
+        let _looking = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        let hit = lost_at(&self.places)? == Some(at);
+        if hit {
+            resume(&self.places)?;
+            self.look_soon();
+        }
+        Ok(hit)
+    }
+
+    fn changes(&self, loan: FolderLoanId) -> io::Result<Answer> {
+        self.files.changes(loan)
     }
 }
 
@@ -968,7 +1012,7 @@ fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>, files: &Files)
         if let Some(e) = event
             && !was_probe(&e, shared)
         {
-            let r = if e.key.starts_with(KEY_FILE) {
+            let r = if e.key.starts_with(KEY_FILE) || e.key == KEY_TRY {
                 let deeds = files.heard(&e);
                 let mut log = lock();
                 deeds.iter().try_for_each(|d| log.file(d))
@@ -1040,6 +1084,20 @@ pub fn last_found(places: &Places) -> io::Result<Option<String>> {
 /// It can't be determined.
 pub fn is_lost(places: &Places) -> io::Result<bool> {
     places.lost().try_exists()
+}
+
+/// When that was, in Unix milliseconds. It names the loss.
+fn lost_at(places: &Places) -> io::Result<Option<u64>> {
+    #[derive(Deserialize)]
+    struct Note {
+        at: u64,
+    }
+    let f = match records::open(&places.lost(), rustix::fs::OFlags::RDONLY) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        f => f?,
+    };
+    let n: Note = serde_json::from_reader(f)?;
+    Ok(Some(n.at))
 }
 
 /// The owner has looked at a loss at the console.

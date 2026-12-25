@@ -609,8 +609,37 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     ] {
         d.call(&m.api, op, method, &path, body.as_ref()).await;
     }
+    // The owner asks what changed in it. Nothing of the answer reaches an agent.
+    let (_, r) = owner
+        .step_up("activity.show", Some(&folder), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let orders = "/api/v1/root/activity/orders";
+    d.call(
+        &m.api,
+        "GET /api/v1/root/activity/orders",
+        Method::GET,
+        orders,
+        None,
+    )
+    .await;
+    let r = m.api.get(orders).await.unwrap().ok_json().unwrap();
+    let order = r["orders"][0]["id"].as_str().unwrap();
+    let change = json!({
+        "path": "notes", "was": 1, "now": 1, "programs": [], "unexplained": true, "same": false,
+        "lines": output.value(), "cut": false,
+    });
+    d.call(
+        &m.api,
+        "POST /api/v1/root/activity/orders/{id}",
+        Method::POST,
+        &format!("{orders}/{order}"),
+        Some(&json!({ "answer": "changes", "files": [change], "more": 0 })),
+    )
+    .await;
     // The agent, trying the machine's routes with its own token.
-    for path in ["/api/v1/root/policy", one.as_str(), lent.as_str()] {
+    for path in ["/api/v1/root/policy", orders, one.as_str(), lent.as_str()] {
         let r = agent.call(Method::GET, path, None).await.unwrap();
         assert_eq!(r.status, reqwest::StatusCode::UNAUTHORIZED, "{}", r.body);
         d.see("a root route as an agent", &r);

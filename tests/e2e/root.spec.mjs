@@ -370,7 +370,49 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await expect(page.locator("#outcome")).toContainText("The folder's owner got 3 files that the AI made.");
   await shot(page, "folder-over");
 
+  // What changed in it comes from the machine, for one signature.
+  await page.getByRole("link", { name: "Show what changed" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/folders/${lent}/changes`);
+  const asked = page.waitForURL((u) => u.pathname.endsWith("/changes"), { waitUntil: "load" });
+  await page.getByRole("button", { name: "Show what changed" }).click();
+  const [order] = (await call(m.token, "GET", "/activity/orders?wait=20")).orders;
+  expect(order.action).toBe("activity.show");
+  await call(m.token, "POST", `/activity/orders/${order.id}`, {
+    answer: "changes",
+    more: 2,
+    files: [
+      { path: "css/menu.css", was: 812, now: 845, programs: ["/usr/bin/vim"], unexplained: false, same: false, cut: false,
+        lines: `@@ -1,3 +1,4 @@\n .menu {\n-  float: left;\n+  display: flex;\n+  /* ${"long ".repeat(60)}${hostile} */\n }\n` },
+      { path: "img/logo.png", was: 20480, now: 18000, programs: [], unexplained: true, same: false, cut: false, lines: null },
+      { path: "notes.txt", was: 5, now: 5, programs: ["/usr/bin/vim"], unexplained: false, same: true, cut: false, lines: null },
+    ],
+  });
+  await asked;
+  await expect(page.locator(".kh-file pre")).toContainText("+  display: flex;");
+  await expect(page.locator(".kh-file pre")).toContainText(hostile);
+  await expect(page.locator("#more")).toContainText("2 more changed than fit here.");
+  await expect(page.locator("#approve-run")).toHaveCount(0);
+  for (const w of [390, 1280]) {
+    await page.setViewportSize({ width: w, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, `folder-changes-${w}`);
+  }
+
+  // Lost records wait for the owner, who says with the passkey that they looked.
+  await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "lost", lost_at: Date.now() });
+  await page.goto(`${ORIGIN}/machines/${m.answer.host}`);
+  await shot(page, "machine-lost");
+  await page.getByRole("button", { name: "I have looked, let it go on" }).click();
+  await expect(page.locator("#look-done")).toBeVisible();
+  const [seen] = (await call(m.token, "GET", "/activity/orders")).orders;
+  expect(seen.action).toBe("activity.gap_seen");
+  await call(m.token, "POST", `/activity/orders/${seen.id}`, { answer: "seen" });
+  await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
+  await page.reload();
+  await expect(page.locator("#lost")).toHaveCount(0);
+
   // Off it goes, with no passkey.
+  await page.goto(`${ORIGIN}/folders/${lent}`);
   await page.getByRole("link", { name: "web" }).click();
   await page.getByText("Remove this machine").click();
   await page.getByRole("button", { name: "Remove web" }).click();

@@ -580,6 +580,26 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // A button that asks for one signature, without any choices.
+  for (const btn of document.querySelectorAll("[data-step-up]")) {
+    btn.addEventListener("click", async () => {
+      KH.clearError();
+      busy(btn, true);
+      try {
+        const r = await stepUp(btn.dataset.stepUp, btn.dataset.subject, {}, { box: "look-terms-list", list: "look-terms-list" });
+        const done = $(btn.dataset.done);
+        if (!done) {
+          window.location.assign(r.next || window.location.href);
+          return;
+        }
+        done.hidden = false;
+      } catch (e) {
+        KH.showError(e);
+        busy(btn, false);
+      }
+    });
+  }
+
   if (page === "machines") {
     // The code comes back once, in the finish's answer, and is shown until the page is left.
     const form = $("enrol");
