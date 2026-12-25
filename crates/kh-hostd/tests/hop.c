@@ -1,10 +1,13 @@
 // hop <uid> <how many> [folder [cgroup.procs]]: programs that start a copy of themselves and end, over and over, so
 // that none keeps its number. Says "up", and "gone" when none is left. Those who read the folder's late.txt say "late".
+// With a number below zero there are as many, and those that ended stay on the list until they are asked for.
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -14,8 +17,17 @@ static void say(const char *s, int n) {
 
 int main(int argc, char **argv) {
     int uid = atoi(argv[1]), count = atoi(argv[2]);
-    // The copies come to this process, which stays root and only waits for them, as init does.
+    // The copies come to this process, which stays root and only waits for them, as init does. The kernel clears them away
+    // itself, since they end faster than any program could ask for them, and would fill the machine.
     prctl(PR_SET_CHILD_SUBREAPER, 1);
+    if (count > 0) {
+        signal(SIGCHLD, SIG_IGN);
+    } else {
+        // Or it leaves some of them on the list, as an account can that is faster than init.
+        struct rlimit most = {5000, 5000};
+        if (setrlimit(RLIMIT_NPROC, &most)) _exit(1);
+        count = -count;
+    }
     if (!fork()) {
         if (argc > 4) {
             int g = open(argv[4], O_WRONLY);

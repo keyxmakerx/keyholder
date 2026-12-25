@@ -808,7 +808,7 @@ fn a_program_that_never_keeps_its_number_ends_with_the_account() {
     let (w, other) = (World::new(), World::new());
     let mut others = other.start("true");
     let uids = Uids::of("agent", w.ai).unwrap();
-    for count in ["1", "2", "8", "64"] {
+    for count in ["1", "2", "8", "64", "-8"] {
         for _ in 0..5 {
             let (mut c, said) = hop(w.dir.path(), &[&w.ai.to_string(), count]);
             let n = end_account(&uids, Path::new("/nonexistent")).unwrap();

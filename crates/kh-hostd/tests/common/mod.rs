@@ -24,7 +24,8 @@ use tempfile::TempDir;
 use url::Url;
 
 pub const ORIGIN: &str = "https://keyholder.example";
-pub const UID: u32 = 1001;
+/// Only ever written down. Still not 1001, which GitHub's machines run their own programs as.
+pub const UID: u32 = 54_200;
 
 pub fn hex(b: &[u8]) -> String {
     b.iter().fold(String::new(), |mut s, b| {

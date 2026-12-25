@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// After how many rounds in a row that find nothing it gives up on seeing every program stand still.
-const CLEAN_ROUNDS: u32 = 5;
+/// After how many rounds it gives up on seeing every program stand still.
+const LOOSE_ROUNDS: u32 = 5;
 /// How long to wait for a cgroup to freeze. A program that waits for a disk takes longer.
 const FREEZE_TIME: Duration = Duration::from_millis(500);
 /// How long things may be frozen in all while one folder's files are looked for. After that it goes on without.
@@ -314,10 +314,10 @@ impl Frozen<'_> {
     ///
     /// The processes can't be listed, or what is frozen can't be written down first.
     pub fn all_of(&self, uids: &Uids) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
-        let mut all = processes(uids)?.0;
+        let mut all = processes(uids, None)?.0;
         for _ in 0..MAX_ROUNDS {
             let still = self.freeze(&all, uids)?;
-            let (now, sure) = processes(uids)?;
+            let (now, sure) = processes(uids, None)?;
             // Until no process is new, some may still start others.
             let same = sure && now.keys().eq(all.keys());
             all = now;
@@ -393,16 +393,18 @@ fn newest() -> io::Result<i32> {
 /// program that keeps starting a copy of itself and ending. It has one of the copies on it, which may be gone when it
 /// is looked at, and then this isn't certain. Only when the numbers start again from the bottom can a copy slip behind.
 /// It can't do that twice in a row, so this looks twice.
-fn processes(uids: &Uids) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
-    let (mut all, once) = listed(uids)?;
-    let (more, twice) = listed(uids)?;
+///
+/// It stops at `until`, and then this isn't certain either.
+fn processes(uids: &Uids, until: Option<Instant>) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
+    let (mut all, once) = listed(uids, until)?;
+    let (more, twice) = listed(uids, until)?;
     all.extend(more);
     Ok((all, once && twice))
 }
 
 /// One look. The list could run after a program that starts copies for long, so it doesn't follow for more than
 /// [`NEW_AT_MOST`].
-fn listed(uids: &Uids) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
+fn listed(uids: &Uids, until: Option<Instant>) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
     let mut all = BTreeMap::new();
     let before = newest()?;
     let mut sure = true;
@@ -420,7 +422,7 @@ fn listed(uids: &Uids) -> io::Result<(BTreeMap<i32, OwnedFd>, bool)> {
         if pid.as_raw_pid() > before {
             new += 1;
         }
-        if new > NEW_AT_MOST {
+        if new > NEW_AT_MOST || until.is_some_and(|u| Instant::now() > u) {
             sure = false;
             break;
         }
@@ -488,7 +490,7 @@ fn end_found(
     ended: &Mutex<BTreeSet<i32>>,
 ) -> io::Result<bool> {
     let until = Instant::now() + freezer.look_at_most;
-    let mut clean = 0;
+    let mut loose = 0;
     let mut time = FROZEN_AT_MOST;
     for _ in 0..MAX_ROUNDS {
         let began = Instant::now();
@@ -511,11 +513,12 @@ fn end_found(
         still &= !frozen.is_over();
         drop(frozen);
         time = time.saturating_sub(began.elapsed());
-        clean = if found { 0 } else { clean + 1 };
-        if clean > 0 && still {
+        if still && !found {
             return Ok(true);
         }
-        if clean == CLEAN_ROUNDS {
+        // Without that, all of them are ended anyway, so there is no use in going on for long.
+        loose += u32::from(!still);
+        if loose == LOOSE_ROUNDS {
             return Ok(false);
         }
         thread::sleep(Duration::from_millis(5));
@@ -548,13 +551,17 @@ fn is_in(pid: i32, group: &Path) -> bool {
 
 /// Ends all of the account's processes, and waits until they are gone. Those in `spare` are only left alone while the
 /// helper runs a test there: see [`super::sweep::Turn`].
+///
+/// An account can leave so many ended programs behind that one look at the list takes seconds. So the count is cut short,
+/// and the end never waits for it.
 fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>, spare: Option<&Path>) -> io::Result<()> {
     let account = uids.0.first().map_or(0, |u| u.0);
-    let began = Instant::now();
+    let seen = Instant::now() + SEEN_TIME;
+    let mut gone = seen + GONE_TIME;
     let mut swept = false;
     loop {
         // All of them first: some end by themselves once another is gone, and would be missing from the count.
-        let (mut left, sure) = processes(uids)?;
+        let (mut left, sure) = processes(uids, (!swept).then_some(seen))?;
         let found = left.len();
         left.retain(|pid, _| !spare.is_some_and(|s| is_in(*pid, s)));
         if left.is_empty() && swept {
@@ -565,7 +572,7 @@ fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>, spare: Option<&Path>) -> i
         }
         // Someone may be there who hasn't been seen yet, so look again: the owner is told how many there were.
         if found == 0 && !sure && is_there(account) {
-            if began.elapsed() < SEEN_TIME {
+            if Instant::now() < seen {
                 continue;
             }
             // Never seen, but it is there. It counts as one, under a number that no process has.
@@ -574,8 +581,11 @@ fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>, spare: Option<&Path>) -> i
         locked(ended).extend(left.into_keys());
         // It fails when no thread can be started, as when there are too many processes. What was just ended may make room.
         let r = sweep(account);
-        swept |= r.is_ok();
-        if began.elapsed() > SEEN_TIME + GONE_TIME {
+        if r.is_ok() && !swept {
+            swept = true;
+            gone = Instant::now() + GONE_TIME;
+        }
+        if Instant::now() > gone {
             return Err(r.err().unwrap_or_else(|| {
                 io::Error::new(ErrorKind::TimedOut, "programs of the account don't end")
             }));
