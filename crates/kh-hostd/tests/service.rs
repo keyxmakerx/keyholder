@@ -1280,6 +1280,12 @@ fn a_new_delivery_is_told_in_full_at_the_console() {
     s.deliveries.insert("site-db".to_owned(), rule(file, false));
     let signed = w.net.key.lock().unwrap().policy(&[&s]);
     let took = (w.service.trust).with(|t| t.take_policy(&signed, Some(&s.text())));
+    if group.trim() == "nobody" {
+        // As on Alpine. A rule can't name an AI's own account as the reader at all.
+        let no = took.unwrap().unwrap_err().to_string();
+        assert!(no.contains("an AI's own account may not read"), "{no}");
+        return;
+    }
     assert!(took.unwrap().unwrap());
     let r = Console {
         from: &mut &b"yes\n"[..],
