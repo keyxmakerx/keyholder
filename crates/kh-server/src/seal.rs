@@ -51,8 +51,8 @@ pub fn effects(prev: Option<SealState>, next: SealState) -> Effects {
             kind: "vault.sealed",
             alert: Some((
                 "Keyholder: vault sealed",
-                "The vault is sealed. Nothing can be lent or read until someone unseals it. If nobody here sealed \
-                 it, find out who did before unsealing.",
+                "The vault is sealed. Nothing can be lent, read or backed up until someone unseals it. A vault seals \
+                 itself whenever it restarts. If it did not restart and nobody here sealed it, find out who did before unsealing.",
             )),
             unsealed: false,
         },
@@ -95,6 +95,42 @@ pub fn start(
     Ok(())
 }
 
+/// How long after an alert about a vault that is away a restart of Keyholder stays quiet about the same state.
+pub const REMIND_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// How soon after the event a delivery must have been to count as that event's own alert. Only the last delivery of
+/// each channel is kept, without what it was about: a later alert about something else must not count, and when it
+/// has replaced the one that did, the next start alerts once more.
+const DELIVERED_WITHIN: Duration = Duration::from_secs(60);
+
+/// Whether a start that finds the vault in the state `kind` names has nothing new to say: that was already the last
+/// state recorded, within [`REMIND_AFTER`], and the alert about it got through to some channel. Without this, a server
+/// that keeps restarting beside a sealed vault sends the same alert every time.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn already_told(store: &Store, kind: &str) -> Result<bool, sqlx::Error> {
+    let since = kh_store::now_ms()
+        .saturating_sub(i64::try_from(REMIND_AFTER.as_millis()).unwrap_or(i64::MAX));
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1 FROM events e
+            WHERE e.kind = ?1 AND e.at_ms >= ?2 AND json_extract(e.data, '$.repeat') IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM events o
+                 WHERE o.kind IN ('vault.unsealed', 'vault.sealed', 'vault.uninitialized', 'vault.unreachable')
+                   AND o.kind <> ?1 AND o.seq > e.seq)
+              AND EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.ok = 1
+                                                              AND d.at_ms BETWEEN e.at_ms AND e.at_ms + ?3))",
+    )
+    .bind(kind)
+    .bind(since)
+    .bind(i64::try_from(DELIVERED_WITHIN.as_millis()).unwrap_or(0))
+    .fetch_one(store.pool())
+    .await
+}
+
 /// How long the vault may be unreachable before that is news. A network blip shorter than this records nothing
 /// and alerts nobody, so the alerts that do come, above all "sealed", are worth reading.
 pub const UNREACHABLE_GRACE: Duration = Duration::from_secs(30);
@@ -113,12 +149,26 @@ pub async fn follow(
     // server that starts while the vault is down says so once the grace period is over.
     let mut first = Some(*rx.borrow_and_update());
     while let Some(next) = next_news(&mut rx, prev, UNREACHABLE_GRACE, first.take()).await {
-        let fx = effects(prev, next);
+        let mut fx = effects(prev, next);
+        let mut data = json!({ "from": prev.map_or("start", state_name) });
+        if prev.is_none() && fx.alert.is_some() {
+            match already_told(&store, fx.kind).await {
+                Ok(true) => {
+                    fx.alert = None;
+                    data["repeat"] = json!(true);
+                }
+                Ok(false) => {}
+                // When in doubt, alert.
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not look up the last alert about the vault");
+                }
+            }
+        }
         let from = prev.map_or("start", state_name);
         prev = Some(next);
         tracing::info!(from, to = state_name(next), "vault seal state changed");
         if let Err(e) = store
-            .append_event(ev(fx.kind, Actor::System, None, json!({ "from": from })))
+            .append_event(ev(fx.kind, Actor::System, None, data))
             .await
         {
             tracing::warn!(error = %e, kind = fx.kind, "could not record the vault's seal state");
