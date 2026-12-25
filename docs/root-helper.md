@@ -219,7 +219,8 @@ Update it yourself, not through `kh sudo`.
 
 ## Remove
 
-Run `sudo ./install.sh --remove`, and remove the machine on Keyholder's page. The log and the output stay in
+If an AI could visit accounts here over SSH, run `sudo kh-hostd ssh remove` first and look at the keys that it shows.
+Then run `sudo ./install.sh --remove`, and remove the machine on Keyholder's page. The log and the output stay in
 `/var/lib/kh-hostd` until you delete that folder.
 
 ## When something goes wrong
@@ -306,7 +307,16 @@ says why. If the folder was moved or replaced, put it back at its path, and the 
 
 `sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. It writes one file, for those accounts only, and puts the old settings back if
 anything changes for anyone else or the server stops answering. Nobody can log in to an account for visits outside a
-visit, and that is on purpose. To take it all away: `sudo kh-hostd ssh remove`. If that doesn't work, by hand:
+visit, and that is on purpose. That stays so when the rules no longer let an AI visit the account. To use it as an
+ordinary account again:
+
+```sh
+sudo kh-hostd ssh release <account>
+```
+
+It first shows which keys get in to the account from then on. **Look for one that you don't know**, because an AI that
+visited the account may have left a key of its own. `sudo kh-hostd ssh remove` does the same for all of them. If that
+doesn't work, look at the keys in each account's `~/.ssh/authorized_keys` yourself, and then, by hand:
 
 ```sh
 sudo rm /etc/ssh/sshd_config.d/00-keyholder.conf
