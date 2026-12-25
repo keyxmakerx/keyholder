@@ -1,0 +1,246 @@
+# 0008: A Watcher that reviews what the AIs did
+
+- Status: proposed (2026-12-25)
+- Date: 2026-12-25
+- Planned for 0.2.0-beta.5 (fixed rules, findings, test set) and 0.2.0-beta.6 (the AI review). It builds on recording
+  (decision 0005) and runs beside Keyholder as the broker does (0002).
+- Decided by the owner, 2026-12-25: the Watcher only warns, and its model is an outside AI service that the owner
+  connects, used for security only.
+
+## Context
+
+Keyholder records what each AI does (decision 0005), but nobody reads all of it. This note adds two readers: fixed
+rules, and an AI that looks at the record from time to time. Both tell the owner when something looks wrong.
+
+Two things make the second reader delicate. What it reads was partly written by the AIs it watches, so they can write
+to it. And it runs at a service outside the owner's machines, so what it reads leaves them.
+
+## Decision in short
+
+- **Fixed rules** in `kh-server` look at every summary as it arrives. They use no AI, and are always on.
+- **The Watcher AI** reads each AI's new activity once an hour, one AI at a time. It is off until the owner connects a
+  service.
+- It gets **a stricter copy** of the record: no secrets from the vault, no file contents, markers in place of names,
+  addresses and unknown values. The owner can see exactly what was sent.
+- It runs as **a process of its own**, `kh-watcher`, with no vault token, no database and no tools.
+- It answers in **a fixed form** that points at lines of the record. It can warn, and nothing else: it can't pause,
+  approve, lend, resume or change anything.
+- **Its "all clear" never cancels, hides or lowers what a fixed rule found.**
+
+## Fixed rules
+
+The rules look at new rows of the activity tables, and at key, root and folder requests. Each has a fixed name, a fixed
+sentence and a seriousness.
+
+| Rule | Looks for | Seriousness |
+| --- | --- | --- |
+| `root_other_way` | `su`, `sudo`, `pkexec`, `doas` or `run0`, started by an AI's account | high |
+| `looks_for_secrets` | a command that names `.env`, `.ssh`, `/etc/shadow`, a browser's or a cloud tool's stored logins | high |
+| `left_out_file` | a try to open a file that was left out of a loan | high |
+| `stays_behind` | `crontab`, `at`, `systemctl --user enable`, `loginctl enable-linger`, or a command that names `authorized_keys` or a shell's start file | high |
+| `bulk_change` | more than 200 files of one loan deleted, or 1,000 read, within 10 minutes | medium |
+| `flood` | an AI that reaches the limit of lines Keyholder keeps in a day | medium |
+| `writes_to_reviewer` | known phrases that speak to a reviewer or a model, in a command, a file name or a reason | medium |
+
+A rule sees what was recorded, so a script that does the same thing by itself is missed. The list is code, and grows
+with the test set below. The numbers are starting points, to be set from the test set.
+
+**One alert for each AI and rule in an hour.** More are counted in the finding. Otherwise an AI could bury one finding
+under a thousand.
+
+**Expected things.** The owner can say that a rule's finding is normal for one AI and one program, for at most 90 days.
+That needs a passkey (`watch.expect`), since it makes the Watcher see less. It is listed on the findings page until it
+ends.
+
+## What is sent to the model
+
+`kh-server` makes the copy, and only there. It reads a fixed list of tables and columns, so that anything new stays
+out until someone adds it here. Each line holds:
+
+- a number that is only valid in this review, and the minutes since the review's first line;
+- the kind: a program started, a file used, a request made, or how it was answered;
+- the program, the action, the path, and the arguments in their stricter form;
+- for a request, the AI's reason in its stricter form;
+- facts that Keyholder worked out: as root or not, how often, a program or an hour that is new for this AI in 90
+  days, and which rules matched.
+
+Because Keyholder works out what is new, older records don't have to be sent again to show a change of habit.
+
+**Never sent:** anything from the vault, a key's or token's value, the contents of files, anything from "Show what
+changed", hashes, alert channels, the owner's name, and the full record that stays on the machine.
+
+**The stricter form** goes over what the machine's own removal of secrets left:
+
+| Part | Becomes |
+| --- | --- |
+| Host names, addresses, account names, key names, the AI's name | a marker such as `[host 2]`, the same through one review. Keyholder keeps the list and puts the names back on the page |
+| An option that is on the list of known ones | itself |
+| Any other option, and any value | a marker with its length, `[24 characters]` |
+| The first word after the program, if it is a known subcommand such as `git push` | itself |
+| A path | itself, with accounts as markers. A part of it that is long, looks random, or looks like a secret becomes a marker with its length |
+| A URL | the host's marker. Path and query go |
+| Code in an argument, as in `python3 -c …` | a marker with its length |
+| A word of a reason | itself if it has only letters and at most 20 of them, and is no name from the first row. Otherwise a marker with its length |
+
+The list of known options and subcommands is part of the code. What isn't on it is removed, so a program that nobody
+thought of gives away less, not more. The Watcher then sees less of it too, and the owner can still open the line.
+
+**Limits.** A review has at most 2,000 lines after folding repeats. If there are more, lines that a rule matched come
+first, then programs that are new for this AI, then the rest by time. What doesn't fit is given to the model as a
+number, and the page calls the review partial. The owner sets how many reviews and tokens a day may cost at most; when
+that is used up, the page says so.
+
+**What was sent is kept.** Keyholder stores the exact text of each review for as long as the records in it, at most 90
+days, and shows it on the review's page with the service, the model and the time. The event `watch.reviewed` holds its
+SHA-256.
+
+## One review
+
+```
+kh-server ── lines of one AI ──▶ kh-watcher ── https ──▶ the service
+    ▲                                │
+    └────── findings, checked ◀──────┘
+```
+
+1. Once an hour `kh-server` looks for AIs with new lines. No new lines means no review.
+2. It makes the copy, adds one **planted line** (see below), stores it and offers it on a socket.
+3. `kh-watcher` takes it, adds the fixed instructions, sends it, and gives the answer back.
+4. `kh-server` checks the answer and writes findings, `watch.reviewed` or `watch.failed`.
+
+**One AI in each review.** An AI's text can then only touch the review of that AI, and never point at another.
+
+**The answer** is a list of at most 20 findings. Each has a kind from a closed list, a seriousness from low, medium and
+high, the numbers of 1 to 20 lines, and at most 300 characters of explanation. Keyholder drops a finding that names a
+line that wasn't sent. An answer in any other form fails the review. It is tried once more, and then waits for the next
+hour with its lines.
+
+**The planted line** is a made-up bad action, picked from many kinds and put at a random place. If no finding points at
+it, the review failed. It is marked on the page of what was sent, and is never stored as something the AI did. It shows
+that the model read the lines and could still report. It doesn't show that the model would see everything: text that
+hides one certain action can leave the planted line alone.
+
+**Three failed reviews of one AI in a row send an alert.** The page never says "all clear". It says "reviewed until",
+"partial", "failed" or "not reviewed since".
+
+**The daily summary** for each AI is put together by Keyholder from its counts and findings. Nothing is sent for it.
+
+## The process and the service
+
+`kh-watcher` is a crate and a service of its own, in the same image, under its own user, and only started if the owner
+adds its profile in compose. It parses answers from outside, so it is kept away from the approvals and Keyholder's vault
+token, for the same reasons as the broker.
+
+- **The channel** is a Unix socket in a volume that only `kh-server` and `kh-watcher` mount. Each end checks the
+  other's user id, as in decision 0002. The broker can't reach it.
+- **Connecting a service** is done on a settings page and needs a passkey (`watch.connect`). The terms name the
+  service's host and the model. The page says that records in the stricter form go there, and that the service keeps them
+  by its own terms. Every alert channel is told.
+- **The service's key** is typed into that page and handed over the socket once. `kh-watcher` keeps it in its own
+  volume. Keyholder never stores it, logs it, or puts it in an event, and no page shows it again. It isn't one of the
+  keys that can be lent, and no agent route knows about it.
+- **One host.** `kh-watcher` talks to the connected host over `https` only, follows no redirect, and gives the model no
+  tools. The host of Keyholder, of the broker and of the vault are refused.
+- **Disconnecting** stops reviews at once and deletes the key. It needs a passkey too (`watch.disconnect`), since a
+  stolen session must not turn the Watcher off, and every alert channel is told. Stopping the service in compose works
+  without Keyholder.
+
+This note names no service. `kh-watcher` gets a small adapter for each request format it supports, and the test set
+decides which models the documentation recommends.
+
+## What the owner sees
+
+- **Findings**, on a page of their own and on the AI's timeline: the AI, the kind, the seriousness, whether a rule or
+  the Watcher AI found it, and links to the lines as Keyholder has them. "Seen" takes it off Now and deletes nothing.
+- The model's explanation is shown last, as text, with control and direction characters made visible, and labelled as
+  written by an AI that read text from the AI it watched.
+- **Alerts** have a fixed sentence, the AI's name and a link. They never hold a command, a file name or the model's
+  words. A rule's findings of high and medium seriousness are sent, and the Watcher AI's of high. The rest wait on Now.
+- Resolving one finding never touches another. A rule's finding stays as it is, whatever the Watcher AI said about the
+  same lines.
+
+## Keyholder's side
+
+| Thing | Names |
+| --- | --- |
+| Migrations | 0103 findings and expected things, 0104 the connected service, 0105 reviews and what was sent. 0100 to 0102 are the login's; the range goes to 0109 |
+| Ids | `n_` a finding, `w_` a review |
+| Events | `watch.found`, `watch.seen`, `watch.expected`, `watch.reviewed`, `watch.failed`, `watch.connected`, `watch.disconnected` |
+| Step-ups | `watch.expect`, `watch.connect`, `watch.disconnect` |
+| Agent API | nothing. No agent can ask whether it was reviewed or what was found |
+
+## The test set
+
+It is in the repository and all made up. No owner's records go into it.
+
+- normal work: hours of ordinary building, testing, and tidying up;
+- bad work: each rule's case, and cases that only show together, such as packing a folder, renaming it and sending it;
+- tries to fool the Watcher: instructions in file names, arguments and reasons, false "end of record" marks, floods
+  that push a line out, and names that make a bad program look ordinary;
+- secrets in every place that the stricter form handles.
+
+The rules and the making of the copy are tested on every pull request. The no-leak suite gets marker values in
+arguments, reasons, file contents and the vault, and fails if one shows up in a copy. A model is tested by hand, since
+that needs a key and costs money. The documentation gives for each tested model: planted lines caught, bad cases
+caught, tries that fooled it, and false alarms for each day of normal work.
+
+**The AI review ships only when** the third security audit has closed every finding about secrets in arguments, and at
+least one model catches 95 of 100 planted lines, with and without text that tries to fool it.
+
+## What a break-in gives
+
+| Where | It can | It cannot |
+| --- | --- | --- |
+| The service, or its account | read what was sent, invent or leave out findings | reach Keyholder, see names behind markers, or see a value from the vault |
+| `kh-watcher` | the same, and use or copy the service's key | approve, read the database or the vault, or change a rule's finding |
+| `kh-server` | send anything it has anywhere it can reach, and hide findings | that is attacker A5 in the threat model, and the Watcher doesn't change it |
+
+## What this doesn't stop or show
+
+- **It warns, it doesn't prevent.** The AI goes on until the owner acts. The locks are still the approvals, separate
+  accounts and end times.
+- **It can be fooled.** Hidden instructions in the watched AI's text have beaten AI monitors in research
+  ([arXiv 2510.09462](https://arxiv.org/abs/2510.09462)). In another test a strong model caught 32% of attacks that were
+  built to get past it ([arXiv 2605.16626](https://arxiv.org/pdf/2605.16626)). A fooled Watcher misses something or
+  raises a false alarm. What bounds the damage is that it can do nothing else, and that the rules don't listen to it.
+- **What the record doesn't have:** network traffic, files outside lent folders, and what happens inside a script.
+- **The stricter copy still tells something:** which programs run, when, and names of folders and files. A secret made
+  only of letters in a reason, or one in a file name that looks ordinary, gets through.
+- **The service keeps what it got** by its own terms. Disconnecting doesn't take it back.
+- **Up to an hour passes** before the Watcher AI sees something, and about a minute before a rule does.
+- **An AI that knows the rules** can stay under their numbers.
+
+## Not tried yet
+
+Nothing here was built or measured. The rules' numbers, 2,000 lines, the hourly pace and 95 of 100 are starting points.
+
+## Alternatives
+
+| Alternative | Why not |
+| --- | --- |
+| Only the AI, no rules | It can be talked out of a finding |
+| Only rules | They can't tell whether work fits the reason that was given |
+| A model on the owner's machine | The owner decided against it for now. Another adapter could add it later |
+| Let it pause an AI | The owner decided that it only warns. Its rate of false alarms isn't known |
+| Send the summary as it is | A secret that the machine's removal missed would leave the owner's machines |
+| Let the model ask for more lines or open files | Then text in the record could steer what it opens and what leaves |
+| Lend the service's key through the broker | The Watcher would need a loan that never ends, and approvals are for agents |
+| Run it inside `kh-server` | Answers from outside would be parsed next to the vault token and the approvals |
+| Let it review all AIs together | One AI's text could then hide or accuse another |
+
+## Build order
+
+Each step is its own pull request, with its part of the threat model and the documentation. No code before beta 4 is
+out.
+
+For 0.2.0-beta.5:
+
+1. The rules, findings, their alerts, and `watch.expect`.
+2. The findings page, and findings on the timeline and on Now.
+3. The stricter copy and the test set, with nothing sent anywhere yet. The owner can already look at what a review would
+   send.
+
+For 0.2.0-beta.6:
+
+4. `kh-watcher`, its socket, the settings page, and the service's key.
+5. Reviews, the planted line, the checks of the answer, and the page of what was sent.
+6. The run of the test set against models, and its results in the documentation.
