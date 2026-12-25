@@ -164,6 +164,20 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   // Alerts work, so Now has nothing to say about them.
   await expect(page.locator("#alerts-broken")).toHaveCount(0);
 
+  // On a phone, the menu along the bottom keeps the last pages and Log out behind More, and nothing sticks out.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await expect(page.getByRole("link", { name: "Requests" })).toBeInViewport();
+  await expect(page.getByRole("link", { name: "Settings" })).toBeHidden();
+  await page.getByRole("button", { name: "More" }).click();
+  await expect(page.getByRole("button", { name: "Log out" })).toBeInViewport();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole("link", { name: "Now" }).click();
+  await expect(page.getByText("Keys out")).toBeVisible();
+  if (size) await page.setViewportSize(size);
+
   // Log out, and back in with the passkey and no username.
   await page.getByRole("button", { name: "Log out" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/login`);
