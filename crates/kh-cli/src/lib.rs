@@ -30,6 +30,7 @@ pub use kh_core::secretlike;
 pub mod ssh;
 pub mod sudo;
 pub mod transport;
+pub mod visit;
 pub mod wait;
 
 pub use error::Error;

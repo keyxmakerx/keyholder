@@ -388,6 +388,7 @@ impl<B: Backend> Lender<B> {
         self.expire_requests(now).await?;
         self.sweep_root(now).await?;
         self.sweep_folders(now).await?;
+        self.sweep_visits(now).await?;
         self.drain_revocations().await
     }
 

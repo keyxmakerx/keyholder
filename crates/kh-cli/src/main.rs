@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
 use kh_cli::wait::Waited;
-use kh_cli::{Error, broker, duration, folder, output, ssh, sudo};
+use kh_cli::{Error, broker, duration, folder, output, ssh, sudo, visit};
 use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
@@ -115,11 +115,24 @@ enum Cmd {
         122 not approved in time, 123 the helper or Keyholder failed, 124 the helper went away while it opened."
     )]
     Folder(FolderCmd),
-    /// Get into another machine for some time. So far only the key pair that it needs.
-    Ssh {
-        #[command(subcommand)]
-        what: SshWhat,
-    },
+    /// Get into another machine for some time.
+    ///
+    /// The owner approves each visit. The connection goes to the machine itself, and at the end every program that you
+    /// started there is ended.
+    #[command(
+        args_conflicts_with_subcommands = true,
+        after_help = "Examples:\n  \
+        kh ssh key                      # once: the owner puts it in the machine's rules\n  \
+        kh ssh web --for 30m --why 'Find out why the site is slow' -- uptime\n  \
+        kh ssh web -- 'df -h | head'    # again, in the visit that is open\n  \
+        kh ssh list\n  \
+        kh ssh done s_…\n\n\
+        The words after -- are joined and read by the shell there, as with ssh. With --json, nothing is run: the answer\n\
+        names the settings file (ssh_config) and the host (ssh_host) for ssh -F, scp -F and the like.\n\n\
+        Exit codes: those of ssh, or, if it was never started: 120 refused, 121 declined, 122 not approved in time,\n\
+        123 the machine or Keyholder failed, 124 it was over already."
+    )]
+    Ssh(SshCmd),
     /// Give a loan back early.
     Return {
         /// The loan id, l_….
@@ -197,8 +210,44 @@ enum FolderWhat {
     },
 }
 
+#[derive(Args, Debug)]
+struct SshCmd {
+    #[command(subcommand)]
+    what: Option<SshWhat>,
+    #[command(flatten)]
+    ask: Option<SshAsk>,
+}
+
+#[derive(Args, Debug)]
+struct SshAsk {
+    /// The machine's name in Keyholder.
+    machine: String,
+    /// The account there. Needed only if the owner's rules name several for you.
+    #[arg(long)]
+    account: Option<String>,
+    /// The machine's address, if its name doesn't lead there. It is remembered.
+    #[arg(long, value_name = "ADDRESS")]
+    at: Option<String>,
+    /// For how long, such as 30m or 2h. Not needed while a visit is open.
+    #[arg(long = "for", value_name = "TIME", requires = "why")]
+    time: Option<String>,
+    /// Why, in at least 15 characters. Shown to the owner as your claim.
+    #[arg(long, requires = "time")]
+    why: Option<String>,
+    /// What to run there. Without it, you get a shell.
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
 #[derive(Subcommand, Debug)]
 enum SshWhat {
+    /// Show your visits that are open or waiting.
+    List,
+    /// End a visit early, or give up a request.
+    Done {
+        /// The visit's id, s_….
+        id: String,
+    },
     /// Show this AI's public key and its fingerprint, for the owner to put in a machine's rules.
     ///
     /// The first call makes the key pair. The private half stays on this machine.
@@ -308,6 +357,12 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
                 )));
             }
         }
+        Cmd::Ssh(SshCmd { ask: Some(a), .. }) => {
+            if let Some(why) = &a.why {
+                check_text(TextField::Reason, why)?;
+            }
+            a.time.as_deref().map(duration::parse_secs).transpose()?;
+        }
         // The helper on this machine takes this, not Keyholder, and it goes by the account. So no token is needed.
         Cmd::Sudo(s) => {
             check_text(TextField::Reason, &s.why)?;
@@ -350,9 +405,35 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             show_value(cli.json, &api.whoami()?);
             Ok(0)
         }
-        Cmd::Ssh {
-            what: SshWhat::Key { new },
-        } => {
+        Cmd::Ssh(SshCmd {
+            what: Some(SshWhat::List),
+            ..
+        }) => visit::list(&api, cli.json),
+        Cmd::Ssh(SshCmd {
+            what: Some(SshWhat::Done { id }),
+            ..
+        }) => visit::done(&api, id, cli.json),
+        Cmd::Ssh(SshCmd {
+            what: None,
+            ask: Some(a),
+        }) => {
+            let secs = a.time.as_deref().map(duration::parse_secs).transpose()?;
+            let asked = visit::Asked {
+                machine: &a.machine,
+                account: a.account.as_deref(),
+                at: a.at.as_deref(),
+                terms: secs.zip(a.why.as_deref()),
+                command: &a.command,
+            };
+            visit::run(&api, &asked, cli.json)
+        }
+        Cmd::Ssh(SshCmd { what: None, .. }) => Err(Error::Usage(
+            "say which machine, or key, list or done".to_owned(),
+        )),
+        Cmd::Ssh(SshCmd {
+            what: Some(SshWhat::Key { new }),
+            ..
+        }) => {
             let key = ssh::key(&api, *new)?;
             let (line, print) = (key.to_string(), key.fingerprint());
             if cli.json {

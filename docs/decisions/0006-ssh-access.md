@@ -67,9 +67,14 @@ kh ssh done s_…
    opens.
 5. The helper reports the public host keys of its SSH server. `kh` writes them to a file of its own and starts the
    system's `ssh` with that file, with strict checking, with only this key, and without the AI's other SSH settings. So
-   the AI is never asked whether it trusts a machine. `kh` also writes a settings file for `scp`, `rsync` and Git.
+   the AI is never asked whether it trusts a machine. The same settings file serves `scp`, `rsync` and Git.
 
 The AI connects to the target directly. Keyholder doesn't carry the connection and can't read it.
+
+`kh` connects to the machine's name in Keyholder, or to the address given with `--at`, which it remembers. A wrong
+address does no harm: whoever answers there needs the host key that the helper reported. `kh` takes the account, the port
+and the host keys apart before it writes them, so a Keyholder that was broken into can't add a setting for `ssh` that
+runs a program on the AI's machine. With `--json`, `kh` starts nothing and names the settings file.
 
 Messages, exit codes and waiting are those of `kh folder`. A request waits 15 minutes. An account has one visit at a
 time, so everything that runs under it belongs to that visit.
@@ -195,7 +200,7 @@ first closes the door.
 Every 3 seconds the helper also ends what runs under a visiting account that has no visit, and removes a key file that
 belongs to no visit. It does this only for accounts that the rules name for SSH **and** that `kh-hostd ssh setup` has
 set up, so programs of an account that is in use aren't ended before the owner has set it up. Keyholder hears of it as
-`ssh.stray`, at most every 10 minutes for one account.
+`ssh.stray`, at most every 10 minutes for one account. The owner gets a message at most once an hour for a machine.
 
 **If the helper stops or crashes,** `kh-hostd ssh close` in `ExecStopPost` does steps 1 and 2. If even that doesn't run,
 the server refuses new logins from the end time on by itself, and the helper ends what is left when it starts again.
@@ -226,7 +231,7 @@ written anew, so that no text of the AI reaches the key file.
 | Migrations | 0080 public keys of the AIs, 0081 requests and visits. 0082 to 0089 are kept for this work |
 | Ids | `s_` |
 | Step-up | `ssh.approve` |
-| Events | `ssh.key_set`, `ssh.requested`, `ssh.refused`, `ssh.approved`, `ssh.declined`, `ssh.cancelled`, `ssh.expired`, `ssh.opened`, `ssh.recalled`, `ssh.ended` (with the reason), `ssh.stuck`, `ssh.stray` |
+| Events | `ssh.key_set`, `ssh.requested`, `ssh.checked` (with the hash of the visit document), `ssh.refused`, `ssh.approved`, `ssh.declined`, `ssh.cancelled`, `ssh.expired`, `ssh.opened`, `ssh.recalled`, `ssh.ended` (with the reason), `ssh.stuck`, `ssh.stray` |
 | Agent API | under `/api/v1/ssh`, with the AI's `kh_` token |
 | Host API | under `/api/v1/root/ssh`, with the machine's `khh_` token. An agent's `kh_` token gets a 401 there |
 

@@ -12,17 +12,19 @@ use kh_core::broker::Destination;
 use kh_core::desk::{Finish, Grant};
 use kh_core::event::Actor;
 use kh_core::id::{
-    FolderLoanId, HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId, UseId,
+    FolderLoanId, HostId, IdentityId, KeyId, LoanId, PersonId, RequestId, RootRunId, SshVisitId,
+    UseId,
 };
 use kh_core::root::folder::FolderDoc;
 use kh_core::root::run::RunDoc;
 use kh_core::root::ssh::SshKey;
+use kh_core::root::ssh::VisitDoc;
 use kh_lend::{
     AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk, Caller,
     DrainReport, FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt,
     IdentityKey, KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView,
     RetryInvitation, Revocation, RootAsk, RootRefusal, RootResult, RootView, ShutdownReport,
-    Status, WhoAmI,
+    Status, VisitAsk, VisitReport, VisitView, VisitWork, WhoAmI,
 };
 use kh_store::WriteTx;
 use kh_vault::auditlog::{Batch, Cursor};
@@ -209,6 +211,46 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
         &'a self,
         tx: &'a mut WriteTx,
         id: FolderLoanId,
+        minutes: u32,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()>;
+    /// An AI asks to get into a machine.
+    fn visit_ask(&self, identity: IdentityId, ask: VisitAsk) -> R<'_, VisitView>;
+    /// Waits until there is something for the AI to do about its request.
+    fn visit_wait(&self, identity: IdentityId, id: SshVisitId, wait: Duration) -> R<'_, VisitView>;
+    /// The AI's requests and visits that aren't over.
+    fn visits(&self, identity: IdentityId) -> R<'_, Vec<VisitView>>;
+    /// The AI is done, or gave up.
+    fn visit_done(&self, identity: IdentityId, id: SshVisitId) -> R<'_, VisitView>;
+    /// Waits until there is something for a machine to do about visits.
+    fn visit_work(&self, host: HostId, wait: Duration) -> R<'_, Vec<VisitWork>>;
+    /// Takes a machine's visit document.
+    fn visit_written(&self, host: HostId, id: SshVisitId, visit: String) -> R<'_, ()>;
+    /// A machine refused a request.
+    fn visit_refused(&self, host: HostId, id: SshVisitId, rule: String) -> R<'_, ()>;
+    /// Records that a machine is about to let an AI in.
+    fn visit_start(&self, host: HostId, id: SshVisitId) -> R<'_, ()>;
+    /// Records what a machine did with a visit.
+    fn visit_report(&self, host: HostId, id: SshVisitId, report: VisitReport) -> R<'_, ()>;
+    /// Records programs outside a visit. Whether the owner should hear of it.
+    fn visit_stray(&self, host: HostId, account: String, programs_ended: u32) -> R<'_, bool>;
+    /// A person declines a request to get in.
+    fn visit_decline(&self, id: SshVisitId, by: PersonId) -> R<'_, ()>;
+    /// A person wants a visit over.
+    fn visit_take_back(&self, id: SshVisitId, by: PersonId) -> R<'_, ()>;
+    /// The request that a passkey is about to approve for this many minutes, if it can be.
+    fn visit_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: SshVisitId,
+        minutes: u32,
+    ) -> R<'a, (VisitView, VisitDoc)>;
+    /// The approval of a visit, inside the step-up's finish transaction.
+    fn visit_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: SshVisitId,
         minutes: u32,
         by: PersonId,
         proof_id: &'a str,
@@ -452,6 +494,62 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
         proof_id: &'a str,
     ) -> R<'a, ()> {
         Box::pin(Lender::folder_approve_in(
+            self, tx, id, minutes, by, proof_id,
+        ))
+    }
+    fn visit_ask(&self, identity: IdentityId, ask: VisitAsk) -> R<'_, VisitView> {
+        Box::pin(Lender::visit_ask(self, identity, ask))
+    }
+    fn visit_wait(&self, identity: IdentityId, id: SshVisitId, wait: Duration) -> R<'_, VisitView> {
+        Box::pin(Lender::visit_wait(self, identity, id, wait))
+    }
+    fn visits(&self, identity: IdentityId) -> R<'_, Vec<VisitView>> {
+        Box::pin(Lender::visits(self, identity))
+    }
+    fn visit_done(&self, identity: IdentityId, id: SshVisitId) -> R<'_, VisitView> {
+        Box::pin(Lender::visit_done(self, identity, id))
+    }
+    fn visit_work(&self, host: HostId, wait: Duration) -> R<'_, Vec<VisitWork>> {
+        Box::pin(Lender::visit_work(self, host, wait))
+    }
+    fn visit_written(&self, host: HostId, id: SshVisitId, visit: String) -> R<'_, ()> {
+        Box::pin(Lender::visit_written(self, host, id, visit))
+    }
+    fn visit_refused(&self, host: HostId, id: SshVisitId, rule: String) -> R<'_, ()> {
+        Box::pin(Lender::visit_refused(self, host, id, rule))
+    }
+    fn visit_start(&self, host: HostId, id: SshVisitId) -> R<'_, ()> {
+        Box::pin(Lender::visit_start(self, host, id))
+    }
+    fn visit_report(&self, host: HostId, id: SshVisitId, report: VisitReport) -> R<'_, ()> {
+        Box::pin(Lender::visit_report(self, host, id, report))
+    }
+    fn visit_stray(&self, host: HostId, account: String, programs_ended: u32) -> R<'_, bool> {
+        Box::pin(Lender::visit_stray(self, host, account, programs_ended))
+    }
+    fn visit_decline(&self, id: SshVisitId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::visit_decline(self, id, by))
+    }
+    fn visit_take_back(&self, id: SshVisitId, by: PersonId) -> R<'_, ()> {
+        Box::pin(Lender::visit_take_back(self, id, by))
+    }
+    fn visit_approvable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        id: SshVisitId,
+        minutes: u32,
+    ) -> R<'a, (VisitView, VisitDoc)> {
+        Box::pin(Lender::visit_approvable(self, conn, id, minutes))
+    }
+    fn visit_approve_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        id: SshVisitId,
+        minutes: u32,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()> {
+        Box::pin(Lender::visit_approve_in(
             self, tx, id, minutes, by, proof_id,
         ))
     }

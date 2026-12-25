@@ -483,21 +483,23 @@ fn is_in(pid: i32, group: &Path) -> bool {
 fn end_all(uids: &Uids, ended: &Mutex<BTreeSet<i32>>, spare: Option<&Path>) -> io::Result<()> {
     let until = Instant::now() + GONE_TIME;
     loop {
-        let mut left = false;
+        // All of them first: some end by themselves once another is gone, and would be missing from the count.
+        let mut left = Vec::new();
         for e in fs::read_dir("/proc")? {
-            // Each at once, so that one that starts others has no time to.
             if let Some((pid, held)) = process(&e?.file_name(), uids)
                 && !is_gone(&held)
                 && !spare.is_some_and(|s| is_in(pid, s))
             {
-                let _ = pidfd_send_signal(&held, Signal::KILL);
-                locked(ended).insert(pid);
-                left = true;
+                left.push((pid, held));
             }
         }
-        if !left {
+        if left.is_empty() {
             return Ok(());
         }
+        for (_, held) in &left {
+            let _ = pidfd_send_signal(held, Signal::KILL);
+        }
+        locked(ended).extend(left.iter().map(|(pid, _)| *pid));
         if Instant::now() > until {
             return Err(io::Error::new(
                 ErrorKind::TimedOut,

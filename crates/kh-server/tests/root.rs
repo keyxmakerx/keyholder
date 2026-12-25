@@ -8,12 +8,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use kh_core::activity::{Batch, FileAction, Ran, Refused, Touched};
-use kh_core::id::IdentityId;
+use kh_core::id::{IdentityId, SshVisitId};
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::Terms;
 use kh_server::config::Config;
 use kh_server::web::{App, router};
-use kh_testkit::machine::{Machine, rules};
+use kh_testkit::machine::{Machine, rules, rules_with_ssh};
 use kh_testkit::{Agent, FakeVault, Owner};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -359,6 +359,149 @@ async fn a_folder_is_lent_for_the_minutes_the_owner_signed_and_taken_back() {
     for k in ["grant.approved", "grant.opened", "grant.ended"] {
         assert_eq!(w.events(k).await, 1, "{k}");
     }
+}
+
+#[tokio::test]
+async fn a_visit_over_ssh_is_asked_for_signed_checked_and_ended() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let other = w.machine("db").await;
+    let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43));
+    let body = json!({ "public_key": key });
+    let r = w.agent.post("/api/v1/ssh/key", &body).await.unwrap();
+    r.ok_json().unwrap();
+    let input =
+        json!({ "machines": { m.answer.host.to_string(): rules_with_ssh(w.bot, false, &key) } });
+    let (_, r) = w
+        .owner
+        .step_up("root.policy", None, input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    m.report("on").await.unwrap().ok_json().unwrap();
+
+    let visits = "/api/v1/ssh/visits";
+    let ask = async |machine: &str| {
+        let body = json!({ "machine": machine, "minutes": 60, "reason": WHY });
+        w.agent.post(visits, &body).await.unwrap()
+    };
+    // A machine that isn't there and one that isn't for this AI look the same.
+    let (none, db) = (ask("none").await, ask("db").await);
+    assert_eq!(none.status, StatusCode::FORBIDDEN);
+    assert_eq!(none.body, db.body);
+    let r = ask("web").await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let id = r.json().unwrap()["id"].as_str().unwrap().to_owned();
+    let work = async |m: &Machine| {
+        let r = m.api.get("/api/v1/root/ssh/work").await.unwrap();
+        r.ok_json().unwrap()["work"].clone()
+    };
+    assert_eq!(work(&other).await, json!([]));
+    assert_eq!(
+        work(&m).await,
+        json!([{ "order": "look", "id": id, "account": "visitor", "minutes": 60 }])
+    );
+    // Each token works on its own side only.
+    let at = format!("{visits}/{id}");
+    assert_eq!(
+        m.api.get(&at).await.unwrap().status,
+        StatusCode::UNAUTHORIZED
+    );
+    let r = w.agent.get("/api/v1/root/ssh/work").await.unwrap();
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    let post = async |m: &Machine, part: &str, body: Value| {
+        let path = format!("/api/v1/root/ssh/{id}/{part}");
+        m.api.post(&path, &body).await.unwrap().status
+    };
+    let give = |minutes: u32| json!({ "minutes": minutes });
+    let early = w.owner.step_up("ssh.approve", Some(&id), give(30), None);
+    assert!(early.await.is_err(), "before the machine looked");
+    let section = m.section().await.unwrap();
+    let doc = m
+        .visit(&section, SshVisitId::parse(&id).unwrap(), "visitor", 60)
+        .unwrap();
+    let body = json!({ "visit": doc.text() });
+    assert_eq!(
+        post(&other, "visit", body.clone()).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(post(&m, "visit", body).await, StatusCode::OK);
+    assert_eq!(work(&m).await, json!([]));
+
+    assert!(
+        w.owner
+            .step_up("ssh.approve", Some(&id), give(61), None)
+            .await
+            .is_err()
+    );
+    let (_, r) = w
+        .owner
+        .step_up("ssh.approve", Some(&id), give(30), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let todo = work(&m).await;
+    assert_eq!(
+        (&todo[0]["order"], &todo[0]["minutes"]),
+        (&json!("open"), &json!(30))
+    );
+    // This is what the helper reads.
+    let own = |minutes: u32| {
+        Terms::new("ssh.approve")
+            .with("person", m.answer.passkeys[0].person.to_string())
+            .with("visit", doc.text())
+            .with("minutes", minutes.to_string())
+            .text()
+    };
+    verify(&m, &own(30), &todo[0]["proof"]).unwrap();
+    assert!(verify(&m, &own(60), &todo[0]["proof"]).is_err());
+
+    assert_eq!(post(&m, "start", json!({})).await, StatusCode::OK);
+    for bad in [
+        json!({ "state": "opened" }),
+        json!({ "state": "opened", "host_keys": [], "port": 22 }),
+        json!({ "state": "opened", "host_keys": [key], "port": 0 }),
+        json!({ "state": "stuck", "extra": 1 }),
+        json!({ "state": "ended", "why": "Not a rule", "programs_ended": 0 }),
+    ] {
+        assert_eq!(
+            post(&m, "report", bad.clone()).await,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let opened = json!({ "state": "opened", "host_keys": [key], "port": 2222 });
+    assert_eq!(post(&m, "report", opened).await, StatusCode::OK);
+    let v = w
+        .agent
+        .get(&format!("{at}?wait=5"))
+        .await
+        .unwrap()
+        .ok_json()
+        .unwrap();
+    assert_eq!(v["state"], "open");
+    assert_eq!((&v["port"], &v["host_keys"]), (&json!(2222), &json!([key])));
+    assert!(v["ends_at"].is_string());
+
+    // The AI is done.
+    let r = w.agent.call(Method::DELETE, &at, None).await.unwrap();
+    assert_eq!(r.ok_json().unwrap()["state"], "ending");
+    assert_eq!(work(&m).await, json!([{ "order": "end", "id": id }]));
+    let ended = json!({ "state": "ended", "why": "taken_back", "programs_ended": 3 });
+    assert_eq!(post(&m, "report", ended).await, StatusCode::OK);
+    let v = w.agent.get(&at).await.unwrap().ok_json().unwrap();
+    assert_eq!(
+        (&v["state"], &v["ended_why"]),
+        (&json!("ended"), &json!("taken_back"))
+    );
+    let r = w.agent.get(visits).await.unwrap().ok_json().unwrap();
+    assert_eq!(r, json!({ "visits": [] }));
+
+    let stray = json!({ "account": "visitor", "programs_ended": 1 });
+    let r = m.api.post("/api/v1/root/ssh/strays", &stray).await.unwrap();
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(w.events("ssh.stray").await, 1);
 }
 
 #[tokio::test]

@@ -16,10 +16,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use kh_core::activity::{Batch, Ran};
+use kh_core::id::SshVisitId;
 use kh_noleak::{Harness, Shape};
 use kh_server::config::Config;
 use kh_server::web::{App, router};
-use kh_testkit::machine::{Machine, rules};
+use kh_testkit::machine::{Machine, rules_with_ssh};
 use kh_testkit::{Agent, FakeVault, Owner, Resp, open_ceiling};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -420,7 +421,8 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
     let (_, _, again) = Machine::hello(&base, &code).await.unwrap();
     d.see("POST /api/v1/root/enrol again", &again);
     d.called.insert("POST /api/v1/root/enrol".to_owned());
-    let rules = json!({ "machines": { m.answer.host.to_string(): rules(bot, true) } });
+    let rules =
+        json!({ "machines": { m.answer.host.to_string(): rules_with_ssh(bot, true, &good) } });
     let (_, r) = owner
         .step_up("root.policy", None, rules, None)
         .await
@@ -631,6 +633,99 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
         ),
     ] {
         d.call(&m.api, op, method, &path, body.as_ref()).await;
+    }
+    // A visit over SSH, from the request to the end. A private key sent by mistake comes back in no answer.
+    let visits = "/api/v1/ssh/visits";
+    let mut visit = String::new();
+    for (machine, reason) in [
+        (private.value(), REASON),
+        ("web", private.value()),
+        ("web", REASON),
+    ] {
+        let body = json!({ "machine": machine, "minutes": 5, "reason": reason });
+        let op = "POST /api/v1/ssh/visits";
+        let r = d.call(&agent, op, Method::POST, visits, Some(&body)).await;
+        if r.status == reqwest::StatusCode::CREATED {
+            r.json().unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .clone_into(&mut visit);
+        }
+    }
+    let doc = m
+        .visit(&section, SshVisitId::parse(&visit).unwrap(), "visitor", 5)
+        .unwrap();
+    let (theirs, its) = (
+        format!("{visits}/{visit}"),
+        format!("/api/v1/root/ssh/{visit}"),
+    );
+    let work = "/api/v1/root/ssh/work";
+    d.call(&m.api, "GET /api/v1/root/ssh/work", Method::GET, work, None)
+        .await;
+    let body = json!({ "visit": doc.text() });
+    let r = d
+        .call(
+            &m.api,
+            "POST /api/v1/root/ssh/{id}/visit",
+            Method::POST,
+            &format!("{its}/visit"),
+            Some(&body),
+        )
+        .await;
+    assert_eq!(r.status, reqwest::StatusCode::OK, "{}", r.body);
+    let (_, r) = owner
+        .step_up("ssh.approve", Some(&visit), json!({ "minutes": 5 }), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let report = "POST /api/v1/root/ssh/{id}/report";
+    for (op, path, body) in [
+        ("POST /api/v1/root/ssh/{id}/start", "start", json!({})),
+        // A helper that wrongly sent a private host key: refused, and not echoed.
+        (
+            report,
+            "report",
+            json!({ "state": "opened", "host_keys": [private.value()], "port": 22 }),
+        ),
+        (
+            report,
+            "report",
+            json!({ "state": "opened", "host_keys": [good], "port": 22 }),
+        ),
+        (
+            "POST /api/v1/root/ssh/{id}/refusal",
+            "refusal",
+            json!({ "rule": private.value() }),
+        ),
+    ] {
+        let path = format!("{its}/{path}");
+        d.call(&m.api, op, Method::POST, &path, Some(&body)).await;
+    }
+    for (op, method, path) in [
+        ("GET /api/v1/ssh/visits", Method::GET, visits),
+        ("GET /api/v1/ssh/visits/{id}", Method::GET, &theirs),
+        ("DELETE /api/v1/ssh/visits/{id}", Method::DELETE, &theirs),
+    ] {
+        let r = d.call(&agent, op, method, path, None).await;
+        assert_eq!(r.status, reqwest::StatusCode::OK, "{}", r.body);
+        assert!(r.body.contains(&good), "it is open: {}", r.body);
+    }
+    for r in [
+        json!({ "state": "ended", "why": private.value(), "programs_ended": 0 }),
+        json!({ "state": "ended", "why": "taken_back", "programs_ended": 0 }),
+    ] {
+        let path = format!("{its}/report");
+        d.call(&m.api, report, Method::POST, &path, Some(&r)).await;
+    }
+    for account in ["visitor", private.value()] {
+        d.call(
+            &m.api,
+            "POST /api/v1/root/ssh/strays",
+            Method::POST,
+            "/api/v1/root/ssh/strays",
+            Some(&json!({ "account": account, "programs_ended": 1 })),
+        )
+        .await;
     }
     // The owner asks what changed in it. Nothing of the answer reaches an agent.
     let (_, r) = owner

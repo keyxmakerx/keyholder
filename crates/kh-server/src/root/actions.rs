@@ -1,9 +1,9 @@
-//! The step-ups for root and for folders on a machine. A machine's helper checks each of these signatures itself, so they are for owners
+//! The step-ups for root, folders and visits on a machine. A machine's helper checks each of these signatures itself, so they are for owners
 //! only, always need the passkey's PIN or fingerprint, and name nothing in their terms that a helper can't know.
 
 use std::collections::BTreeMap;
 
-use kh_core::id::{FolderLoanId, HostId, RootRunId};
+use kh_core::id::{FolderLoanId, HostId, RootRunId, SshVisitId};
 use kh_lend::LendError;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -389,6 +389,79 @@ impl StepUpAction for FolderApprove {
             let id = folder_id(ctx.subject.as_deref())?;
             lending(ctx)?
                 .folder_approve_in(tx, id, minutes(&ctx.input)?, ctx.person, proof_id)
+                .await
+                .map_err(root_error)?;
+            Ok(json!({ "request": id.to_string(), "state": "approved" }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            lending(ctx)?.root_decided();
+            Ok(reply)
+        })
+    }
+}
+
+/// Let an AI into a machine over SSH, for as long as it asked or less.
+#[derive(Debug)]
+pub struct SshApprove;
+
+fn visit_id(s: Option<&str>) -> AppResult<SshVisitId> {
+    s.and_then(|s| SshVisitId::parse(s).ok())
+        .ok_or(AppError::NotFound)
+}
+
+impl StepUpAction for SshApprove {
+    fn name(&self) -> &'static str {
+        kh_lend::SSH_APPROVE_ACTION
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        Ok((
+            Some(visit_id(subject.as_deref())?.to_string()),
+            json!({ "minutes": minutes(&input)? }),
+        ))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let id = visit_id(ctx.subject.as_deref())?;
+            let minutes = minutes(&ctx.input)?;
+            let (_, doc) = lending(ctx)?
+                .visit_approvable(conn, id, minutes)
+                .await
+                .map_err(root_error)?;
+            Ok(vec![
+                ("visit", doc.text()),
+                ("minutes", minutes.to_string()),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let id = visit_id(ctx.subject.as_deref())?;
+            lending(ctx)?
+                .visit_approve_in(tx, id, minutes(&ctx.input)?, ctx.person, proof_id)
                 .await
                 .map_err(root_error)?;
             Ok(json!({ "request": id.to_string(), "state": "approved" }))
