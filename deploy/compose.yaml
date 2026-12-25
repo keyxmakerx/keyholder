@@ -18,6 +18,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    ulimits: { core: 0 } # no crash dumps: secrets are in memory
     environment:
       SKIP_CHOWN: "1"
       BAO_ADDR: "https://127.0.0.1:8200"
@@ -55,6 +56,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    ulimits: { core: 0 } # no crash dumps: secrets are in memory
     environment:
       # The one address the UI is served on; passkeys are bound to its host. Plain http works for
       # localhost only. Behind a reverse proxy, set it to the proxy's https origin.
@@ -109,6 +111,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    ulimits: { core: 0 } # no crash dumps: secrets are in memory
     environment:
       # Behind a reverse proxy, the https origin agents use. Keep it out of the approver's way: it is for agents.
       KEYHOLDER_BROKER_ORIGIN: "http://localhost:8081"

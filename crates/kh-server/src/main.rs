@@ -69,6 +69,7 @@ enum Command {
 }
 
 fn main() -> anyhow::Result<()> {
+    kh_core::quiet::no_dumps()?;
     let cli = Cli::parse();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

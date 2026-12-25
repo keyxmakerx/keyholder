@@ -16,6 +16,8 @@ pub mod event;
 pub mod id;
 pub mod model;
 pub mod net;
+#[cfg(target_os = "linux")]
+pub mod quiet;
 pub mod redact;
 pub mod root;
 pub mod secretlike;

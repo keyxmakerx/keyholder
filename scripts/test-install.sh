@@ -28,6 +28,7 @@ is() { [ "$(stat -c '%U %a' "$1")" = "$2" ]; }
 
 "$from/install.sh"
 check "the service runs" soon systemctl is-active --quiet kh-hostd.service
+check "it leaves no crash dumps" test "$(systemctl show -p LimitCORESoft --value kh-hostd.service)" = 0
 check "it starts with the machine" systemctl is-enabled --quiet kh-hostd.service
 check "it listens for agents" soon test -S /run/kh-hostd/agent.sock
 check "any account may ask" is /run/kh-hostd/agent.sock "root 666"

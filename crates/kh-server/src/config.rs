@@ -314,7 +314,7 @@ fn broker_from_env(own: &Url) -> anyhow::Result<Option<BrokerConfig>> {
             .context("KEYHOLDER_BROKER_UID must be a user id")?,
         _ => 65533,
     };
-    let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self")?);
+    let me = rustix::process::geteuid().as_raw();
     if uid == me {
         bail!("the broker must run as another user than Keyholder: both are user {uid}");
     }

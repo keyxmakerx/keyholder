@@ -267,6 +267,9 @@ docker compose -f deploy/compose.yaml --profile app cp -a keyholder:/data "./key
 docker compose -f deploy/compose.yaml --profile app start keyholder
 ```
 
+If the database file is deleted or replaced while Keyholder runs, Keyholder alerts you and stops, so that nothing more is
+written to the old file.
+
 **To restore**, put the copy into an empty volume, so nothing of the newer database stays beside it. The second command
 deletes Keyholder's current data for good. Copy that aside first, as above, if you may still need it.
 
