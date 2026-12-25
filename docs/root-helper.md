@@ -260,6 +260,20 @@ Keyholder alerts you when a machine couldn't take all of a folder back, or didn'
 tries again every minute. `sudo kh-hostd folder list` shows what is left on the machine, and `journalctl -u kh-hostd`
 says why. If the folder was moved or replaced, put it back at its path, and the helper goes on by itself.
 
+### Someone can't log in over SSH after `kh-hostd ssh setup`
+
+`sudo kh-hostd ssh setup` prepares the machine's SSH server for accounts that an AI may visit. No visit can be opened
+yet, so there is no need to run it now. It writes one file, for those accounts only, and puts the old settings back if
+anything changes for anyone else or the server stops answering. Nobody can log in to an account for visits outside a
+visit, and that is on purpose. To take it all away: `sudo kh-hostd ssh remove`. If that doesn't work, by hand:
+
+```sh
+sudo rm /etc/ssh/sshd_config.d/00-keyholder.conf
+sudo sshd -t && sudo systemctl reload ssh    # sshd on RHEL, Rocky, Alma, Fedora and Arch
+```
+
+It needs OpenSSH 9.1 or newer. Ubuntu 22.04 has 8.9, and RHEL, Rocky and Alma 9 have 8.7 before their release 9.8.
+
 ### Nothing starts any more
 
 `sudo kh-hostd doctor` names the cause. The usual ones are a full disk, or a result that hasn't reached Keyholder yet.

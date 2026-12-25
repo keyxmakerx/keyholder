@@ -14,17 +14,20 @@ use crate::recording::{self, AUDITD_LOG};
 use crate::records;
 use crate::run::Runner;
 use crate::service::{Net, refresh};
+use crate::ssh;
 use crate::trust::Trust;
 use crate::wire::{Call, Connect, Reply};
 use kh_core::activity::NO_TEXT;
 use kh_core::id::FolderLoanId;
 use kh_core::root::Section;
+use kh_core::root::policy::Grant;
 use kh_core::root::shown::shown;
 use kh_proof::enrol::{Answer, Code, MAX_ANSWER_BYTES};
 use rustix::fs::{Mode, OFlags};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, Read as _, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
@@ -36,6 +39,12 @@ pub struct Stopped(String);
 
 impl From<io::Error> for Stopped {
     fn from(e: io::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl From<ssh::Trouble> for Stopped {
+    fn from(e: ssh::Trouble) -> Self {
         Self(e.to_string())
     }
 }
@@ -644,6 +653,79 @@ impl Console<'_> {
         Ok(())
     }
 
+    /// Sets the machine's SSH server up for the accounts that the rules let an AI visit, and no others.
+    ///
+    /// # Errors
+    ///
+    /// Why not. The server is as before then, unless it says otherwise.
+    pub fn ssh_setup(&mut self, place: &Place) -> Done {
+        added(place)?;
+        let t = place.trust().with(|t| t.clone())?;
+        let accounts = visited(&t);
+        if accounts.is_empty() {
+            return stop(
+                "the rules in force let no AI visit an account here. If you just saved such rules: kh-hostd policy accept",
+            );
+        }
+        let server = place.ssh()?;
+        let known = server.accounts()?;
+        for a in accounts.keys() {
+            let Some(uid) = t.accounts().get(a) else {
+                return stop(format!("{a} was not added here: kh-hostd account add {a}"));
+            };
+            let who = ssh::check_account(a, &t.root_groups)?;
+            if who.uid != *uid {
+                return stop(format!("{a} is another account than when it was added"));
+            }
+            // Later, whatever runs under it outside a visit is ended. That must not hit an account that is in use.
+            let runs = ssh::running(*uid)?;
+            if !known.contains(a) && !runs.is_empty() {
+                return stop(format!(
+                    "something runs under {a}: {}. An account for visits is for nothing else. Make a new one, or end \
+                     these first",
+                    shown(&runs.join(", "))
+                ));
+            }
+        }
+        self.say("The SSH server gets settings of its own for:")?;
+        for a in accounts.keys() {
+            self.say(format!("  {a}"))?;
+        }
+        self.say(format!(
+            "They get in only during a visit that you approved, with the key in the rules. Their own authorized_keys, \
+             passwords and certificates stop counting. Nobody else's settings change, and that is checked.\nThis writes \
+             {} and has the server read its settings again. Open sessions go on.",
+            server.file.display()
+        ))?;
+        if !self.yes("Go on?")? {
+            return stop("nothing was changed");
+        }
+        server.setup(&accounts.into_keys().collect())?;
+        self.say("Done. The lock was tried for each: refused, let in with a key made for that, refused again.")?;
+        Ok(())
+    }
+
+    /// Takes those settings away again.
+    ///
+    /// # Errors
+    ///
+    /// Why not. The server is as before then, unless it says otherwise.
+    pub fn ssh_remove(&mut self, place: &Place) -> Done {
+        let server = place.ssh()?;
+        let accounts = server.accounts()?;
+        if accounts.is_empty() && !server.file.try_exists()? {
+            self.say("The SSH server has no settings from Keyholder.")?;
+            return Ok(());
+        }
+        server.remove()?;
+        self.say(format!(
+            "Done. No AI can visit an account here now. The SSH server treats these like any other account again, so \
+             their own authorized_keys count: {}",
+            Vec::from_iter(accounts).join(", ")
+        ))?;
+        Ok(())
+    }
+
     /// Lets recording start again after records were lost.
     ///
     /// # Errors
@@ -757,6 +839,9 @@ impl Console<'_> {
         for id in place.folders().all()? {
             self.say(format!("note     the folder loan {id} isn't over"))?;
         }
+        for line in look_at_ssh(place, &t) {
+            bad(self, line)?;
+        }
         match records.low_disk() {
             Ok(false) => self.say("ok       disk space")?,
             Ok(true) => bad(
@@ -790,6 +875,90 @@ impl Console<'_> {
         }
         Ok(well)
     }
+}
+
+/// The accounts that the rules in force let an AI visit, with the addresses it may come from.
+fn visited(t: &Trust) -> BTreeMap<String, Vec<IpAddr>> {
+    let one = |(a, g): (&String, &Grant)| {
+        let from = g.ssh.as_ref()?.from.iter();
+        // The first address of a range stands for all of it.
+        let ip = |f: &String| f.split('/').next()?.parse().ok();
+        Some((a.clone(), from.filter_map(ip).collect()))
+    };
+    t.in_force().accounts.iter().filter_map(one).collect()
+}
+
+/// What is wrong with the SSH server or the accounts for visits, if the owner uses them.
+fn look_at_ssh(place: &Place, t: &Trust) -> Vec<String> {
+    let accounts = visited(t);
+    let server = match place.ssh() {
+        Ok(s) => s,
+        Err(_) if accounts.is_empty() => return Vec::new(),
+        Err(e) => return vec![e.to_string()],
+    };
+    let known = match server.accounts() {
+        Ok(k) => k,
+        Err(e) => return vec![format!("{}: {e}", server.file.display())],
+    };
+    if accounts.is_empty() && known.is_empty() {
+        return Vec::new();
+    }
+    let mut all = Vec::new();
+    if let Err(e) = server.check_running() {
+        all.push(e.to_string());
+    }
+    for (a, from) in &accounts {
+        let who = match ssh::check_account(a, &t.root_groups) {
+            Ok(w) => w,
+            Err(e) => {
+                all.push(format!("no visit can be opened: {e}"));
+                continue;
+            }
+        };
+        if !known.contains(a) {
+            all.push(format!(
+                "the SSH server isn't set up for {a}: kh-hostd ssh setup"
+            ));
+            continue;
+        }
+        if let Err(e) = server.check(a, from) {
+            all.push(format!("no visit can be opened: {e}"));
+        }
+        let doors = account::group_names(&who.gids)
+            .map_err(ssh::Trouble::from)
+            .and_then(|g| server.doors(a, &g));
+        match doors {
+            Ok(d) => all.extend(
+                d.iter()
+                    .map(|d| format!("the SSH server may keep {a} out: {}", shown(d))),
+            ),
+            Err(e) => all.push(e.to_string()),
+        }
+    }
+    let left = known.iter().filter(|a| !accounts.contains_key(*a));
+    all.extend(left.map(|a| {
+        format!(
+            "the rules no longer let an AI visit {}, and nobody can log in to it: kh-hostd ssh setup, or ssh remove if \
+             none is left",
+            shown(a)
+        )
+    }));
+    match server.stale() {
+        Ok(Some(true)) => all.push(
+            "the SSH server's settings were changed since it last read them: systemctl reload ssh (or sshd)".to_owned(),
+        ),
+        Ok(_) => {}
+        Err(e) => all.push(e.to_string()),
+    }
+    match ssh::server::other_servers() {
+        Ok(o) => all.extend(o.iter().map(|o| {
+            format!(
+                "{o} runs here, which can be an SSH server of its own. If it is, an AI may get in that way with no visit"
+            )
+        })),
+        Err(e) => all.push(format!("the machine's processes can't be listed: {e}")),
+    }
+    all
 }
 
 /// Whether this machine can end a run, tried out in the shell's own cgroup.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs kh-hostd's tests as root. They need cgroup v2, a running auditd, and kernel.io_uring_disabled=2. They make and
 # remove folders in /var/lib and /srv, and change the audit rules while they run, so use a machine where that does no
-# harm.
+# harm. They also make and remove accounts, and need OpenSSH's server and client.
 # With `alpine`, they run in an Alpine container, where most programs are one file (busybox) and the C library is musl.
 # The container shares this machine's processes and network, because the kernel's audit system is only there.
 set -eu
@@ -12,13 +12,13 @@ if [ "${1:-}" = alpine ]; then target="--target $(uname -m)-unknown-linux-musl";
 # shellcheck disable=SC2086 # Two words, or none.
 cargo build --locked $target -p kh-cli -p kh-hostd -p kh-hostd-net
 # shellcheck disable=SC2086
-bins=$(cargo test --locked $target -p kh-hostd -p kh-noleak --test root --test service --test recording --test folders --test root_helper \
+bins=$(cargo test --locked $target -p kh-hostd -p kh-noleak --test root --test service --test recording --test folders --test ssh --test root_helper \
 	--no-run --message-format=json |
 	jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable')
-[ "$(echo "$bins" | wc -l)" -eq 5 ]
+[ "$(echo "$bins" | wc -l)" -eq 6 ]
 for bin in $bins; do
-	# It tests the kernel, which is the same one, with a tool that the container doesn't have.
-	case "$target,$bin" in ?*,*/recording-*) continue ;; esac
+	# One tests the kernel, which is the same one, and the other OpenSSH's server. The container has the tools for neither.
+	case "$target,$bin" in ?*,*/recording-* | ?*,*/ssh-*) continue ;; esac
 	if [ -z "$target" ]; then
 		sudo env KH_TEST_ROOT=1 "$bin"
 	else

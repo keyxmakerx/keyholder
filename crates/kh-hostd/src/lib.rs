@@ -15,6 +15,7 @@ pub mod recording;
 pub mod records;
 pub mod run;
 pub mod service;
+pub mod ssh;
 pub mod start;
 pub mod trust;
 pub mod wire;

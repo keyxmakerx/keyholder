@@ -51,7 +51,8 @@ pub enum AccountError {
     Unclear(String),
 }
 
-fn tool(name: &str) -> io::Result<Option<PathBuf>> {
+/// One of the machine's own tools, if it is there.
+pub(crate) fn tool(name: &str) -> io::Result<Option<PathBuf>> {
     for d in TOOL_DIRS {
         let p = Path::new(d).join(name);
         // Only "not there" counts as absent.
@@ -63,7 +64,7 @@ fn tool(name: &str) -> io::Result<Option<PathBuf>> {
 }
 
 /// Runs one of the machine's tools in the C locale. One that prints more than a pipe holds runs into the time limit.
-fn ask(program: &Path, args: &[&str]) -> io::Result<Output> {
+pub(crate) fn ask(program: &Path, args: &[&str]) -> io::Result<Output> {
     let mut child = Command::new(program)
         .args(args)
         .env_clear()

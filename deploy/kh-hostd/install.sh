@@ -36,6 +36,10 @@ if [ "${1:-}" = --remove ]; then
 	if [ -x "$bin/kh-hostd" ] && [ -d "$state/folders" ]; then
 		"$bin/kh-hostd" folder end all || die "a lent folder isn't taken back yet; see journalctl -u kh-hostd"
 	fi
+	if [ -e /etc/ssh/sshd_config.d/00-keyholder.conf ]; then
+		# If it stays, it keeps everyone out of the accounts that it names, and changes nothing for anyone else.
+		"$bin/kh-hostd" ssh remove || echo "/etc/ssh/sshd_config.d/00-keyholder.conf is still there; see above" >&2
+	fi
 	systemctl disable --now kh-hostd.service 2>/dev/null || true
 	# The audit rules stay in the kernel until the next restart otherwise.
 	if command -v auditctl >/dev/null; then
