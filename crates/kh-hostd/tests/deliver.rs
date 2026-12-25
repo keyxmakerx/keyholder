@@ -64,6 +64,9 @@ struct World {
     has: BTreeMap<&'static str, String>,
 }
 
+/// What the bus is asked for.
+const CREDENTIALS: [&str; 2] = ["LoadCredential", "LoadCredentialEncrypted"];
+
 impl World {
     fn new() -> Self {
         // `/tmp` belongs to everyone, so nothing in it passes.
@@ -87,6 +90,14 @@ impl World {
         );
         fs::write(&ctl, text).unwrap();
         fs::set_permissions(&ctl, Permissions::from_mode(0o755)).unwrap();
+        // `systemctl show` can't print credentials, so the bus is asked.
+        let bus = at("busctl");
+        let text = format!(
+            "#!/bin/sh\nfor p; do :; done\nexec cat \"{}/$p.json\"\n",
+            dir.path().display()
+        );
+        fs::write(&bus, text).unwrap();
+        fs::set_permissions(&bus, Permissions::from_mode(0o755)).unwrap();
         let (ai, site) = (Account::new("a"), Account::new("s"));
         let app = at("app").display().to_string();
         let has = BTreeMap::from([
@@ -104,6 +115,7 @@ impl World {
         ]);
         let s = Systemd {
             systemctl: ctl,
+            busctl: bus,
             creds: true,
             units: vec![at("units")],
             cgroups: at("cgroups"),
@@ -135,8 +147,15 @@ impl World {
     }
 
     fn look_at(&self, to: &Value, lent: &[String], ours: &[String]) -> Result<Found, &'static str> {
-        let show: String = self.has.iter().map(|(n, v)| format!("{n}={v}\n")).collect();
+        let show = self.has.iter().filter(|(n, _)| !CREDENTIALS.contains(n));
+        let show: String = show.map(|(n, v)| format!("{n}={v}\n")).collect();
         fs::write(self.at("site.service.show"), show).unwrap();
+        for name in CREDENTIALS {
+            let all = self.has.get(name).map_or("", String::as_str);
+            let all: Vec<_> = all.lines().filter_map(|l| l.split_once(':')).collect();
+            let text = json!({ "type": "a(ss)", "data": all }).to_string();
+            fs::write(self.at(&format!("{name}.json")), text).unwrap();
+        }
         let ais = [Ai::of(&self.ai.name).unwrap().unwrap()];
         let a = Around {
             ais: &ais,
@@ -301,6 +320,13 @@ fn a_service_that_an_ai_could_be_or_control_is_refused() {
             "db_password:/etc/site/other".to_owned(),
             "credential_exists",
         ),
+        (
+            "LoadCredentialEncrypted",
+            "x:/etc/x\ndb_password:db_password".to_owned(),
+            "credential_exists",
+        ),
+        // A word for something it has no words for.
+        ("BindPaths", "[unprintable]".to_owned(), "cannot_look"),
     ];
     for (name, value, why) in refused {
         assert_eq!(
@@ -310,7 +336,7 @@ fn a_service_that_an_ai_could_be_or_control_is_refused() {
         );
     }
     // One of the helper's own, and one of another name.
-    let own = format!("other:/etc/x db_password:{}", w.text("store/site-db"));
+    let own = format!("other:/etc/x\ndb_password:{}", w.text("store/site-db"));
     assert!(w.with("LoadCredential", own).is_ok());
     assert!(w.with("SupplementaryGroups", shared.name.clone()).is_ok());
     // Root's own service.
@@ -375,6 +401,7 @@ fn nothing_that_decides_what_the_service_does_may_be_an_ais() {
         ("EnvironmentFiles", format!("{env} (ignore_errors=yes)")),
         ("Environment", format!("A=1 LD_PRELOAD={env}")),
         ("LoadCredential", format!("x:{env}")),
+        ("LoadCredentialEncrypted", format!("x:{env}")),
         ("ReadWritePaths", format!("-{env}")),
         ("BindPaths", format!("{env}:/run/x:rbind")),
         ("ExecStart", exec(&format!("/usr/bin/env --config={env}"))),
@@ -628,6 +655,14 @@ fn the_machines_own_systemd_is_understood() {
         (
             "LoadCredential=db_password:/etc/hostname\n".to_owned(),
             "credential_exists",
+        ),
+        (
+            "LoadCredentialEncrypted=db_password:/etc/hostname\n".to_owned(),
+            "credential_exists",
+        ),
+        (
+            "LoadCredential=x:/tmp/kh-deliver-test\n".to_owned(),
+            "ai_could_change",
         ),
     ] {
         write(&more);

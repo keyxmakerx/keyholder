@@ -7,6 +7,7 @@ use crate::paths::{could_change_args, could_change_inside};
 use crate::program::hex;
 use kh_core::root::command::base_name;
 use kh_core::root::delivery::{MAX_FACTS, ServiceFile};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
@@ -85,8 +86,6 @@ const PATHS: &[&str] = &[
     "BindReadOnlyPaths",
     "EnvironmentFiles",
     "ExecPaths",
-    "LoadCredential",
-    "LoadCredentialEncrypted",
     "ReadOnlyPaths",
     "ReadWritePaths",
     "WorkingDirectory",
@@ -159,6 +158,31 @@ pub(super) fn parse(text: &str) -> BTreeMap<String, Vec<String>> {
     all
 }
 
+/// Where a unit is on systemd's bus: every byte but a letter or a digit is written as `_` and two hex digits, and so is a
+/// digit in front.
+pub(super) fn object(unit: &str) -> String {
+    let mut path = "/org/freedesktop/systemd1/unit/".to_owned();
+    for (i, b) in unit.bytes().enumerate() {
+        if b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()) {
+            path.push(char::from(b));
+        } else {
+            path.push_str(&format!("_{b:02x}"));
+        }
+    }
+    path
+}
+
+/// Reads a property that is a list of pairs, as `busctl --json=short` prints it.
+pub(super) fn pairs(text: &str) -> Option<Vec<(String, String)>> {
+    #[derive(Deserialize)]
+    struct Property {
+        r#type: String,
+        data: Vec<(String, String)>,
+    }
+    let p: Property = serde_json::from_str(text).ok()?;
+    (p.r#type == "a(ss)").then_some(p.data)
+}
+
 /// The program and the whole command in one line of `Exec…=`.
 fn command(line: &str) -> Option<(&str, &str)> {
     let (path, rest) = line.strip_prefix("{ path=")?.split_once(" ; argv[]=")?;
@@ -206,15 +230,18 @@ pub(super) struct Live {
 pub(super) struct Unit {
     name: String,
     has: BTreeMap<String, Vec<String>>,
+    /// The credentials it gets from elsewhere, as name and source.
+    credentials: Vec<(String, String)>,
 }
 
 impl Unit {
     /// Asks systemd for a service. One that it hasn't read, or that was changed since it did, is refused.
-    pub(super) fn show(s: &Systemd, service: &str) -> Result<Self, Refusal> {
+    pub(super) fn show(s: &Systemd, service: &str, version: u32) -> Result<Self, Refusal> {
         let wanted: Vec<&str> = [EXEC, PATHS, OWN_ROOT, OTHERS].concat();
-        let unit = Self {
+        let mut unit = Self {
             name: service.to_owned(),
             has: s.show(service, &wanted)?,
+            credentials: Vec::new(),
         };
         match unit.one("LoadState") {
             "loaded" => {}
@@ -248,6 +275,7 @@ impl Unit {
                 format!("{service} was changed since systemd read it: systemctl daemon-reload"),
             ));
         }
+        unit.credentials = s.credentials(service, version)?;
         Ok(unit)
     }
 
@@ -423,6 +451,7 @@ impl Unit {
                     .map(|v| v.trim_start_matches('!').to_owned()),
             );
         }
+        words.extend(self.credentials.iter().map(|(_, from)| from.clone()));
         for line in EXEC.iter().flat_map(|p| self.all(p)) {
             let (program, argv) =
                 command(line).ok_or_else(|| unclear(format!("a command of {}", self.name)))?;
@@ -545,13 +574,9 @@ impl Unit {
 
     /// Refuses a credential of a name that the unit gives the service already, from somewhere else than `kept`.
     pub(super) fn check_credential(&self, name: &str, kept: &str) -> Result<(), Refusal> {
-        let given = self
-            .all("LoadCredential")
+        let taken = self
+            .credentials
             .iter()
-            .chain(self.all("LoadCredentialEncrypted"));
-        let taken = given
-            .flat_map(|l| l.split_whitespace())
-            .filter_map(|c| c.split_once(':'))
             .any(|(n, from)| n == name && from != kept);
         if taken {
             return Err(Refusal::new(
@@ -725,6 +750,30 @@ mod tests {
             ]
         );
         assert_eq!(command("{ path=/x"), None);
+    }
+
+    #[test]
+    fn what_busctl_prints_is_read() {
+        assert_eq!(
+            object("my-app@1.service"),
+            "/org/freedesktop/systemd1/unit/my_2dapp_401_2eservice"
+        );
+        assert!(object("1.service").ends_with("/_31_2eservice"));
+        let two = r#"{"type":"a(ss)","data":[["db","/etc/a b"],["own","own"]]}"#;
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            pairs(two),
+            Some(vec![pair("db", "/etc/a b"), pair("own", "own")])
+        );
+        assert_eq!(pairs(r#"{"type":"a(ss)","data":[]}"#), Some(vec![]));
+        for other in [
+            "",
+            "[]",
+            r#"{"type":"as","data":[]}"#,
+            r#"{"type":"a(ss)"}"#,
+        ] {
+            assert_eq!(pairs(other), None, "{other}");
+        }
     }
 
     #[test]

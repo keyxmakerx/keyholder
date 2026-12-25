@@ -94,9 +94,10 @@ delivery stands. If one becomes true later, the value is removed and the owner i
 - **The AI can change what the service does at start**: it can write the unit file or a drop-in, or the folder where one
   could be added, the program in `ExecStart=` and the others, a folder on their paths, an `EnvironmentFile=`, the
   `WorkingDirectory=`, or a file the unit names with `ReadWritePaths=` or the like. The helper reads the unit as systemd
-  shows it (`systemctl show`) and checks each path, as `kh sudo` checks programs, and every path in the arguments and the
-  environment. It looks through everything in the folder that the service works in and next to its scripts, because one
-  module that the AI owns is enough. More than 100,000 files there can't be checked, and are refused.
+  shows it (`systemctl show`, and `busctl` for the credentials it has, which the first can't print) and checks each
+  path, as `kh sudo` checks programs, and every path in the arguments and the environment. It looks through everything
+  in the folder that the service works in and next to its scripts, because one module that the AI owns is enough. More
+  than 100,000 files there can't be checked, and are refused.
 - The unit was changed since systemd read it, or systemd knows it under another name.
 - For a file: a reader that is an AI's account or root, a group that an AI's account is in, or a user who shares a group
   with one. The console refuses such a rule outright, and the helper looks again before each write. The reader must also

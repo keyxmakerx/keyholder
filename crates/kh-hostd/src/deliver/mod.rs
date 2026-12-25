@@ -179,6 +179,8 @@ pub struct Found {
 pub struct Systemd {
     /// The program that is asked.
     pub systemctl: PathBuf,
+    /// The program that is asked for what `systemctl` can't print.
+    pub busctl: PathBuf,
     /// Whether values can be encrypted here, if systemd is new enough.
     pub creds: bool,
     /// Where units lie.
@@ -204,6 +206,7 @@ impl Systemd {
         };
         Ok(Self {
             systemctl: tool("systemctl").map_err(unclear)?.ok_or_else(none)?,
+            busctl: tool("busctl").map_err(unclear)?.ok_or_else(none)?,
             creds: tool("systemd-creds").map_err(unclear)?.is_some(),
             units: unit::places(),
             cgroups: PathBuf::from("/sys/fs/cgroup"),
@@ -228,7 +231,7 @@ impl Systemd {
                 ),
             ));
         }
-        let unit = Unit::show(self, &rule.service)?;
+        let unit = Unit::show(self, &rule.service, version)?;
         let who = unit.runs_as(a.ais)?;
         let live = unit.running(&self.cgroups, a.ais)?;
         let (files, programs) = unit.check_files(&self.units, a.ais)?;
@@ -288,28 +291,61 @@ impl Systemd {
     fn show(&self, unit: &str, wanted: &[&str]) -> Result<BTreeMap<String, Vec<String>>, Refusal> {
         let wanted = format!("--property={}", wanted.join(","));
         let args = ["show", "--system", "--no-pager", &wanted, "--", unit];
-        Ok(unit::parse(&self.run(&args)?))
+        let has = unit::parse(&self.run(&self.systemctl, &args)?);
+        // What it says of a property that it knows but has no words for.
+        if let Some((name, _)) = has
+            .iter()
+            .find(|(_, v)| v.iter().any(|v| v == "[unprintable]"))
+        {
+            return Err(unclear(format!("systemctl can't print {name} of {unit}")));
+        }
+        Ok(has)
+    }
+
+    /// The credentials that a unit gets from elsewhere, as name and source. `systemctl show` can't print them.
+    fn credentials(&self, unit: &str, version: u32) -> Result<Vec<(String, String)>, Refusal> {
+        let known = [
+            ("LoadCredential", PLAIN_SINCE),
+            ("LoadCredentialEncrypted", ENCRYPTED_SINCE),
+        ];
+        let names = known.iter().filter(|k| k.1 <= version).map(|k| k.0);
+        let object = unit::object(unit);
+        let mut all = Vec::new();
+        for name in names {
+            let args = [
+                "--system",
+                "--json=short",
+                "get-property",
+                "org.freedesktop.systemd1",
+                &object,
+                "org.freedesktop.systemd1.Service",
+                name,
+            ];
+            let text = self.run(&self.busctl, &args)?;
+            all.extend(unit::pairs(&text).ok_or_else(|| unclear(format!("{name} of {unit}")))?);
+        }
+        Ok(all)
     }
 
     fn version(&self) -> Result<u32, Refusal> {
-        let text = self.run(&["--version"])?;
+        let text = self.run(&self.systemctl, &["--version"])?;
         text.split_whitespace()
             .nth(1)
             .and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
             .ok_or_else(|| unclear("systemctl didn't say which version it is"))
     }
 
-    fn run(&self, args: &[&str]) -> Result<String, Refusal> {
-        let out =
-            account::ask(&self.systemctl, args).map_err(|e| unclear(format!("systemctl: {e}")))?;
+    fn run(&self, program: &Path, args: &[&str]) -> Result<String, Refusal> {
+        let name = program.file_name().unwrap_or_default().display();
+        let out = account::ask(program, args).map_err(|e| unclear(format!("{name}: {e}")))?;
         // Cut off at the most that is read, so the end could be missing.
         if !out.status.success() || out.stdout.len() >= account::MOST_READ {
             let said = String::from_utf8_lossy(&out.stderr);
             let said = said.lines().next().unwrap_or("it gave no clear answer");
-            return Err(unclear(format!("systemctl: {}", said.escape_default())));
+            return Err(unclear(format!("{name}: {}", said.escape_default())));
         }
         String::from_utf8(out.stdout)
-            .map_err(|_| unclear("systemctl printed something that isn't text"))
+            .map_err(|_| unclear(format!("{name} printed something that isn't text")))
     }
 }
 
