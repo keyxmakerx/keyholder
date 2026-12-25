@@ -47,9 +47,12 @@ pub async fn end_everything_in(tx: &mut WriteTx, by: Actor, now: i64) -> Result<
         )
         .await?;
     }
-    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM identities WHERE paused_at IS NULL")
-        .fetch_all(tx.conn())
-        .await?;
+    // The holder of deliveries never has a token, and its loans ended above.
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM identities WHERE paused_at IS NULL AND id <> ?")
+            .bind(kh_store::DELIVERIES_IDENTITY)
+            .fetch_all(tx.conn())
+            .await?;
     let mut identities = 0;
     for id in &ids {
         if let Ok(i) = IdentityId::parse(id)
