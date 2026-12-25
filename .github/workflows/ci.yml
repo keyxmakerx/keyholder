@@ -48,6 +48,8 @@ jobs:
       # Recording needs both, and the helper runs nothing without it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends auditd
       - run: sudo sysctl -w kernel.io_uring_disabled=2 && sudo systemctl start auditd
+      # On GitHub's machines everyone may write there, so no service gets a value, as it should be.
+      - run: sudo find /usr /etc /opt -xdev -type d -perm -o+w ! -perm -1000 -exec chmod -c o-w {} +
       - run: scripts/test-root.sh
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - run: rustup target add x86_64-unknown-linux-musl
