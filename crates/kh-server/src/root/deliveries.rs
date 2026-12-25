@@ -40,7 +40,7 @@ async fn view(app: &AppState, r: &DeliveryView, order: DeliveryOrder) -> ApiResu
         "id": r.id.to_string(),
         "state": r.state.as_str(),
         "order": order.as_str(),
-        // Said from the start, so that the owner isn't asked for something that no broker can hand over.
+        // Only a hint: the machine sends its token to the address that its owner accepted at the console. Said from the start, so that the owner isn't asked for something that no broker can hand over.
         "broker": app.cfg.broker.as_ref().map(|b| b.origin.origin().ascii_serialization()),
     });
     if r.state == RootState::Approved

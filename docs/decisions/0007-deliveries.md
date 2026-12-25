@@ -145,6 +145,11 @@ That doesn't protect the key from a hacked server. It makes the loan tokens, so 
 itself, as it could without deliveries. The audit match alerts on such a read. It runs inside Keyholder, so whoever
 controls the server could silence it, but not the copy of the vault's audit log that is kept on another host.
 
+The broker gets the machine's token, so Keyholder can't say where that goes. The machine keeps the broker's address, which
+the owner accepts at the console together with the first rule that delivers something. What Keyholder answers is only a
+hint: if it names another address, the delivery is refused and that is logged. The address is `https` only, its
+certificate has to come from the authority that the machine pinned for Keyholder, and redirects aren't followed.
+
 ## While it stands
 
 - The helper puts an audit rule on the stored file, and on the `file` target, for reads by anyone but root and the

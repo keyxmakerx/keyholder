@@ -638,7 +638,7 @@
         "description": "It holds nothing about the value.",
         "properties": {
           "broker": {
-            "description": "The address to fetch the value from. `null` if this Keyholder has no broker, and then nothing can be delivered.",
+            "description": "The broker's address, as a hint only. A machine sends its token to no address but the one that its owner accepted at its console, and refuses the delivery if this is another. `null` if this Keyholder has no broker, and then nothing can be delivered.",
             "type": [
               "string",
               "null"
