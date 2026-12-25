@@ -5,14 +5,14 @@
 //! are put into a batch again. A batch is only sent once its mark is in the log.
 
 use super::Account;
-use super::files::{Deed, Found};
+use super::files::{Deed, Flooded, Found};
 use super::log::{Line, Log, now_ms};
 use super::parse::{Event, KEY_RING};
 use crate::program::hex;
 use crate::records;
 use crate::service::random;
 use kh_core::activity::{
-    Batch, FileAction, MAX_FILES_BYTES, MAX_ROWS, MAX_ROWS_BYTES, Ran, Refused, Touched,
+    Batch, FileAction, Flood, MAX_FILES_BYTES, MAX_ROWS, MAX_ROWS_BYTES, Ran, Refused, Touched,
 };
 use kh_core::id::HostId;
 use rustix::fs::OFlags;
@@ -58,6 +58,7 @@ struct Open {
     files_bytes: usize,
     files_read: usize,
     more_files: u64,
+    floods: Vec<Flood>,
     /// The place in `files` of what was done already, or `None` if there was no room for it.
     known: HashMap<Deed, Option<usize>>,
 }
@@ -75,6 +76,7 @@ impl Open {
             files_bytes: 0,
             files_read: 0,
             more_files: 0,
+            floods: Vec::new(),
             known: HashMap::new(),
         }
     }
@@ -184,6 +186,7 @@ enum Old {
     Did(Event),
     File(Deed),
     Found(Found),
+    Flood(Flooded),
 }
 
 fn old(line: &[u8]) -> Option<Old> {
@@ -193,6 +196,7 @@ fn old(line: &[u8]) -> Option<Old> {
         "did" => serde_json::from_value(v).ok().map(Old::Did),
         "file" => serde_json::from_value(v).ok().map(Old::File),
         "found" => serde_json::from_value(v).ok().map(Old::Found),
+        "flood" => serde_json::from_value(v).ok().map(Old::Flood),
         _ => None,
     }
 }
@@ -282,6 +286,22 @@ impl To {
         });
         if o.known.len() < MOST_KNOWN {
             o.known.insert(same(d), at);
+        }
+    }
+
+    /// Adds that an account made very many refused tries.
+    fn flood(&mut self, f: &Flooded) {
+        let o = self.open.get_or_insert_with(|| Open::new(f.at));
+        o.reach(f.at);
+        for loan in &f.loans {
+            if let Some(x) = o.floods.iter_mut().find(|x| x.loan == *loan) {
+                x.tries = x.tries.saturating_add(f.tries);
+            } else if o.floods.len() < MAX_ROWS {
+                o.floods.push(Flood {
+                    loan: *loan,
+                    tries: f.tries,
+                });
+            }
         }
     }
 
@@ -380,6 +400,7 @@ impl Outbox {
                 Line::Did(e) => to.count(e, &self.accounts),
                 Line::File(d) => to.file(d, &self.accounts),
                 Line::Found(f) => to.found(f),
+                Line::Flood(f) => to.flood(f),
                 _ => {}
             }
         }
@@ -436,6 +457,7 @@ impl Outbox {
             more: o.more,
             files: o.files,
             more_files: o.more_files,
+            floods: o.floods,
             record_sha256: hex(&sum.hash.finalize()),
         };
         self.log.sync()?;
@@ -541,6 +563,7 @@ impl Outbox {
                     Some(Old::Did(e)) => to.count(&e, &self.accounts),
                     Some(Old::File(d)) => to.file(&d, &self.accounts),
                     Some(Old::Found(f)) => to.found(&f),
+                    Some(Old::Flood(f)) => to.flood(&f),
                     None => {}
                 }
             }
@@ -703,6 +726,30 @@ mod tests {
         assert_eq!(b.ran[0].times, 2);
         let (made, noted) = from_the_log(d.path(), 1);
         assert_eq!((&made, &noted), (&b.record_sha256, &b.record_sha256));
+    }
+
+    #[test]
+    fn a_flood_reaches_keyholder_also_after_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let loans: Vec<_> = (1..3)
+            .map(|n| kh_core::id::FolderLoanId::from_parts(1, [n; 10]).unwrap())
+            .collect();
+        let flood = |at, tries| Flooded {
+            at,
+            uid: 1001,
+            loans: loans.clone(),
+            tries,
+        };
+        let mut o = open(d.path(), 1);
+        o.add(&Line::Flood(&flood(5, 10_000))).unwrap();
+        o.sync().unwrap();
+        drop(o);
+        let mut o = open(d.path(), 1);
+        o.add(&Line::Flood(&flood(6, 7))).unwrap();
+        o.close().unwrap();
+        let sent = all(&mut o, 1);
+        let got: Vec<_> = sent[0].floods.iter().map(|f| (f.loan, f.tries)).collect();
+        assert_eq!(got, [(loans[0], 10_007), (loans[1], 10_007)]);
     }
 
     fn deed(at: u64, action: FileAction, path: &str) -> Deed {

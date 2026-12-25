@@ -1,6 +1,6 @@
 //! Which words of a command line are secrets because of the program they are for.
 
-use super::QUOTES;
+use super::{QUOTES, is_secret_name};
 
 /// Programs whose `-p` is no password, such as a port or "make parents".
 const PLAIN_P: &[&str] = &[
@@ -32,6 +32,18 @@ enum Kind {
     Ldap,
     Samba,
     Htpasswd,
+    Openssl,
+    Aws,
+    /// `vault` or `bao`.
+    Vault,
+    /// The same, after `login`.
+    VaultLogin,
+    /// The same, after `kv put` or `kv patch`.
+    VaultPut,
+    Rabbit,
+    /// The same, after a command that takes a user and a password.
+    RabbitUser,
+    Nmcli,
 }
 
 /// The program that the words of a command line are for, and what is known from the words so far.
@@ -50,6 +62,9 @@ pub(super) struct Tool {
     batch: bool,
     /// `htpasswd -n`: there is no file name before the user.
     no_file: bool,
+    /// `-p` still counts as a password, because this program's name could be the value of a flag of the one before it, as
+    /// in `mysql -h vault -px`.
+    dash_p: bool,
 }
 
 /// What the program makes of a word.
@@ -76,6 +91,17 @@ fn has(flags: &str, one: char) -> bool {
     flags.starts_with('-') && !flags.starts_with("--") && flags.contains(one)
 }
 
+impl Kind {
+    /// What it was before its first words.
+    fn starts(self) -> Self {
+        match self {
+            Self::VaultLogin | Self::VaultPut => Self::Vault,
+            Self::RabbitUser => Self::Rabbit,
+            k => k,
+        }
+    }
+}
+
 impl Tool {
     pub(super) fn of(word: &str) -> Self {
         let name = program(word);
@@ -95,11 +121,12 @@ impl Tool {
             changes: name == "ldappasswd",
             batch: false,
             no_file: false,
+            dash_p: false,
         }
     }
 
     pub(super) fn plain_p(&self) -> bool {
-        !matches!(self.kind, Kind::Other | Kind::Wrapper | Kind::Echo)
+        !self.dash_p && !matches!(self.kind, Kind::Other | Kind::Wrapper | Kind::Echo)
     }
 
     /// Whether it only writes its arguments.
@@ -126,8 +153,12 @@ impl Tool {
         }
         self.place += 1;
         // `docker run x redis-cli -a y`, and whatever else starts one.
-        if special(program(w)).is_some_and(|k| k != self.kind) {
-            *self = Self::of(w);
+        if special(program(w)).is_some_and(|k| k != self.kind.starts()) {
+            let dash_p = self.dash_p || self.kind == Kind::Other;
+            *self = Self {
+                dash_p,
+                ..Self::of(w)
+            };
             return None;
         }
         match self.kind {
@@ -150,6 +181,37 @@ impl Tool {
             Kind::Htpasswd if self.batch && self.place == if self.no_file { 2 } else { 3 } => {
                 return Some(Took::From(0));
             }
+            // `openssl passwd -6 x`.
+            Kind::Openssl if self.place == 1 => self.rest = w == "passwd",
+            Kind::Aws if self.place > 1 => self.rest = is_secret_name(w),
+            Kind::Vault if w == "login" => self.kind = Kind::VaultLogin,
+            Kind::Vault if matches!(w, "put" | "patch") => self.kind = Kind::VaultPut,
+            // The others are such as `username=sam`, and `-` reads it from the input.
+            Kind::VaultLogin if w != "-" && (!w.contains('=') || w.ends_with('=')) => {
+                return Some(Took::From(0));
+            }
+            // Whatever its name, it is there to be kept.
+            Kind::VaultPut => {
+                return w
+                    .split_once('=')
+                    .filter(|(_, v)| !v.starts_with('@'))
+                    .map(|(name, _)| Took::From(name.len() + 1));
+            }
+            Kind::Rabbit if matches!(w, "add_user" | "change_password" | "authenticate_user") => {
+                self.kind = Kind::RabbitUser;
+                self.place = 0;
+            }
+            Kind::RabbitUser if self.place == 2 => return Some(Took::From(0)),
+            Kind::Nmcli => {
+                let l = w.to_ascii_lowercase();
+                let last = l.rsplit('.').next().unwrap_or(&l);
+                if last.contains("password")
+                    || matches!(last, "psk" | "secrets" | "pin")
+                    || last.starts_with("wep-key")
+                {
+                    return Some(Took::Next);
+                }
+            }
             _ => {}
         }
         None
@@ -166,6 +228,22 @@ impl Tool {
                     "-e" | "-u" | "-w" | "--env" | "--env-file" | "--user" | "--workdir"
                 );
             }
+            Kind::Openssl
+                if matches!(
+                    w,
+                    "-k" | "-K"
+                        | "-pass"
+                        | "-passin"
+                        | "-passout"
+                        | "-password"
+                        | "-hmac"
+                        | "-macopt"
+                        | "-psk"
+                ) =>
+            {
+                return Some(Took::Next);
+            }
+            Kind::Rabbit | Kind::RabbitUser => self.skip = matches!(w, "-n" | "-p" | "-t"),
             Kind::Redis if w == "-a" => return Some(Took::Next),
             Kind::Ldap if w.starts_with("-w") => return Some(joined(Took::From(2))),
             Kind::Ldap if self.changes && (w.starts_with("-s") || w.starts_with("-a")) => {
@@ -220,6 +298,11 @@ fn special(name: &str) -> Option<Kind> {
         | "ldapwhoami" | "ldapexop" | "ldappasswd" => Kind::Ldap,
         "smbclient" | "smbget" | "smbcacls" | "smbcquotas" | "rpcclient" => Kind::Samba,
         "htpasswd" => Kind::Htpasswd,
+        "openssl" => Kind::Openssl,
+        "aws" => Kind::Aws,
+        "vault" | "bao" => Kind::Vault,
+        "rabbitmqctl" => Kind::Rabbit,
+        "nmcli" => Kind::Nmcli,
         _ => return None,
     })
 }

@@ -25,8 +25,12 @@ const FLAGS: &[&str] = &[
 /// How many uses of `echo` before a pipe are tried.
 const TRIES: usize = 8;
 
+/// What ends a command or begins another.
+const BREAKS: [char; 7] = ['|', ';', '&', '(', ')', '`', '\n'];
+
 /// The text with what such programs are given replaced.
 pub(super) fn secrets(a: &str) -> String {
+    let a = &files(a);
     let mut out = String::with_capacity(a.len());
     let mut copied = 0;
     // How far an `echo` was looked for.
@@ -52,6 +56,83 @@ pub(super) fn secrets(a: &str) -> String {
     }
     out.push_str(&a[copied..]);
     out
+}
+
+/// The text without what `echo` writes into a file that such a program reads: `echo sam:x > f; chpasswd < f`.
+fn files(a: &str) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    let mut before = "";
+    for part in a.split_inclusive(BREAKS) {
+        if is_reader(part) {
+            names.extend(read_from(part));
+            let mut left = before.split_whitespace();
+            if before.ends_with('|') && left.next() == Some("cat") {
+                names.extend(left.map(bare).filter(|w| !w.is_empty()));
+            }
+        }
+        before = part;
+    }
+    let mut out = String::with_capacity(a.len());
+    let (mut copied, mut at) = (0, 0);
+    if names.is_empty() {
+        return a.to_owned();
+    }
+    names.sort_unstable();
+    names.dedup();
+    while let Some(i) = first_echo(&a[at..]).map(|i| at + i) {
+        let (goes, end) = command(&a[i..]);
+        let mut to = a[i + goes..i + end].split(|c: char| c.is_whitespace() || "<>|".contains(c));
+        if to.any(|w| names.binary_search(&bare(w)).is_ok()) {
+            let past = i + a[i..i + goes].trim_end().len();
+            out.push_str(&a[copied..i]);
+            out.push_str(MARK);
+            copied = past;
+        }
+        // One in the text of another is not looked at.
+        at = i + end;
+    }
+    out.push_str(&a[copied..]);
+    out
+}
+
+/// A word without the quotes around it.
+fn bare(w: &str) -> &str {
+    w.trim_matches(|c: char| QUOTES.contains(&c) || BREAKS.contains(&c))
+}
+
+/// The files that a part of a line takes its input from.
+fn read_from(part: &str) -> impl Iterator<Item = &str> {
+    part.match_indices('<').filter_map(move |(i, _)| {
+        let after = &part[i + 1..];
+        let alone = !part[..i].ends_with('<') && !after.starts_with(['<', '(', '&']);
+        let name = bare(after.split_whitespace().next()?);
+        (alone && !name.is_empty()).then_some(name)
+    })
+}
+
+/// Where the arguments of a command end that begin this text, and where all of it does, with what its output goes to.
+fn command(text: &str) -> (usize, usize) {
+    let mut goes = None;
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (None | Some('"'), '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '>' | '|') => {
+                goes.get_or_insert(i);
+            }
+            (None, ';' | '&' | '\n' | ')') => return (goes.unwrap_or(i), i),
+            _ => {}
+        }
+    }
+    (goes.unwrap_or(text.len()), text.len())
 }
 
 /// What to hide because of one line. `done` is what was dealt with before.
@@ -83,6 +164,16 @@ fn in_line(a: &str, from: usize, end: usize, done: &mut usize) -> Vec<(usize, us
     if !reads {
         return hide;
     }
+    // `sudo -S ls < <(echo x)`
+    let mut at = from;
+    while let Some(i) = a[at..end].find("<(").map(|i| at + i + 2) {
+        let inside = &a[i..end];
+        let to = closes(inside);
+        if let Some(f) = first_echo(&inside[..to]) {
+            hide.push((i + f, i + to));
+        }
+        at = i + to;
+    }
     let mut at = from;
     while let Some(i) = a[at..end].find("<<").map(|i| at + i) {
         let past = i + a[i..end].len() - a[i..end].trim_start_matches('<').len();
@@ -90,7 +181,7 @@ fn in_line(a: &str, from: usize, end: usize, done: &mut usize) -> Vec<(usize, us
         if past - i == 3 {
             let value = past + a[past..].len() - a[past..].trim_start_matches([' ', '\t']).len();
             let to = value + word_length(&a[value..]);
-            if to > value && hide.last().is_none_or(|h| h.1 <= value) {
+            if to > value {
                 hide.push((value, to));
             }
             if to >= end {
@@ -244,6 +335,29 @@ fn starts(text: &str, i: usize, n: usize) -> Option<usize> {
     let after = &text[i + n..];
     let args = after.trim_start();
     (alone && (args.len() < after.len() || after.is_empty())).then(|| text.len() - args.len())
+}
+
+/// Where the bracket closes that was open before this text.
+fn closes(text: &str) -> usize {
+    let mut quote = None;
+    let mut open = 0_u32;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (None | Some('"'), '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            (None, '(') => open += 1,
+            (None, ')') if open == 0 => return i,
+            (None, ')') => open -= 1,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 enum Leads {

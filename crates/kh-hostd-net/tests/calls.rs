@@ -136,6 +136,7 @@ async fn a_machine_enrols_and_takes_its_policy_over_tls() {
             more: 0,
             files: Vec::new(),
             more_files: 0,
+            floods: Vec::new(),
             record_sha256: "00".repeat(32),
         },
     };

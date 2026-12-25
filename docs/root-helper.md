@@ -168,6 +168,12 @@ approved command starts. The record is in `/var/lib/kh-hostd/activity/`, for roo
 at most. It holds arguments as they were typed, so a password in one is in the record too. `auditd` keeps a copy of its
 own in `/var/log/audit`. Keep that folder readable by root only.
 
+`auditd`'s own log is small: usually 5 files of 8 MB, and the oldest goes first. An AI that does very much, such as trying
+thousands of files that it may not open, can push out what the log says about others on the machine. Keyholder's record
+stays whole, and you get an alert about very many refused tries, at most one an hour for each lent folder. If you use that
+log yourself, give it more room in `/etc/audit/auditd.conf`, for example `num_logs = 50` for 400 MB, and run
+`sudo systemctl kill -s HUP auditd` so that it reads this. Or send the log to another machine.
+
 **In a lent folder,** each file that the AI reads, makes, changes, renames or deletes is recorded too. The helper also
 looks at the folder itself, every 5 minutes and once more at the end, and lists what is different. If no record says who
 changed a file, the page says so. That can be you, or a program that kept the file open for a long time.

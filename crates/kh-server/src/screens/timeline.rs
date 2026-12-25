@@ -462,7 +462,8 @@ async fn files(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResu
     Ok(())
 }
 
-/// The stops and starts of recording on the identity's machines, and batches with more than could be listed.
+/// The stops and starts of recording on the identity's machines, floods of its own, and batches with more than could be
+/// listed.
 async fn gaps(
     pool: &SqlitePool,
     w: &Want<'_>,
@@ -503,6 +504,32 @@ async fn gaps(
                         .words()
                 ),
             },
+            text: None,
+            notes: Vec::new(),
+        }));
+        let rows: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+            "SELECT seq, at_ms, subject, json_extract(data, '$.times') FROM events
+              WHERE kind = 'activity.flooded' AND at_ms BETWEEN ? AND ?
+                AND subject IN (SELECT id FROM folder_requests WHERE identity_id = ? AND host_id = ?)
+              ORDER BY at_ms DESC LIMIT ?",
+        )
+        .bind(w.from)
+        .bind(w.until)
+        .bind(w.identity)
+        .bind(host)
+        .bind(SOME)
+        .fetch_all(pool)
+        .await?;
+        out.extend(rows.into_iter().map(|(seq, at, loan, times)| Entry {
+            at,
+            key: format!("e{seq:019}"),
+            kind: "gap",
+            machine: Some(name.clone()),
+            link: Some(format!("/folders/{loan}")),
+            what: format!(
+                "Flooded the machine's audit log with refused tries to open files, {times} within a minute or so. Older \
+                 entries in /var/log/audit there may be gone. Keyholder's own record is whole."
+            ),
             text: None,
             notes: Vec::new(),
         }));
