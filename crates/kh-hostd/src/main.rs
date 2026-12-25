@@ -110,7 +110,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // Not for the starts above: those become another program or end at once.
-    if let Err(e) = kh_core::quiet::no_dumps() {
+    if let Err(e) = kh_core::quiet::no_dumps_of_its_own() {
         eprintln!("kh-hostd: crash dumps can't be turned off: {e}");
         return ExitCode::FAILURE;
     }

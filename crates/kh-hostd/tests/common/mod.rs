@@ -112,7 +112,7 @@ pub fn root() -> bool {
         "KH_TEST_ROOT is set, but this isn't root"
     );
     // As the service does at its start.
-    kh_core::quiet::no_dumps().unwrap();
+    kh_core::quiet::no_dumps_of_its_own().unwrap();
     if !yes {
         println!("not run: this test needs root");
     }

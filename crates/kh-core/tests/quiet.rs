@@ -6,9 +6,9 @@
 use rustix::process::{DumpableBehavior, Resource, dumpable_behavior, getrlimit};
 
 #[test]
-fn a_process_can_be_kept_from_leaving_dumps_and_its_children_may_raise_the_limit() {
+fn a_process_leaves_no_dumps_and_only_the_helpers_commands_may_raise_the_limit() {
     let before = getrlimit(Resource::Core);
-    kh_core::quiet::no_dumps().unwrap();
+    kh_core::quiet::no_dumps_of_its_own().unwrap();
     let now = getrlimit(Resource::Core);
     assert_eq!((now.current, now.maximum), (Some(0), before.maximum));
     assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
@@ -19,4 +19,9 @@ fn a_process_can_be_kept_from_leaving_dumps_and_its_children_may_raise_the_limit
         .status()
         .unwrap();
     assert!(raised.success());
+
+    kh_core::quiet::no_dumps().unwrap();
+    let now = getrlimit(Resource::Core);
+    assert_eq!((now.current, now.maximum), (Some(0), Some(0)));
+    assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
 }
