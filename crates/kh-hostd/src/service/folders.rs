@@ -62,7 +62,7 @@ impl<N: Net> Service<N> {
             What::FolderList => Ok(Say::Folders {
                 folders: self.keeper.list(account),
             }),
-            What::FolderDone { id } => self.folder_done(s, account, id),
+            What::FolderDone { id } => self.folder_done(s, account, caller.uid, id),
             What::Folder {
                 path,
                 write,
@@ -92,7 +92,17 @@ impl<N: Net> Service<N> {
         }
     }
 
-    fn folder_done(&self, s: &UnixStream, account: &str, id: FolderLoanId) -> Result<Say, Stop> {
+    fn folder_done(
+        &self,
+        s: &mut UnixStream,
+        account: &str,
+        uid: u32,
+        id: FolderLoanId,
+    ) -> Result<Say, Stop> {
+        if self.keeper.has(account, id) && self.keeper.ends_all(account, uid) {
+            // Said first, because the caller ends too. It has asked for the end, so one that is gone changes nothing.
+            let _ = self.say(s, &Say::EndsAll);
+        }
         if !self.keeper.give_back(account, id) {
             return Err(refused("not_lent", "this account has no such folder now"));
         }

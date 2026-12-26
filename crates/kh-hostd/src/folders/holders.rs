@@ -211,6 +211,18 @@ impl Freezer {
         may.then_some(at)
     }
 
+    /// Whether some of the account's programs can't be frozen where they are, so that closing a folder ends all of them.
+    ///
+    /// # Errors
+    ///
+    /// The processes can't be listed.
+    pub fn ends_all(&self, uids: &Uids) -> io::Result<bool> {
+        let mut known = BTreeMap::new();
+        Ok(processes(uids, None)?.0.iter().any(|(pid, held)| {
+            self.group(&pid.to_string(), uids, &mut known).is_none() && !is_gone(held)
+        }))
+    }
+
     /// Gets ready to freeze things for this long at most.
     #[must_use]
     pub fn start(&self, at_most: Duration) -> Frozen<'_> {

@@ -663,6 +663,8 @@ impl Server {
 
     /// Writes the one line that lets a key in, so that it is never half there.
     pub(crate) fn open(&self, account: &str, line: &str) -> io::Result<()> {
+        // It is in memory, so it is gone after the machine restarted.
+        keys_folder(&self.keys)?;
         let new = self.keys.join(".new");
         fs::write(&new, format!("{line}\n"))?;
         fs::set_permissions(&new, Permissions::from_mode(0o644))?;
@@ -844,6 +846,12 @@ pub fn other_servers() -> io::Result<BTreeSet<String>> {
     Ok(found)
 }
 
+/// Makes the folder for the key lines, if it isn't there. The server reads them with the account's rights.
+fn keys_folder(keys: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o755).create(keys)?;
+    fs::set_permissions(keys, Permissions::from_mode(0o755))
+}
+
 /// A key pair that exists only while the lock is tried.
 struct TryKey {
     dir: PathBuf,
@@ -858,8 +866,7 @@ impl TryKey {
                 "ssh and ssh-keygen are needed here to try the lock. Install openssh-client (openssh-clients on RHEL)",
             );
         };
-        // The server reads the key lines with the account's rights.
-        DirBuilder::new().recursive(true).mode(0o755).create(keys)?;
+        keys_folder(keys)?;
         let dir = keys.with_file_name(TRY);
         match fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),

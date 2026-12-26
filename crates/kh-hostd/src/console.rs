@@ -5,6 +5,7 @@
 use crate::account;
 use crate::daemon::Place;
 use crate::deliver::{self, Ai, Around, check_reader, every_ai, no_systemd};
+use crate::folders::holders::Uids;
 use crate::folders::survey::Refusal;
 use crate::folders::walk::{Pin, Seen, open_real};
 use crate::folders::{check_kernel, check_ranges};
@@ -1193,6 +1194,14 @@ impl Console<'_> {
                 .is_some_and(|g| !g.folders.is_empty());
             if lends && let Err(e) = check_ranges(a, *uid) {
                 bad(self, format!("no folder can be lent: {}", e.message))?;
+            }
+            if lends && place.folders().freezer().ends_all(&Uids::of(a, *uid)?)? {
+                self.say(format!(
+                    "note     closing a folder now would end every program of {}, not only those that use it, because some \
+                     of them share a cgroup with other programs and can't be paused. Start its programs in a login or \
+                     a service of their own",
+                    shown(a)
+                ))?;
             }
         }
         if let Err(e) = check_kernel()
