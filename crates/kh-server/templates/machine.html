@@ -15,7 +15,7 @@
 {% if let Some(t) = m.lost %}
 <div class="kh-flag" role="alert" id="error" hidden></div>
 <section class="kh-panel kh-panel--needs" aria-labelledby="lost-h" id="lost">
-  <h2 id="lost-h" class="kh-h">Records were lost there, {{ t }}</h2>
+  <h2 id="lost-h">Records were lost there, {{ t }}</h2>
   <p>An AI can cause that on purpose, by doing very much very fast. Look at what its accounts did around that time: open the AI under <a href="/identities">AI identities</a>, then what it did. The machine has more, in <code>/var/lib/kh-hostd/activity</code> and <code>/var/log/audit</code>.</p>
   <p>Root tasks and lent folders wait there until you say that you have looked. The machine checks your passkey's signature itself.</p>
   <dl class="kh-facts kh-small" id="look-terms-list"></dl>
@@ -26,7 +26,7 @@
 
 {% if !waiting.is_empty() %}
 <section class="kh-panel kh-panel--needs" aria-labelledby="wait-h" id="waiting">
-  <h2 id="wait-h" class="kh-h">The new rules wait for you at {{ m.name }}</h2>
+  <h2 id="wait-h">The new rules wait for you at {{ m.name }}</h2>
   <p>What you removed, or cut back for a folder, counts already. What you added counts once you accept it there. Until then a changed task keeps its old choices, even if you took some away:</p>
   <pre><code>sudo kh-hostd policy accept</code></pre>
   <p>It prints lines like these, from its own copy. If one is there that you didn't write, don't accept.</p>
@@ -42,21 +42,25 @@
   {% if may_ask.is_empty() %}
   <p class="kh-muted">Nothing. No account may ask yet.</p>
   {% else %}
-  <dl class="kh-facts">
+  <div class="kh-may">
     {% for a in may_ask %}
-    <div>
-      <dt><code>{{ a.account }}</code></dt>
-      <dd>{{ a.identity }}: {% if a.tasks.is_empty() %}no tasks{% else %}{{ a.tasks }}{% endif %}{% if a.one_off %} <span class="kh-muted">It may also ask for one-off commands.</span>{% endif %}
-        {% if !a.folders.is_empty() %}<ul class="kh-args">{% for f in a.folders %}<li><code>{{ f.0 }}</code> <span class="kh-muted">{{ f.1 }}</span></li>{% endfor %}</ul>{% endif %}
-        {% if let Some(s) = a.ssh %}<p>It may ask to log in over SSH. <span class="kh-muted">{{ s.how }}. Key <code>{{ s.fingerprint }}</code></span></p>
-        {% if s.old_key %}<p class="kh-flag">This AI made a new key since, so it is refused. If that was you, put the new key in the rules.</p>{% endif %}{% endif %}
-        {% if !a.deliveries.is_empty() %}<p>It may ask to have delivered: {{ a.deliveries }}.</p>{% endif %}</dd>
-    </div>
+    <section>
+      <h3>{{ a.identity }}</h3>
+      <p class="kh-muted kh-small">Runs as the account <code>{{ a.account }}</code></p>
+      <dl class="kh-facts kh-small">
+        <div><dt>Tasks</dt><dd>{% if a.tasks.is_empty() %}None{% else %}<code>{{ a.tasks }}</code>{% endif %}</dd></div>
+        {% if a.one_off %}<div><dt>One-off commands</dt><dd>It may ask to run any command as root.</dd></div>{% endif %}
+        {% for f in a.folders %}<div><dt>Folder</dt><dd><code>{{ f.0 }}</code> <span class="kh-muted">{{ f.1 }}</span></dd></div>{% endfor %}
+        {% if let Some(s) = a.ssh %}<div><dt>SSH</dt><dd>It may ask to log in: {{ s.how }}. <span class="kh-muted">Key <code>{{ s.fingerprint }}</code></span>
+          {% if s.old_key %}<p class="kh-flag">This AI made a new key since, so it is refused. If that was you, put the new key in the rules.</p>{% endif %}</dd></div>{% endif %}
+        {% if !a.deliveries.is_empty() %}<div><dt>Deliveries</dt><dd><code>{{ a.deliveries }}</code></dd></div>{% endif %}
+      </dl>
+    </section>
     {% endfor %}
-  </dl>
+  </div>
   {% endif %}
   {% if !tasks.is_empty() %}
-  <h3>Tasks</h3>
+  <h3>What each task runs</h3>
   <dl class="kh-facts">
     {% for t in tasks %}
     <div><dt>{{ t.name }}</dt><dd>{{ t.title }} <span class="kh-muted"><code>{{ t.command }}</code></span></dd></div>
@@ -64,7 +68,7 @@
   </dl>
   {% endif %}
   {% if !may_deliver.is_empty() %}
-  <h3>Deliveries to services</h3>
+  <h3>Where each delivery goes</h3>
   <dl class="kh-facts">
     {% for d in may_deliver %}<div><dt>{{ d.0 }}</dt><dd>{{ d.1 }}</dd></div>
     {% endfor %}
@@ -86,23 +90,21 @@
 {% include "deliveries_standing.html" %}
 
 <section class="kh-stack" aria-labelledby="asked-h">
-  <h2 id="asked-h" class="kh-eyebrow">What the AIs asked for</h2>
+  <h2 id="asked-h">What the AIs asked for</h2>
   <p class="kh-muted kh-small">{{ asked_line }}</p>
   {% if !asked.is_empty() %}
-  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="asked-h">
-    <table class="kh-table">
-      <thead><tr><th scope="col">Asked for</th><th scope="col">Who</th><th scope="col">What happened</th><th scope="col">When</th></tr></thead>
-      <tbody>
-        {% for a in asked %}
-        <tr>
-          <th scope="row"><a href="{{ a.href }}"><code>{{ a.task }}</code></a></th>
-          <td>{{ a.who }}</td>
-          <td>{{ a.how }}</td>
-          <td class="kh-date">{{ a.when }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  <div class="kh-rows kh-rows--asked">
+    <div class="kh-rows__head" aria-hidden="true"><span>Asked for</span><span>Who</span><span>What happened</span><span>When</span></div>
+    <ul>
+      {% for a in asked %}
+      <li>
+        <div class="kh-rows__name"><a href="{{ a.href }}">{{ a.task }}</a></div>
+        <div><span class="kh-rows__l">Who</span> {{ a.who }}</div>
+        <div><span class="kh-rows__l">Result</span> {{ a.how }}</div>
+        <div><span class="kh-rows__l">When</span> {{ a.when }}</div>
+      </li>
+      {% endfor %}
+    </ul>
   </div>
   {% endif %}
 </section>
