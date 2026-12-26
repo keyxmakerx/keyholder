@@ -923,6 +923,8 @@ fn a_visit_opens_after_the_tap_and_ends_with_all_that_ran_in_it() {
     }
     let m = Machine::new();
     let owner = Owner::new(&m.w, &m.owner);
+    // As after a restart of the machine, which empties /run.
+    fs::remove_dir_all(&m.w.server.keys).unwrap();
     let id = m.ask();
     assert!(!gets_in(&m.w, &m.visitor));
     m.round();
