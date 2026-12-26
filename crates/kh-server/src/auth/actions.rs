@@ -192,10 +192,11 @@ impl StepUpAction for PasskeyRemove {
                     "loans_out": out.keys.len(),
                     "folders_out": out.folders.len(),
                     "visits_out": out.visits.len(),
+                    "deliveries_out": out.deliveries.len(),
                 }),
             ))
             .await?;
-            let out = out.keys.len() + out.folders.len() + out.visits.len();
+            let out = out.keys.len() + out.folders.len() + out.visits.len() + out.deliveries.len();
             // Settings lists what is still out.
             let next = if keep.is_some() {
                 "/settings"

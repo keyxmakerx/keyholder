@@ -8,10 +8,11 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import http from "node:http";
 import { notesOnly } from "./vault.mjs";
 
-// The rules and requests here use no key, so a vault that only keeps Keyholder's note is enough. The token file lives
+// Nothing here reads a key, so a vault that only keeps Keyholder's note is enough. The token file lives
 // outside the data directory, as it must.
 const vault = await notesOnly();
 const VAULT_TOKEN = join(mkdtempSync(join(tmpdir(), "kh-e2e-vault-")), "token");
@@ -290,7 +291,34 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   };
   const sshKey = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${"A".repeat(43)}`;
   const { fingerprint } = await ai("POST", "/key", { public_key: sshKey });
-  await page.reload();
+
+  // A key that only services get.
+  await page.goto(`${ORIGIN}/keys/new`);
+  await page.getByLabel("Name", { exact: true }).fill("site/db-password");
+  await page.locator('input[name="lend"][value="store"]').check();
+  await page.locator('input[name="value"]').fill("e2e-value-to-deliver");
+  await page.getByRole("button", { name: "Add the key" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/keys`);
+
+  await page.goto(`${ORIGIN}/machines/${m.answer.host}/rules`);
+  await page.getByRole("button", { name: "Add a delivery" }).click();
+  const delivery = page.locator('#deliveries [data-row="delivery"]');
+  await delivery.getByLabel(/^Name\s*What the AI/).fill("site-db");
+  await delivery.getByLabel(/^Service/).fill("sshd.service");
+  await delivery.getByLabel("Restart the service when the value arrives").check();
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#error")).toContainText("Choose a key for every delivery.");
+  await delivery.getByLabel(/^Key/).selectOption({ label: "site/db-password" });
+  await expect(delivery.getByLabel(/File, by its whole path/)).toBeHidden();
+  await delivery.getByLabel(/How the service gets it/).selectOption("In a file");
+  await expect(delivery.getByLabel(/Name of the credential/)).toBeHidden();
+  await delivery.getByLabel(/File, by its whole path/).fill("/etc/site/db-password");
+  await delivery.getByLabel(/Name of that user or group/).fill("www-data");
+  await page.locator('[data-row="grant"]').first().getByLabel("site-db").check();
+  await page.getByRole("button", { name: "Review the changes" }).click();
+  await expect(page.locator("#error")).toContainText("it belongs to the system");
+  await delivery.getByLabel(/^Service/).fill("site.service");
+
   await page.getByRole("button", { name: "Add an account" }).click();
   const visitor = page.locator('[data-row="grant"]').last();
   await visitor.getByLabel("Account on the machine").fill("visitor");
@@ -306,6 +334,9 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await expect(page.locator("#questions")).toContainText(`Build box may ask to log in as visitor, with the key ${fingerprint}.`);
   await expect(save).toBeDisabled();
   await page.getByLabel("It shows the same there").check();
+  await expect(page.locator("#questions")).toContainText("site-db: could the AI make site.service show it the value of site/db-password?");
+  await expect(save).toBeDisabled();
+  await page.getByLabel("No, it keeps the value to itself").check();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -315,6 +346,12 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   const policy = JSON.parse((await call(m.token, "GET", "/policy")).policy.section);
   expect(policy.accounts.visitor.ssh).toEqual({ key: sshKey, max_minutes: 60, from: ["192.0.2.10", "2001:db8::/64"] });
   expect(policy.accounts.agent.ssh).toBeUndefined();
+  expect(policy.accounts.agent.deliveries).toEqual(["site-db"]);
+  expect(policy.deliveries["site-db"]).toMatchObject({
+    key_name: "site/db-password", service: "site.service", restart: true,
+    to: { as: "file", path: "/etc/site/db-password", reader: { user: "www-data" } },
+  });
+  await expect(page.getByText("in /etc/site/db-password, for the user www-data")).toBeVisible();
   // The form reads back what it wrote.
   await page.getByRole("link", { name: "Change the rules" }).click();
   await page.getByRole("button", { name: "Review the changes" }).click();
@@ -468,6 +505,63 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByRole("link", { name: "What it did there" }).click();
   await expect(page.locator("#one-visit")).toContainText("visitor on web");
   await shot(page, "visit-timeline");
+
+  // A delivery, from the machine's question until the value is gone. Only the service gets it.
+  const found = (path) => ({ path, owner: 0, sha256: sha256(path) });
+  const goes = {
+    v: 1,
+    id: newId("d"),
+    host: m.answer.host,
+    nonce: randomBytes(32).toString("hex"),
+    account: "agent",
+    uid: 1001,
+    identity: policy.accounts.agent.identity,
+    serial: policy.serial,
+    delivery: "site-db",
+    rule: policy.deliveries["site-db"],
+    service: {
+      user: "www-data", uid: 33, groups: ["www-data"],
+      unit: [found("/etc/systemd/system/site.service")], programs: [found("/usr/bin/site")], ports: [8080],
+    },
+    encrypted: false,
+    seal_to: randomBytes(32).toString("hex"),
+  };
+  await call(m.token, "POST", "/deliveries", { delivery: JSON.stringify(goes), reason: `the site <b>needs</b> its password${" and more".repeat(20)}` });
+  await page.getByRole("link", { name: "Now" }).click();
+  await page.getByRole("link", { name: /Build box asks for site\/db-password for site.service/ }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/deliveries/${goes.id}`);
+  await expect(page.getByText("only the place, never the value")).toBeVisible();
+  await expect(page.locator("#warnings")).toContainText("can make it reveal the value");
+  for (const w of [1280, 390]) {
+    await page.setViewportSize({ width: w, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await shot(page, "delivery-asked");
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page.locator("#outcome")).toContainText("Approved, waiting for the machine.");
+  const signed = await call(m.token, "GET", `/deliveries/${goes.id}?wait=0`);
+  expect(signed.order).toBe("fetch");
+  // There is no broker here, so this sets the mark of the one fetch. crates/kh-noleak/tests/root_helper.rs has them all.
+  const db = new DatabaseSync(join(DATA, "keyholder.sqlite3"));
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.prepare("INSERT INTO deliveries (request_id, fetched_at) VALUES (?, ?)").run(goes.id, Date.now());
+  db.close();
+  await call(m.token, "POST", `/deliveries/${goes.id}/report`, { state: "written", restarted: true });
+  await page.getByRole("link", { name: "Now" }).click();
+  await expect(page.locator("#deliveries")).toContainText("delivered just now");
+  await shot(page, "now-delivery");
+  await call(m.token, "POST", `/deliveries/${goes.id}/report`, { state: "read_by_other", uid: 1007 });
+  await page.reload();
+  await expect(page.locator("#deliveries")).toContainText("Something other than the service read the value");
+  await shot(page, "now-delivery-read");
+  await page.getByRole("button", { name: /Take back site\/db-password for site.service/ }).click();
+  await expect(page.locator("#deliveries")).toContainText("being removed");
+  expect((await call(m.token, "GET", "/deliveries/work?wait=0")).work).toEqual([{ order: "remove", id: goes.id }]);
+  await call(m.token, "POST", `/deliveries/${goes.id}/report`, { state: "removed", why: "taken_back" });
+  await page.goto(`${ORIGIN}/deliveries/${goes.id}`);
+  await expect(page.locator("#outcome")).toContainText("Removed: taken back, just now.");
+  await shot(page, "delivery-over");
   await page.goto(`${ORIGIN}/folders/${lent}`);
 
   // What changed in it comes from the machine, for one signature.

@@ -10,6 +10,7 @@ use kh_core::id::LoanId;
 use kh_core::model::ExposureTier;
 use serde_json::json;
 
+use super::deliveries::{self, Standing};
 use super::folders::{self, Lent};
 use super::query::{self, LoanRow, RequestRow};
 use super::removed::From;
@@ -60,12 +61,13 @@ impl Ask {
     }
 }
 
-/// Everything that waits for a person, oldest first: requests for keys, for root, for folders and for SSH access.
+/// Everything that waits for a person, oldest first: requests for keys, for root, for folders, for SSH access and for deliveries.
 pub async fn waiting(pool: &sqlx::SqlitePool, now: i64) -> AppResult<Vec<Ask>> {
     let keys = query::pending_requests(pool).await?;
     let runs = root_query::pending(pool).await?;
     let asked = folders::pending(pool).await?;
     let visits = visits::pending(pool).await?;
+    let deliveries = deliveries::pending(pool).await?;
     let mut all: Vec<(i64, Ask)> = keys
         .iter()
         .map(|r| (r.created_ms, Ask::new(r, now)))
@@ -80,12 +82,17 @@ pub async fn waiting(pool: &sqlx::SqlitePool, now: i64) -> AppResult<Vec<Ask>> {
                 .iter()
                 .map(|r| (r.created_at, Ask::for_visit(r, now))),
         )
+        .chain(
+            deliveries
+                .iter()
+                .map(|r| (r.created_at, Ask::for_delivery(r, now))),
+        )
         .collect();
     all.sort_by_key(|(at, _)| *at);
     Ok(all.into_iter().map(|(_, a)| a).collect())
 }
 
-/// What the AIs did last, newest first: keys used, commands run as root, folders opened and visits over SSH.
+/// What the AIs did last, newest first: keys used, commands run as root, folders opened, visits over SSH and values delivered.
 async fn touched(pool: &sqlx::SqlitePool, limit: i64, offset: i32) -> AppResult<Vec<Feed>> {
     let uses = query::recent_uses(pool, limit)
         .await?
@@ -107,7 +114,17 @@ async fn touched(pool: &sqlx::SqlitePool, limit: i64, offset: i32) -> AppResult<
         let line = format!("{} could log in as {}", r.identity, r.place());
         Some((r.opened_at?, line, r.reason))
     });
-    let mut all: Vec<_> = uses.chain(runs).chain(opened).chain(visits).collect();
+    let delivered = deliveries::written(pool).await?.into_iter();
+    let delivered = delivered.filter_map(|r| {
+        let line = format!("{} had {} delivered on {}", r.identity, r.what(), r.machine);
+        Some((r.written_at?, line, r.reason))
+    });
+    let mut all: Vec<_> = uses
+        .chain(runs)
+        .chain(opened)
+        .chain(visits)
+        .chain(delivered)
+        .collect();
     all.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
     all.truncate(usize::try_from(limit).unwrap_or(0));
     Ok(all
@@ -280,6 +297,7 @@ struct NowPage {
     out: Vec<Out>,
     folders: Vec<Lent>,
     visits: Vec<Open>,
+    deliveries: Vec<Standing>,
     hero_s: String,
     back: Vec<Back>,
     feed: Vec<Feed>,
@@ -335,7 +353,9 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         .map(|r| Lent::new(r, now))
         .collect();
     let visits = Open::all(pool, now, |_| true).await?;
-    let hero_s = hero_line(&me.display_name, &loans, folders.len() + visits.len(), now);
+    let deliveries = Standing::all(pool, now, |_| true).await?;
+    let others = folders.len() + visits.len() + deliveries.len();
+    let hero_s = hero_line(&me.display_name, &loans, others, now);
     let back = query::ended_loans(pool, now - 86_400_000)
         .await?
         .iter()
@@ -366,6 +386,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         out,
         folders,
         visits,
+        deliveries,
         hero_s,
         back,
         feed,
@@ -486,6 +507,7 @@ mod tests {
             out: Vec::new(),
             folders: Vec::new(),
             visits: Vec::new(),
+            deliveries: Vec::new(),
             hero_s: String::new(),
             back: Vec::new(),
             feed: Vec::new(),
