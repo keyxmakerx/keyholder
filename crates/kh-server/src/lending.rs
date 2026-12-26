@@ -23,12 +23,12 @@ use kh_core::root::run::RunDoc;
 use kh_core::root::ssh::SshKey;
 use kh_core::root::ssh::VisitDoc;
 use kh_lend::{
-    AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk, Caller,
-    DeliveryAsk, DeliveryOrder, DeliveryRefusal, DeliveryReport, DeliveryView, DrainReport,
+    AccessId, AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk,
+    Caller, DeliveryAsk, DeliveryOrder, DeliveryRefusal, DeliveryReport, DeliveryView, DrainReport,
     FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt, IdentityKey, KeyRequest,
     LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
-    RootAsk, RootRefusal, RootResult, RootView, ShutdownReport, Status, VisitAsk, VisitReport,
-    VisitView, VisitWork, WhoAmI,
+    RootAsk, RootRefusal, RootResult, RootView, ShutdownReport, Status, Unsaid, VisitAsk,
+    VisitReport, VisitView, VisitWork, WhoAmI,
 };
 use kh_store::WriteTx;
 use kh_vault::auditlog::{Batch, Cursor};
@@ -74,6 +74,10 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
         loan: LoanId,
         note: String,
     ) -> R<'_, (LoanView, Revocation)>;
+    /// `POST /api/v1/used/{id}`: what the AI says that it used an access for.
+    fn say_used(&self, identity: IdentityId, id: AccessId, points: Vec<String>) -> R<'_, ()>;
+    /// The accesses that ended lately and that the AI has said nothing about.
+    fn unsaid(&self, identity: IdentityId) -> R<'_, Vec<Unsaid>>;
     /// A person invites one retry of a reported loan. For the loan page.
     fn invite_retry(&self, loan: LoanId, by: PersonId) -> R<'_, RetryInvitation>;
     /// A loan's retry invitation, if it has one. For the loan page.
@@ -373,6 +377,12 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
         note: String,
     ) -> R<'_, (LoanView, Revocation)> {
         Box::pin(async move { Lender::report_failure(self, identity, loan, &note).await })
+    }
+    fn say_used(&self, identity: IdentityId, id: AccessId, points: Vec<String>) -> R<'_, ()> {
+        Box::pin(async move { Lender::say_used(self, identity, id, &points).await })
+    }
+    fn unsaid(&self, identity: IdentityId) -> R<'_, Vec<Unsaid>> {
+        Box::pin(Lender::unsaid(self, identity))
     }
     fn invite_retry(&self, loan: LoanId, by: PersonId) -> R<'_, RetryInvitation> {
         Box::pin(Lender::invite_retry(self, loan, by))

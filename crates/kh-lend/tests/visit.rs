@@ -613,3 +613,29 @@ async fn a_waiting_call_answers_at_once_when_something_happens() {
     assert!(stray("sam").await.is_err());
     assert_eq!(w.events("ssh.stray").await, 2);
 }
+
+#[tokio::test]
+async fn the_ai_says_what_it_was_for_once_it_is_over() {
+    let w = World::new().await;
+    sqlx::query("UPDATE used_for_since SET at = 0")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    let points = ["Fixed the menu".to_owned()];
+    let said = async |id| {
+        let id = kh_lend::AccessId::Visit(id);
+        w.lender.say_used(w.bot, id, &points).await
+    };
+    let id = w.asked().await;
+    w.lender.visit_done(w.bot, id).await.unwrap();
+    assert!(said(id).await.is_err(), "it never opened");
+    let id = w.open().await;
+    assert!(said(id).await.is_err(), "it is still open");
+    w.lender.visit_done(w.bot, id).await.unwrap();
+    let open = w.lender.unsaid(w.bot).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!((&*open[0].kind, &open[0].id), ("visit", &id.to_string()));
+    said(id).await.unwrap();
+    assert!(w.lender.unsaid(w.bot).await.unwrap().is_empty());
+    assert_eq!(w.events("activity.said").await, 1);
+}

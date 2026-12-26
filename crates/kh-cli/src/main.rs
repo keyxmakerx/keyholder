@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use kh_cli::api::{Api, KeyRequest, NewKeyRequest, RequestBrief};
 use kh_cli::config::{Settings, Sources};
 use kh_cli::wait::Waited;
-use kh_cli::{Error, broker, deliver, duration, folder, output, ssh, sudo, visit};
+use kh_cli::{Error, broker, deliver, duration, folder, output, ssh, sudo, used, visit};
 use kh_core::text::{TextField, validate};
 use kh_core::{KeyKind, LoanId, RequestId, RequestState};
 use serde_json::Value;
@@ -150,6 +150,19 @@ enum Cmd {
     Return {
         /// The loan id, l_….
         id: String,
+    },
+    /// Say in one to three very short points what you used an access for, once it is over.
+    ///
+    /// Nobody makes you, but the owner would like to know. They see it as your claim, beside what was recorded.
+    #[command(
+        after_help = "Example: kh used l_… 'Pushed release tag v0.4.1' 'Checked the build status'"
+    )]
+    Used {
+        /// The id of the loan, folder, visit or root run: l_…, g_…, s_… or x_….
+        id: String,
+        /// The points, each at most 80 characters. Never put a value in them.
+        #[arg(required = true, num_args = 1..=3, value_name = "POINT")]
+        points: Vec<String>,
     },
     /// Say that a loan's key did not work. This ends the loan; a person may then invite one retry.
     Report {
@@ -367,6 +380,11 @@ fn connect(cli: &Cli) -> Result<Api, Error> {
     Api::new(settings)
 }
 
+/// Whether to ask what an access was for: an answer needs `kh`'s settings, which the helper's commands do without.
+fn can_ask(cli: &Cli) -> bool {
+    !cli.json && connect(cli).is_ok()
+}
+
 fn dispatch(cli: Cli) -> Result<i32, Error> {
     // Checks that need no server come first, so a bad argument costs nothing.
     match &cli.cmd {
@@ -389,6 +407,7 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
                 )));
             }
         }
+        Cmd::Used { id, points } => used::check(id, points)?,
         Cmd::Ssh(SshCmd { ask: Some(a), .. }) => {
             if let Some(why) = &a.why {
                 check_text(TextField::Reason, why)?;
@@ -404,7 +423,11 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
                 files: &s.files,
                 why: &s.why,
             })?;
-            return Ok(sudo::run(&ask, s.socket.clone(), cli.json));
+            let (code, over) = sudo::run(&ask, s.socket.clone(), cli.json);
+            if let Some(id) = over.filter(|_| can_ask(&cli)) {
+                used::ask(&id);
+            }
+            return Ok(code);
         }
         Cmd::Deliver(d) => {
             let ask = match (&d.what, &d.name, &d.why) {
@@ -441,7 +464,13 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
                     ));
                 }
             };
-            return Ok(folder::run(&ask, f.socket.clone(), cli.json));
+            let code = folder::run(&ask, f.socket.clone(), cli.json);
+            if let (0, Some(FolderWhat::Done { id })) = (code, &f.what)
+                && can_ask(&cli)
+            {
+                used::ask(id);
+            }
+            return Ok(code);
         }
         _ => {}
     }
@@ -495,7 +524,11 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             Ok(0)
         }
         Cmd::Status => {
-            show_value(cli.json, &api.status()?);
+            let v = api.status()?;
+            show_value(cli.json, &v);
+            if !cli.json {
+                used::ask_all(&v);
+            }
             Ok(0)
         }
         Cmd::Request(r) => request(&api, cli.json, r),
@@ -534,6 +567,15 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
             show_request(cli.json, &brief, &v);
             Ok(0)
         }
+        Cmd::Used { id, points } => {
+            let v = api.used(id, points)?;
+            if cli.json {
+                output::json(&v);
+            } else {
+                output::line("Thank you. The owner sees it beside what was recorded.");
+            }
+            Ok(0)
+        }
         Cmd::Report { loan, note } => {
             let v = api.report(parse_loan_id(loan)?, note)?;
             if cli.json {
@@ -561,6 +603,9 @@ fn dispatch(cli: Cli) -> Result<i32, Error> {
                     output::clean(id, 40),
                     output::clean(how, 20)
                 ));
+                if v["loan"]["uses_made"].as_u64() > Some(0) {
+                    used::ask(id);
+                }
             }
             Ok(0)
         }

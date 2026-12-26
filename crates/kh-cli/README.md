@@ -26,6 +26,7 @@ kh request --new --service "Grafana on the lab network" --kind api-key --access 
 kh wait r_…                    # exit 0 approved, 3 not approved, 4 still pending
 kh cancel r_…
 kh return l_…
+kh used l_… "Pushed the release tag" "Checked the build"   # what it was for, if you like
 kh report l_… --note "The forge answered 401 unauthorized to the push"
 kh request forgejo-ci-token --for 1h --uses 5 --why "…" --retry-of r_…   # after a person invites a retry
 kh run forgejo-ci-token --why "Push the release tag for v0.4.1" -- git push origin v0.4.1
