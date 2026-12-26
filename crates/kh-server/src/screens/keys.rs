@@ -35,6 +35,10 @@ pub struct KeyView {
     pub kind: &'static str,
     pub last_lent: String,
     pub rotated: String,
+    /// The hosts it may be sent to, or why there are none.
+    pub sent_to: String,
+    /// The AIs that have it now.
+    pub with: Option<String>,
     pub tags: Vec<(&'static str, bool)>,
 }
 
@@ -69,6 +73,7 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
     let now = fmt::now_ms();
     let keys = query::keys(app.store.pool()).await?;
     let mut groups: Vec<Group> = Vec::new();
+    let mut conn = app.store.pool().acquire().await?;
     for k in &keys {
         let folder = k.folder.clone().unwrap_or_else(|| "No folder".into());
         if groups.last().is_none_or(|g| g.name != folder) {
@@ -79,11 +84,8 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
             });
         }
         let mut tags = Vec::new();
-        if k.out_now {
-            tags.push(("out now", false));
-        }
         if k.tier == ExposureTier::Exposed && k.used_since_rotation {
-            tags.push(("used, consider rotating", true));
+            tags.push(("used, replace its value", true));
         }
         if k.admin {
             tags.push(("admin", false));
@@ -91,7 +93,30 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
         if k.canary {
             tags.push(("decoy", false));
         }
+        let key = KeyId::parse(&k.id).map_err(|_| AppError::NotFound)?;
+        let sent_to = if k.canary {
+            "Nowhere, it is a trap".into()
+        } else {
+            match kh_store::rows::current_destination(&mut conn, key).await {
+                Ok(Some(d)) => {
+                    let hosts = d.destination.hosts().iter().map(ToString::to_string);
+                    hosts.collect::<Vec<_>>().join(", ")
+                }
+                Ok(None) => "Nowhere yet, only kept".into(),
+                Err(e) => {
+                    tracing::warn!(key = %k.id, error = %e, "a key's destination can't be read");
+                    "It can't be read: the database was changed".into()
+                }
+            }
+        };
+        let with = if k.out_now {
+            Some(query::holders(&mut conn, &k.id).await?.join(", "))
+        } else {
+            None
+        };
         let view = KeyView {
+            sent_to,
+            with,
             id: k.id.clone(),
             replace: !k.out_now && !k.canary,
             sendable: destination::brokerable(k.kind) && !k.canary,

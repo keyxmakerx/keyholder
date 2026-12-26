@@ -461,6 +461,17 @@ pub async fn keys(pool: &SqlitePool) -> AppResult<Vec<KeyRow>> {
         .map_err(Into::into)
 }
 
+/// The names of the identities that have a key now. A value on its way to a service has none.
+pub async fn holders(conn: &mut sqlx::SqliteConnection, key: &str) -> AppResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT i.name FROM loans l JOIN identities i ON i.id = l.identity_id
+          WHERE l.key_id = ? AND l.state <> 'ended' ORDER BY i.name",
+    )
+    .bind(key)
+    .fetch_all(conn)
+    .await?)
+}
+
 /// A folder, for the new-key form and the ceiling editor.
 #[derive(Debug, Clone)]
 pub struct FolderRow {

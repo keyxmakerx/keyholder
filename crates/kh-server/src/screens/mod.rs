@@ -85,6 +85,7 @@ pub fn routes() -> Router<AppState> {
         .route("/findings/{id}/seen", post(findings::seen))
         .route("/findings/expected/{id}/end", post(findings::end_expected))
         .route("/identities/{id}/ceiling", post(identities::lower))
+        .route("/identities/{id}/pause", post(identities::pause))
         .route(
             "/identities/{id}/token/revoke",
             post(identities::revoke_token),

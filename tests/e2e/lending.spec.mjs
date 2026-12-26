@@ -286,7 +286,12 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await shot(page, "key-new");
   await page.getByRole("button", { name: "Add the key" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/keys`);
-  await expect(page.getByRole("table")).toContainText("e2e/forge");
+  await expect(page.getByRole("region", { name: "All keys" })).toContainText("e2e/forge");
+  await shot(page, "keys");
+  await page.getByLabel("Find a key").fill("FORGE.example");
+  await expect(page.locator("#keys li:visible")).toHaveCount(1);
+  await expect(page.locator("#find-says")).toHaveText("1 of 2 keys");
+  await page.getByLabel("Find a key").fill("");
   expect(await signs()).toBe(before + 2);
   await page.getByRole("link", { name: "Replace value of e2e/forge" }).click();
   await page.getByLabel("New value").fill(NEW_VALUE);
@@ -359,20 +364,37 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   const declined = await ai.get(`/api/v1/requests/${again.json.id}`);
   expect(declined.json.state).toBe("declined");
 
+  // Pause this one AI from its page: no passkey. Its loan and its waiting request are gone; the vault stays open.
+  const held = await ai.post("/api/v1/requests/key", { key: "e2e/forge", duration_secs: 300, uses: 1, reason: REASON });
+  expect(held.status, held.text).toBe(201);
+  await page.getByRole("link", { name: "Identities" }).click();
+  await shot(page, "identities");
+  await page.getByRole("link", { name: "Build box" }).click();
+  await page.getByRole("button", { name: "Pause Build box" }).click();
+  await expect(page.locator(".kh-status")).toHaveText("Paused: by the owner");
+  await shot(page, "identity-paused");
+  expect(await signs()).toBe(before + 6);
+  expect((await ai.get(`/api/v1/requests/${held.json.id}`)).json.state).toBe("expired");
+  expect((await ai.get("/api/v1/whoami")).json.lending.open).toBe(true);
+  expect((await ai.post("/api/v1/requests/new", { service: "Grafana", kind: "api_key", duration_secs: 60, uses: 1, reason: REASON })).text).toContain("identity_paused");
+  await approveReading(page, "#resume-terms-list", () => page.getByRole("button", { name: "Resume with passkey" }).click());
+  await expect(page.locator(".kh-status")).toHaveText("Working");
+  expect(await signs()).toBe(before + 7);
+
   // Shut it all down: hold the button for two seconds. No passkey.
   const halt = page.getByRole("button", { name: "Shut it all down" });
   await halt.hover();
   await page.mouse.down();
   await expect(page.getByText("Lending is shut down.")).toBeVisible({ timeout: 10_000 });
   await page.mouse.up();
-  expect(await signs()).toBe(before + 6);
+  expect(await signs()).toBe(before + 7);
   expect((await ai.get("/api/v1/whoami")).json.lending.open).toBe(false);
   await shot(page, "now-shut-down");
 
   // Reopen lending: one passkey signature.
   await page.getByRole("button", { name: "Reopen lending with passkey" }).click();
   await expect(page.getByRole("button", { name: "Reopen lending with passkey" })).toHaveCount(0);
-  expect(await signs()).toBe(before + 7);
+  expect(await signs()).toBe(before + 8);
   // The vault stays sealed until its operator unseals it, and the vault's own banner says so.
   await expect
     .poll(async () => {
@@ -386,8 +408,8 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.getByRole("link", { name: "Build box" }).click();
   await page.getByRole("button", { name: "Resume with passkey" }).click();
   await expect(page.getByRole("button", { name: "Resume with passkey" })).toHaveCount(0);
-  await expect(page.locator(".kh-status")).toHaveText("Active");
-  expect(await signs()).toBe(before + 8);
+  await expect(page.locator(".kh-status")).toHaveText("Working");
+  expect(await signs()).toBe(before + 9);
 
   expect(problems).toEqual([]);
   const verify = cli(["verify"]);

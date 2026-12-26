@@ -1364,4 +1364,44 @@ async fn asking_for_a_decoy_pauses_the_ai_and_tells_the_owner() {
     let got = alerts.recv().await.unwrap();
     assert!(got.contains(kh_server::pauses::PAUSED), "{got}");
     assert!(got.contains("Other") && got.contains("too many"), "{got}");
+
+    // A person pauses one AI from its page: no passkey, an event, an alert, and only that AI.
+    let id: String = sqlx::query_scalar("SELECT id FROM identities WHERE name = 'Other'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    let at_page = format!("/identities/{id}");
+    let (_, fin) = owner
+        .step_up("identity.resume", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let shown = page(&mut owner, &at_page).await;
+    at(&shown, "Pause Other");
+    let to = format!("{}/pause", at_page);
+    let r = owner.browser.post_form(&to, &[]).await.unwrap();
+    assert_eq!(r.location(), at_page);
+    let shown = page(&mut owner, &at_page).await;
+    at(&shown, "Paused: by the owner");
+    at(&shown, r#"id="resume""#);
+    assert!(!shown.contains(r#"id="pause""#));
+    assert_eq!(pauses.step().await.unwrap(), 1);
+    let got = alerts.recv().await.unwrap();
+    assert!(got.contains("Sam paused Other"), "{got}");
+    let r = other
+        .post("/api/v1/requests/new", &new_key_body(1))
+        .await
+        .unwrap();
+    assert!(r.body.contains("identity_paused"), "{}", r.body);
+
+    let (_, fin) = owner
+        .step_up("identity.resume", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert_eq!(event_count(&s, "identity.resumed").await, 2);
+    // "Shut it all down" pauses every AI and sends no alert for each.
+    let r = owner.browser.post_json("/shutdown", &json!({})).await;
+    r.unwrap().ok_json().unwrap();
+    assert_eq!(pauses.step().await.unwrap(), 0);
 }
