@@ -203,7 +203,7 @@ pub(crate) fn follow(ask: &Ask, socket: &Path, tell: impl Fn(&Say)) -> Say {
         };
         // Each is longer than the helper's own limit for that step.
         limit = match &say {
-            Say::Received => Duration::from_secs(60),
+            Say::Received | Say::EndsAll => Duration::from_secs(60),
             Say::Waiting { .. } | Say::FolderWaiting { .. } | Say::DeliveryWaiting { .. } => {
                 Duration::from_secs(20 * 60)
             }

@@ -157,7 +157,7 @@ pub struct Folders {
     pub records: PathBuf,
     /// The accounts' places, `/run/keyholder`.
     pub places: PathBuf,
-    /// Where cgroup v2 is mounted, `/sys/fs/cgroup`.
+    /// Where cgroup v2 is mounted.
     pub cgroups: PathBuf,
 }
 

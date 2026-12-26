@@ -204,6 +204,7 @@ fn rule_words(rule: &str) -> String {
         "helper_restarted" => "the root helper there restarted",
         "keyholder_unreachable" => "the machine couldn't reach Keyholder for 5 minutes",
         "not_open" => "it couldn't be opened",
+        "machine" => "something went wrong on the machine. Its journal says what: journalctl -u kh-hostd",
         "rules_changed" => "your rules changed",
         "account_not_allowed" => "your rules don't let it in there",
         "time_too_long" => "your rules allow a shorter time",
@@ -270,6 +271,7 @@ pub struct Open {
     pub who: String,
     pub state: String,
     pub why: String,
+    pub ends: Option<i64>,
     /// The owner has to look at the machine.
     pub stuck: bool,
     /// It can still be asked back.
@@ -284,6 +286,7 @@ impl Open {
             who: r.identity.clone(),
             state: how(r, now),
             why: r.reason.clone(),
+            ends: r.ends_at,
             stuck: r.stuck_at.is_some(),
             take_back: r.can_end(now),
         }

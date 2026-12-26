@@ -222,7 +222,7 @@ test("a new vault set up from the wizard, a loan, and an unseal from Now", async
   await page.getByLabel("Value", { exact: true }).fill(VALUE);
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);
-  await expect(page.getByRole("heading", { name: "1 key out" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Out now" })).toBeVisible();
   // No route hands the value to the agent.
   const read = await ai.post("/api/v1/read", { key: "webhooks/api_key", reason: REASON });
   expect(read.status).toBe(410);

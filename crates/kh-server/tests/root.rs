@@ -2257,6 +2257,7 @@ async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_ser
     let body = w.page("/").await;
     at(&body, "Something other than the service read the value");
     at(&body, "kh-panel--needs\" data-delivery=");
+    at(&body, "1 needs a look");
     at(&w.page(&card_at).await, "account number 1234");
     let body = w.page("/settings").await;
     at(&body, "kh-panel--needs\" data-delivery=");
@@ -2504,6 +2505,7 @@ async fn a_changed_keys_new_value_goes_to_every_machine_with_one_signature() {
     let body = w.page(&page_at).await;
     at(&body, "delivered just now");
     at(&body, "approved, waiting for the machine");
+    at(&body, "id=\"asking\"");
     assert!(!body.contains("approve-again") && !body.contains("ask-again"));
     at(&w.page(&card).await, "No AI asked for this one");
     at(

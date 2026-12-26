@@ -162,7 +162,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   expect(token).toMatch(/^kh_/);
   secrets.push(token);
   await page.getByRole("button", { name: "Finish setup" }).click();
-  await expect(page.getByText("Keys out")).toBeVisible();
+  await expect(page.locator("#counts")).toBeVisible();
 
   // Alerts work, so Now has nothing to say about them.
   await expect(page.locator("#alerts-broken")).toHaveCount(0);
@@ -178,14 +178,14 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole("link", { name: "Now" }).click();
-  await expect(page.getByText("Keys out")).toBeVisible();
+  await expect(page.locator("#counts")).toBeVisible();
   if (size) await page.setViewportSize(size);
 
   // Log out, and back in with the passkey and no username.
   await page.getByRole("button", { name: "Log out" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/login`);
   await page.getByRole("button", { name: "Log in with a passkey" }).click();
-  await expect(page.getByText("Keys out")).toBeVisible();
+  await expect(page.locator("#counts")).toBeVisible();
 
   // An identity added after setup, and a token for it: issued with a tap, shown once, then revoked.
   await page.getByRole("link", { name: "Identities" }).click();

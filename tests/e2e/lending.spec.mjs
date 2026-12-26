@@ -229,7 +229,7 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.getByLabel("Value", { exact: true }).fill(VALUE);
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);
-  await expect(page.getByRole("heading", { name: "1 key out" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Out now" })).toBeVisible();
   await expect(page.locator(".kh-keytag")).toContainText("grafana/api_key");
   await expect(page.locator(".kh-keytag")).toContainText("2 of 2 uses left");
   expect(await signs()).toBe(before + 2);
@@ -247,7 +247,7 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.getByRole("button", { name: /Take back/ }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);
   await expect(page.getByText("Nothing is lent right now")).toBeVisible();
-  await expect(page.getByRole("table")).toContainText("taken back");
+  await expect(page.getByRole("region", { name: "Came back in the last day" })).toContainText("taken back");
   await shot(page, "now-back");
   expect(await signs()).toBe(before + 2);
 
