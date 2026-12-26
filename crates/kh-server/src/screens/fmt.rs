@@ -27,20 +27,6 @@ pub fn duration(secs: i64) -> String {
     }
 }
 
-/// A short countdown for a key tag's ring: "14m", "1h 10", "40s".
-#[must_use]
-pub fn countdown(secs: i64) -> String {
-    let secs = secs.max(0);
-    let (h, m) = (secs / 3600, (secs % 3600) / 60);
-    if h > 0 {
-        format!("{h}h {m:02}")
-    } else if m > 0 {
-        format!("{m}m")
-    } else {
-        format!("{secs}s")
-    }
-}
-
 /// "just now", "4 min ago", "3 h ago", "2 days ago".
 #[must_use]
 pub fn ago(then_ms: i64, now_ms: i64) -> String {
@@ -129,8 +115,6 @@ mod tests {
         assert_eq!(duration(5400), "1 h 30 min");
         assert_eq!(duration(2700), "45 min");
         assert_eq!(duration(40), "40 s");
-        assert_eq!(countdown(4200), "1h 10");
-        assert_eq!(countdown(840), "14m");
     }
 
     #[test]

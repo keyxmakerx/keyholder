@@ -387,7 +387,7 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await shot(page, "run-one-off");
   await page.getByRole("button", { name: "Decline" }).last().click();
   await expect(page).toHaveURL(`${ORIGIN}/requests`);
-  await expect(page.getByRole("table")).toContainText("declined");
+  await expect(page.getByRole("region", { name: "Decided this week" })).toContainText("declined");
 
   // A task, approved with the passkey.
   const good = await ask(m, {
@@ -444,10 +444,10 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await call(m.token, "POST", `/folders/${lent}/start`, {});
   await call(m.token, "POST", `/folders/${lent}/report`, { state: "opened" });
   await page.getByRole("link", { name: "Now" }).click();
-  await expect(page.locator("#folders")).toContainText(/open for (44|45) min more/);
+  await expect(page.locator("#out")).toContainText(/open for (44|45) min more/);
   await shot(page, "now-folder");
   await page.getByRole("button", { name: /Take back \/srv\/projects\/site/ }).click();
-  await expect(page.locator("#folders")).toContainText("being taken back");
+  await expect(page.locator("#out")).toContainText("being taken back");
   expect((await call(m.token, "GET", `/folders/${lent}?wait=0&known=lend`)).order).toBe("end");
   await call(m.token, "POST", `/folders/${lent}/report`, { state: "ended", why: "taken_back", handed_over: 3, programs_ended: 1, linked_outside: 0, not_found: 0 });
   await page.goto(`${ORIGIN}/folders/${lent}`);
@@ -493,10 +493,10 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await call(m.token, "POST", `/ssh/${visit.id}/report`, { state: "opened", host_keys: [sshKey], port: 22 });
   expect((await ai("GET", `/visits/${visit.id}`)).state).toBe("open");
   await page.getByRole("link", { name: "Now" }).click();
-  await expect(page.locator("#visits")).toContainText("open for 30 min more");
+  await expect(page.locator("#out")).toContainText("open for 30 min more");
   await shot(page, "now-visit");
   await page.getByRole("button", { name: /Take back visitor on web/ }).click();
-  await expect(page.locator("#visits")).toContainText("being ended");
+  await expect(page.locator("#out")).toContainText("being ended");
   expect((await call(m.token, "GET", "/ssh/work")).work).toEqual([{ order: "end", id: visit.id }]);
   await call(m.token, "POST", `/ssh/${visit.id}/report`, { state: "ended", why: "taken_back", programs_ended: 2 });
   await page.goto(`${ORIGIN}/visits/${visit.id}`);

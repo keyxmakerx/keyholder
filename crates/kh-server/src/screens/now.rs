@@ -18,7 +18,6 @@ use super::root_query;
 use super::visits::{self, Open};
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
-use crate::auth::people;
 use crate::auth::routes::require_person;
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
@@ -61,16 +60,19 @@ impl Ask {
     }
 }
 
-/// Everything that waits for a person, oldest first: requests for keys, for root, for folders, for SSH access and for deliveries.
+/// Everything that waits for a person, the one that expires first on top: requests for keys, for root, for folders, for
+/// SSH access and for deliveries.
 pub async fn waiting(pool: &sqlx::SqlitePool, now: i64) -> AppResult<Vec<Ask>> {
     let keys = query::pending_requests(pool).await?;
     let runs = root_query::pending(pool).await?;
     let asked = folders::pending(pool).await?;
     let visits = visits::pending(pool).await?;
     let deliveries = deliveries::pending(pool).await?;
+    // A request for a key waits longer than the others. Each is sorted by when it expires.
+    let longer = super::requests::ttl_secs() * 1000 - kh_lend::ROOT_TTL_MS;
     let mut all: Vec<(i64, Ask)> = keys
         .iter()
-        .map(|r| (r.created_ms, Ask::new(r, now)))
+        .map(|r| (r.created_ms + longer, Ask::new(r, now)))
         .chain(runs.iter().map(|r| (r.created_ms, Ask::for_run(r, now))))
         .chain(
             asked
@@ -144,10 +146,6 @@ pub struct Out {
     pub key: String,
     pub who: String,
     pub tier: Tier,
-    /// The share of time left, 0 to 100, for the ring.
-    pub left_pct: i64,
-    pub low: bool,
-    pub left: String,
     pub left_words: String,
     pub why: String,
     pub uses: String,
@@ -159,8 +157,6 @@ pub struct Out {
 impl Out {
     pub fn new(l: &LoanRow, now: i64) -> Self {
         let left_ms = (l.expires_ms - now).max(0);
-        let total = (l.expires_ms - l.created_ms).max(1);
-        let left_pct = (left_ms * 100 / total).clamp(0, 100);
         let note = match l.state.as_str() {
             "issuing" => Some("Issuing at the vault".to_string()),
             "paused" => Some(format!(
@@ -174,9 +170,6 @@ impl Out {
             key: l.key.clone(),
             who: l.identity.clone(),
             tier: l.tier.into(),
-            left_pct,
-            low: left_pct <= 20,
-            left: fmt::countdown(left_ms / 1000),
             left_words: format!("{} left", fmt::duration(left_ms / 1000)),
             why: l.reason.clone(),
             uses: format!(
@@ -189,6 +182,107 @@ impl Out {
         }
     }
 }
+
+const KEY_ICON: &str = "M8 20a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9M11.3 12.3 20 3.6M16 7.6l3.2 3.2";
+const FOLDER_ICON: &str = "M3 6h6l2 3h10v10H3z";
+const SSH_ICON: &str = "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M13 15h4";
+
+/// Something an AI has now, whatever its kind, as a row on Now.
+#[derive(Debug)]
+pub struct Row {
+    /// Which kind it is: the row's data attribute.
+    pub kind: &'static str,
+    /// The path of its drawing.
+    pub icon: &'static str,
+    pub id: String,
+    pub what: String,
+    /// Its own page, if it has one.
+    pub href: Option<String>,
+    pub who: String,
+    pub tier: Option<Tier>,
+    /// What it may do.
+    pub access: String,
+    /// How long it still lasts, or why it isn't over.
+    pub state: String,
+    pub note: Option<String>,
+    pub why: String,
+    /// The owner has to look at the machine.
+    pub needs: bool,
+    /// Where "Take back" goes, if it can still be asked back.
+    pub take_back: Option<String>,
+    /// Offer "Let it go on": it paused at one of its hourly limits.
+    pub resume: bool,
+}
+
+/// Keys, folders and SSH access that are out, in one list: first what needs a look, then what ends soonest.
+fn rows(loans: &[LoanRow], folders: Vec<Lent>, visits: Vec<Open>, now: i64) -> Vec<Row> {
+    let keys = loans.iter().map(|l| {
+        let o = Out::new(l, now);
+        let row = Row {
+            kind: "loan",
+            icon: KEY_ICON,
+            what: o.key,
+            href: None,
+            who: o.who,
+            tier: Some(o.tier),
+            access: o.uses,
+            state: o.left_words,
+            note: o.note,
+            why: o.why,
+            needs: o.resume,
+            take_back: Some(format!("/loans/{}/take-back", o.id)),
+            resume: o.resume,
+            id: o.id,
+        };
+        (l.expires_ms, row)
+    });
+    let folders = folders.into_iter().map(|f| {
+        let href = format!("/folders/{}", f.id);
+        let row = Row {
+            kind: "folder",
+            icon: FOLDER_ICON,
+            what: f.path,
+            who: format!("{} on {}", f.who, f.machine),
+            tier: None,
+            access: f.access.into(),
+            state: f.state,
+            note: None,
+            why: f.why,
+            needs: f.stuck,
+            take_back: f.take_back.then(|| format!("{href}/take-back")),
+            resume: false,
+            href: Some(href),
+            id: f.id,
+        };
+        (f.ends.unwrap_or(i64::MAX), row)
+    });
+    let visits = visits.into_iter().map(|v| {
+        let href = format!("/visits/{}", v.id);
+        let row = Row {
+            kind: "visit",
+            icon: SSH_ICON,
+            what: v.place,
+            who: v.who,
+            tier: None,
+            access: "SSH access".into(),
+            state: v.state,
+            note: None,
+            why: v.why,
+            needs: v.stuck,
+            take_back: v.take_back.then(|| format!("{href}/take-back")),
+            resume: false,
+            href: Some(href),
+            id: v.id,
+        };
+        (v.ends.unwrap_or(i64::MAX), row)
+    });
+    let mut all: Vec<(i64, Row)> = keys.chain(folders).chain(visits).collect();
+    all.sort_by_key(|(ends, r)| (!r.needs, *ends));
+    all.into_iter().map(|(_, r)| r).collect()
+}
+
+/// How many requests Now shows. The rest are on Requests.
+const ASKS_SHOWN: usize = 3;
 
 /// A loan that ended.
 #[derive(Debug)]
@@ -293,14 +387,38 @@ struct NowPage {
     alerts: Vec<String>,
     /// AI identities that can't call Keyholder until they get a new token: page and name.
     tokenless: Vec<(String, String)>,
+    /// How many wait in all. `asks` has the first of them.
+    waiting: usize,
     asks: Vec<Ask>,
-    out: Vec<Out>,
-    folders: Vec<Lent>,
-    visits: Vec<Open>,
+    out: Vec<Row>,
     deliveries: Vec<Standing>,
-    hero_s: String,
+    /// How many keys the vault holds.
+    keys: i64,
+    line: String,
     back: Vec<Back>,
     feed: Vec<Feed>,
+}
+
+impl NowPage {
+    /// How many of the things that are out or delivered need the owner to look at them.
+    fn to_look(&self) -> usize {
+        self.out.iter().filter(|r| r.needs).count()
+            + self.deliveries.iter().filter(|d| d.needs).count()
+    }
+
+    /// How many things are listed under "To fix".
+    fn to_fix(&self) -> usize {
+        [
+            self.unchecked.is_some(),
+            self.unmatched.is_some(),
+            self.gaps.is_some(),
+            !self.alerts.is_empty(),
+            !self.tokenless.is_empty(),
+        ]
+        .into_iter()
+        .filter(|on| *on)
+        .count()
+    }
 }
 
 /// How far an unseal has got.
@@ -334,19 +452,16 @@ async fn unseal_view(app: &AppState) -> Option<UnsealView> {
 
 /// `GET /`.
 pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response> {
-    let person = match person_or_redirect(&app, &s).await? {
-        Ok(p) => p,
-        Err(r) => return Ok(r),
-    };
-    let me = people::get(app.store.pool(), &person)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
     let pool = app.store.pool();
     let now = fmt::now_ms();
     let offset = app.cfg.utc_offset_minutes;
-    let asks = waiting(pool, now).await?;
+    let mut asks = waiting(pool, now).await?;
+    let waiting = asks.len();
+    asks.truncate(ASKS_SHOWN);
     let loans = query::open_loans(pool).await?;
-    let out: Vec<Out> = loans.iter().map(|l| Out::new(l, now)).collect();
     let folders: Vec<Lent> = folders::out(pool)
         .await?
         .iter()
@@ -354,8 +469,8 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         .collect();
     let visits = Open::all(pool, now, |_| true).await?;
     let deliveries = Standing::all(pool, now, |_| true).await?;
-    let others = folders.len() + visits.len() + deliveries.len();
-    let hero_s = hero_line(&me.display_name, &loans, others, now);
+    let line = line(&loans, folders.len() + visits.len(), deliveries.len(), now);
+    let out = rows(&loans, folders, visits, now);
     let back = query::ended_loans(pool, now - 86_400_000)
         .await?
         .iter()
@@ -382,38 +497,48 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
             .map(|(id, name)| (format!("/identities/{id}"), name))
             .collect(),
         unseal: unseal_view(&app).await,
+        waiting,
         asks,
         out,
-        folders,
-        visits,
         deliveries,
-        hero_s,
+        keys: query::key_count(pool).await?,
+        line,
         back,
         feed,
     })
 }
 
-fn hero_line(name: &str, loans: &[LoanRow], others: usize, now: i64) -> String {
-    if loans.is_empty() && others > 0 {
-        return format!("Hello, {name}. No key is lent right now, only what is below.");
-    }
+/// What is out, in a sentence.
+fn line(loans: &[LoanRow], access: usize, delivered: usize, now: i64) -> String {
     if loans.is_empty() {
-        return format!("Hello, {name}. Nothing is lent right now.");
+        return match (access, delivered) {
+            (0, 0) => "Nothing is lent right now.".into(),
+            (0, _) => {
+                "Nothing is lent right now. Services still have what was delivered to them.".into()
+            }
+            _ => "No key is lent right now, only access to your machines.".into(),
+        };
     }
     let mut who: Vec<&str> = loans.iter().map(|l| l.identity.as_str()).collect();
     who.sort_unstable();
     who.dedup();
+    let keys = if loans.len() == 1 {
+        "the key"
+    } else {
+        "the keys"
+    };
     let holders = match who.len() {
-        1 => format!(
-            "{} holds {}.",
-            who[0],
-            if loans.len() == 1 { "it" } else { "them" }
-        ),
-        n => format!("{n} AI identities hold them."),
+        1 => format!("{} holds {keys}.", who[0]),
+        n => format!("{n} AI identities hold {keys}."),
     };
     let next = loans.iter().map(|l| l.expires_ms).min().unwrap_or(now);
+    let which = if loans.len() == 1 {
+        "It"
+    } else {
+        "The next one"
+    };
     format!(
-        "{holders} The next one comes back in {}.",
+        "{holders} {which} comes back in {}.",
         fmt::duration((next - now).max(0) / 1000)
     )
 }
@@ -503,12 +628,12 @@ mod tests {
             alerts: Vec::new(),
             tokenless: Vec::new(),
             unseal: None,
+            waiting: 0,
             asks: Vec::new(),
             out: Vec::new(),
-            folders: Vec::new(),
-            visits: Vec::new(),
             deliveries: Vec::new(),
-            hero_s: String::new(),
+            keys: 0,
+            line: String::new(),
             back: Vec::new(),
             feed: Vec::new(),
         }
@@ -522,6 +647,43 @@ mod tests {
         let sealed = render(crate::seal::banner(SealState::Sealed));
         assert!(sealed.contains(r#"data-vault="down""#));
         assert!(sealed.contains("The vault is sealed."));
+    }
+
+    #[test]
+    fn what_needs_a_look_is_first_and_then_what_ends_soonest() {
+        let folder = |id: &str, ends, stuck| Lent {
+            id: id.into(),
+            path: "/srv".into(),
+            who: "CI bot".into(),
+            machine: "web".into(),
+            access: "read only",
+            state: String::new(),
+            why: String::new(),
+            ends,
+            stuck,
+            take_back: true,
+        };
+        let visit = Open {
+            id: "visit".into(),
+            place: "agent on web".into(),
+            who: "CI bot".into(),
+            state: String::new(),
+            why: String::new(),
+            ends: Some(2),
+            stuck: false,
+            take_back: false,
+        };
+        let folders = vec![
+            folder("late", Some(3), false),
+            folder("not open", None, false),
+            folder("stuck", Some(9), true),
+            folder("soon", Some(1), false),
+        ];
+        let all = rows(&[], folders, vec![visit], 0);
+        let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["stuck", "soon", "visit", "late", "not open"]);
+        assert_eq!(all[1].take_back.as_deref(), Some("/folders/soon/take-back"));
+        assert_eq!(all[2].take_back, None);
     }
 
     #[test]
@@ -545,5 +707,6 @@ mod tests {
         assert!(!render(None).contains(r#"data-drift="unchecked""#));
         let page = render_with(None, None, Some("The vault is not checked for drift."));
         assert!(page.contains(r#"data-drift="unchecked""#));
+        assert!(page.contains("1 thing to fix"));
     }
 }
