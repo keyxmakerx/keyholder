@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% import "q.html" as q %}
 {% block content %}
 {% include "halt.html" %}
 <div class="kh-ident-head">
   <div class="kh-stack">
     <p class="kh-eyebrow"><a href="/keys">Keys</a> / {{ name }}</p>
-    <h1>Deliver the new value of <code>{{ name }}</code></h1>
+    <h1>Deliver the new value of {{ name }}{% if !sign.is_empty() %} to {% if sign.len() == 1 %}1 service{% else %}{{ sign.len() }} services{% endif %}?{% endif %}</h1>
     <p class="kh-muted">You changed this key. {% if places.is_empty() %}No service has its old value from Keyholder.{% else %}These services got its old value from Keyholder. Each machine looks at its service again, and nothing is delivered before you approve it here. The new value then takes the old one's place.{% endif %}</p>
   </div>
 </div>
@@ -30,19 +31,17 @@
 {% if waiting %}<p class="kh-hint" id="asking">This page looks for the machines' answers every few seconds.</p>{% endif %}
 
 {% for p in places %}{% if let Some(r) = p.ready %}
-<section class="kh-panel kh-panel--needs" aria-labelledby="ready-{{ r.id }}" data-ready="{{ r.id }}">
+<section class="kh-stack-l" aria-labelledby="ready-{{ r.id }}" data-ready="{{ r.id }}">
   <h2 id="ready-{{ r.id }}">{{ p.key }} for {{ p.service }} on {{ p.machine }}</h2>
   {% if let Some(b) = r.blocked %}<div class="kh-flag"><p>This one can't be approved now. {{ b }}</p></div>{% endif %}
-  {% for w in r.changed %}<div class="kh-flag"><p>{{ w }}</p></div>{% endfor %}
-  <dl class="kh-facts">
-    {% for f in r.facts %}
-    <div>
-      <dt>{{ f.dt }}</dt>
-      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
-    </div>
-    {% endfor %}
-    <div><dt>In the signature</dt><dd><code>{{ r.hash }}</code> <span class="kh-muted">The SHA-256 of all of this, as the machine wrote it down.</span></dd></div>
-  </dl>
+  {% if !r.changed.is_empty() %}
+  <div class="kh-look">{% for w in r.changed %}<div class="kh-flag"><p>{{ w }}</p></div>{% endfor %}</div>
+  {% endif %}
+  <div class="{% if sign.contains(&r.id) %}kh-signed{% else %}kh-panel{% endif %}">
+    {% call q::facts(&r.facts) %}{% endcall %}
+    <dl class="kh-facts"><div><dt>In the signature</dt><dd><code>{{ r.hash }}</code> <span class="kh-muted">The SHA-256 of all of this, as the machine wrote it down.</span></dd></div></dl>
+    {% call q::also(&r.details, true) %}{% endcall %}
+  </div>
   {% for w in r.warnings %}<p class="kh-small kh-muted">{{ w }}</p>{% endfor %}
   <form method="post" action="/deliveries/{{ r.id }}/decline">
     <input type="hidden" name="_csrf" value="{{ c.csrf }}">
@@ -54,7 +53,7 @@
 {% if !sign.is_empty() %}
 <div class="kh-decide">
   <p>One tap of your passkey approves {% if sign.len() == 1 %}this delivery{% else %}these {{ sign.len() }} deliveries{% endif %}{% if waiting %}. A machine that answers later needs another{% endif %}.</p>
-  <p class="kh-small kh-muted">Your passkey signs the list of the codes shown above, one for each delivery. Each machine looks for its own in there, and delivers nothing else. It takes no approval that is older than 15 minutes.</p>
+  <p class="kh-small kh-muted">Your passkey signs a list with the code inside each set of corners, one for each delivery. Each machine looks for its own in there, and delivers nothing else. It takes no approval that is older than 15 minutes.</p>
   <section id="again-terms" aria-labelledby="again-signs-h" hidden>
     <h2 id="again-signs-h" class="kh-eyebrow">What your passkey signs</h2>
     <dl class="kh-facts kh-small" id="again-terms-list"></dl>

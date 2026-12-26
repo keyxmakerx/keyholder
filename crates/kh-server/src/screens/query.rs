@@ -155,7 +155,6 @@ fn loan_row(r: &sqlx::sqlite::SqliteRow) -> Result<LoanRow, sqlx::Error> {
     })
 }
 
-/// Loans not ended, soonest to expire first.
 /// How many keys the vault holds.
 pub async fn key_count(pool: &SqlitePool) -> AppResult<i64> {
     Ok(
@@ -165,6 +164,7 @@ pub async fn key_count(pool: &SqlitePool) -> AppResult<i64> {
     )
 }
 
+/// Loans not ended, soonest to expire first.
 pub async fn open_loans(pool: &SqlitePool) -> AppResult<Vec<LoanRow>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {LOAN_COLS} FROM loans l

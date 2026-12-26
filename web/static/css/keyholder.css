@@ -485,7 +485,7 @@ h3.kh-eyebrow, legend.kh-eyebrow { font-size: var(--kh-t-md); }
   display: flex; flex-direction: column; gap: var(--kh-s2);
 }
 .kh-term label { font-size: var(--kh-t-sm); color: var(--kh-muted); }
-.kh-term__val { display: flex; align-items: baseline; gap: var(--kh-s2); }
+.kh-term__val { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--kh-s2); }
 .kh-term__val input[type="number"] {
   width: 3.2ch; min-height: 0; padding: 0; border-radius: 0; border: 0; border-bottom: 2px solid var(--kh-line-firm);
   background: transparent; color: var(--kh-ink);
@@ -496,7 +496,7 @@ h3.kh-eyebrow, legend.kh-eyebrow { font-size: var(--kh-t-md); }
 .kh-term__val input::-webkit-inner-spin-button,
 .kh-term__val input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .kh-term__val input[type="number"]:focus-visible { outline-offset: 4px; border-bottom-color: var(--kh-ink); }
-.kh-term__val span { color: var(--kh-ink); font-weight: 600; }
+.kh-term__val span { white-space: nowrap; color: var(--kh-ink); font-weight: 600; }
 .kh-ceiling {
   display: flex; align-items: center; gap: var(--kh-s2);
   font-size: var(--kh-t-sm); color: var(--kh-muted);
@@ -797,26 +797,56 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-h3 { font-size: var(--kh-t-lg); }
 
 /*
- * Request page layout. Phone: one column in reading order (facts, terms,
- * claim, decision). Desktop: the facts on the left, and the terms, claim and
- * decision in a narrower column on the right that stays in view, so nothing is
- * stretched to the full width and the whole request fits on one screen.
+ * A question page. Phone: one column in reading order: what to look out for,
+ * what the passkey signs, the claim, the decision. Computer: what is signed on the
+ * left, and the rest on the right, with the decision level with the end of what
+ * is signed. It never stays in view on its own, so Approve comes after the facts.
  */
-.kh-req { max-width: 560px; gap: var(--kh-s5); }
+.kh-req { max-width: 600px; gap: var(--kh-s5); }
 .kh-req-grid { display: flex; flex-direction: column; gap: var(--kh-s5); }
 .kh-req-facts, .kh-req-side { display: flex; flex-direction: column; gap: var(--kh-s5); }
 @media (min-width: 960px) {
-  .kh-req { max-width: 1080px; }
+  .kh-req { max-width: 1120px; }
   .kh-req-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 1fr);
+    grid-template-columns: minmax(0, 1.4fr) minmax(340px, 1fr);
     gap: var(--kh-s6);
-    align-items: start;
   }
-  .kh-req-side { position: sticky; top: var(--kh-s5); }
+  .kh-req-side > .kh-decide { margin-top: auto; }
   .kh-req .kh-key { font-size: var(--kh-t-xl); }
   .kh-req .kh-decide__row { grid-template-columns: 1fr 1.6fr; }
 }
+
+/*
+ * Corner marks: exactly what the passkey signs, and nothing that it doesn't. A
+ * border cut down to its four corners.
+ */
+.kh-signed {
+  position: relative;
+  padding: var(--kh-s5);
+  background: var(--kh-surface);
+  display: flex; flex-direction: column; gap: var(--kh-s4);
+}
+@media (max-width: 560px) { .kh-signed { padding: var(--kh-s4); } }
+.kh-signed::after {
+  --a: 20px;
+  --b: calc(100% - 20px);
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  border: 2px solid var(--kh-ink);
+  clip-path: polygon(
+    0 0, var(--a) 0, var(--a) var(--a), 0 var(--a),
+    0 var(--b), var(--a) var(--b), var(--a) 100%, 0 100%, 0 0,
+    var(--b) 0, 100% 0, 100% var(--a), var(--b) var(--a), var(--b) 0, 100% 0,
+    100% var(--b), var(--b) var(--b), var(--b) 100%, 100% 100%, 100% 0, 0 0
+  );
+}
+.kh-look > .kh-flag { align-content: start; }
+.kh-look { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--kh-s3); }
+.kh-also .kh-facts { grid-template-columns: minmax(5em, 11em) minmax(60%, 1fr); }
+.kh-also .kh-facts dt, .kh-also .kh-facts dd { padding: var(--kh-s2) 0; border: 0; }
+.kh-also .kh-facts dt { padding-right: var(--kh-s3); }
+.kh-also { display: flex; flex-direction: column; gap: var(--kh-s2); padding-top: var(--kh-s4); border-top: 1px solid var(--kh-line); }
+.kh-term__val .kh-term__long[type="number"] { width: 4.6ch; }
 
 /* Service guide: numbered steps for making a credential at a service. */
 .kh-guide { list-style: none; margin: 0; padding: 0; counter-reset: g; display: flex; flex-direction: column; }

@@ -140,17 +140,17 @@ async fn the_screens_from_request_to_shut_down() {
     let list = page(&mut owner, "/requests").await;
     at(&list, "CI bot asks for");
 
-    // The card: what Keyholder knows and its flags first, then the terms beside the ceiling,
+    // The card: the flags first, then what the passkey signs, with the terms beside the ceiling,
     // then the agent's reason labelled as its claim, then Approve.
     let card = page(&mut owner, &format!("/requests/{rid}")).await;
-    let facts = at(&card, "What Keyholder knows");
+    let facts = at(&card, r#"class="kh-signed""#);
     let flag = at(&card, "Asks for a key that does not exist yet.");
     let terms = at(&card, r#"id="terms-h""#);
     let ceiling = at(&card, "ceiling 1 h");
     let claim = at(&card, "This is its claim");
     let reason = at(&card, REASON);
     let approve = at(&card, "Approve with passkey");
-    assert!(facts < flag && flag < terms && terms < ceiling && ceiling < claim);
+    assert!(flag < facts && facts < terms && terms < ceiling && ceiling < claim);
     assert!(claim < reason && reason < approve);
     at(&card, r#"max="3" value="3""#);
     at(&card, r#"id="card-terms""#);
@@ -922,7 +922,8 @@ async fn a_key_is_lent_only_once_its_owner_says_where_it_may_be_sent() {
     at(&card, "192.0.2.10:8443");
     at(&card, "One request, which is one vault read.");
     at(&card, "after 300 requests in an hour, or 20");
-    assert!(facts < at(&card, "It can change things there"));
+    let flag = at(&card, "It can change things there");
+    assert!(flag < facts && facts < at(&card, "Approve with passkey"));
     assert!(!card.contains(r#"id="blocked""#));
     let a = owner.approve(&rid, 600, 2).await.unwrap();
     let loan = a["loan"].as_str().unwrap().to_owned();
