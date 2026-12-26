@@ -40,6 +40,7 @@
           {% if k.replace %}
           <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/replace">Replace value<span class="kh-visually-hidden"> of {{ k.name }}</span></a>
           {% endif %}
+          <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/folder">Move<span class="kh-visually-hidden"> {{ k.name }} to another folder</span></a>
         </div>
       </li>
       {% endfor %}

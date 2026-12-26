@@ -7,10 +7,10 @@
 <meta name="csrf-token" content="{{ c.csrf }}">
 <meta name="referrer" content="same-origin">
 <title>{{ c.title }} · Keyholder</title>
-<link rel="stylesheet" href="/static/css/keyholder.css">
-<script src="/static/js/theme.js" defer></script>
-<script src="/static/js/webauthn.js" defer></script>
-<script src="/static/js/pages.js" defer></script>
+<link rel="stylesheet" href="/static/css/keyholder.css?v={{ crate::web::assets::version() }}">
+<script src="/static/js/theme.js?v={{ crate::web::assets::version() }}" defer></script>
+<script src="/static/js/webauthn.js?v={{ crate::web::assets::version() }}" defer></script>
+<script src="/static/js/pages.js?v={{ crate::web::assets::version() }}" defer></script>
 </head>
 <body data-page="{{ c.page }}"{% if c.signed_in %} class="kh-signed-in"{% endif %}>
 <a class="kh-skip" href="#main">Skip to content</a>

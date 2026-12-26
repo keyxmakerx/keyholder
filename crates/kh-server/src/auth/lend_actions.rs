@@ -13,7 +13,7 @@ use kh_core::ceiling::Ceiling;
 use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, RequestId};
 use kh_core::model::{ExposureTier, Terms};
-use kh_lend::{ApprovalInput, LendError, NewKeyInput, ProofId, ValueSource};
+use kh_lend::{ApprovalInput, KeyFolder, LendError, NewKeyInput, ProofId, ValueSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row as _, SqliteConnection};
@@ -863,6 +863,88 @@ impl StepUpAction for KeyDestination {
                 .await
                 .map_err(app_error)?;
             Ok(json!({ "key": key.to_string() }))
+        })
+    }
+}
+
+/// Move a key to another folder, an existing or a new one. An AI may be allowed to ask for all that is in a folder, so
+/// this can widen what an AI may ask for. The signed terms name the AIs that gain or lose the key, and the loans that end.
+#[derive(Debug)]
+pub struct KeyMove;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveBody {
+    /// An id, `new` for a new folder, or empty for none.
+    folder: String,
+    #[serde(default)]
+    new_folder: String,
+}
+
+fn move_input(input: &Value) -> AppResult<KeyFolder> {
+    let b: MoveBody =
+        serde_json::from_value(input.clone()).map_err(|_| AppError::bad("Choose a folder."))?;
+    crate::screens::keys::folder_choice(&b.folder, &b.new_folder).map_err(AppError::bad)
+}
+
+impl StepUpAction for KeyMove {
+    fn name(&self) -> &'static str {
+        kh_lend::MOVE_ACTION
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .as_deref()
+            .and_then(|s| KeyId::parse(s).ok())
+            .ok_or_else(|| AppError::bad("Which key?"))?;
+        move_input(&input)?;
+        Ok((Some(id.to_string()), input))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let to = move_input(&ctx.input)?;
+            l.move_fields(conn, key_id(ctx)?, &to)
+                .await
+                .map_err(app_error)
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let l = lending(ctx)?;
+            let to = move_input(&ctx.input)?;
+            let proof = ProofId::new(proof_id).map_err(app_error)?;
+            let key = key_id(ctx)?;
+            let ended = l
+                .move_key_in(tx, key, ctx.person, &to, &proof)
+                .await
+                .map_err(app_error)?;
+            Ok(json!({ "key": key.to_string(), "ended": ended }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _value: Option<Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let ended: Vec<LoanId> = serde_json::from_value(reply["ended"].clone())
+                .map_err(|e| AppError::Internal(e.into()))?;
+            lending(ctx)?.moved(&ended).await.map_err(app_error)?;
+            Ok(reply)
         })
     }
 }

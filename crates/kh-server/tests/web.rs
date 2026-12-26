@@ -291,7 +291,11 @@ async fn pages_carry_strict_headers() {
         "/static/js/pages.js",
     ] {
         assert_eq!(b.get(path).await.status, StatusCode::OK, "{path}");
-        assert!(resp.body.contains(path), "{path} is not linked");
+        // With the version, so that a browser doesn't keep the file of the version before an update.
+        assert!(
+            resp.body.contains(&format!("{path}?v=")),
+            "{path} is not linked"
+        );
     }
     // The fonts the stylesheet names are compiled in (assets.rs), so a missing one fails the build.
     assert_eq!(

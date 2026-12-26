@@ -65,6 +65,7 @@ pub fn routes() -> Router<AppState> {
         .route("/loans/{id}/retry", post(now::invite_retry))
         .route("/keys/new", get(keys::new_form))
         .route("/keys/{id}/replace", get(keys::replace_page))
+        .route("/keys/{id}/folder", get(keys::move_page))
         .route(
             "/keys/{id}/deliveries",
             get(renewals::show).post(renewals::ask),

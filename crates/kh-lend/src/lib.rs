@@ -55,7 +55,7 @@ pub use folder::{
     FOLDER_APPROVE_ACTION, FolderAsk, FolderLoan, FolderLoanState, FolderOrder, FolderRefusal,
     FolderReport, FolderView,
 };
-pub use keys::{AddKey, DESTINATION_ACTION, REPLACE_ACTION};
+pub use keys::{AddKey, DESTINATION_ACTION, KeyFolder, MOVE_ACTION, REPLACE_ACTION};
 pub use recording::{Recorded, recorded};
 pub use requests::{CANARY_PAUSE, DECLINE_PAUSE, FLOOD_PAUSE, KeyRequest, NewKeyRequest};
 pub use restored::{Ended, RESTORED_PAUSE, end_everything_in};

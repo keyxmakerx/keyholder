@@ -152,6 +152,13 @@ read since rotation, and `key.value_replaced` records the step-up. If the vault 
 replaces the old bare "Mark rotated" button: marking a key rotated without its new value would leave a dead
 value in the vault.
 
+**Folders.** The folder list on "Add a key" has "New folder", which makes the folder in the same transaction as the key
+(`folder.created`). **Move** (`GET /keys/{id}/folder`) is the `key.move` step-up, because a ceiling can allow a whole
+folder, so a move changes which AIs may ask for the key. The terms name both folders, the AIs that gain or lose the key,
+and the loans that end. If any of that changes before the finish, nothing moves. A loan ends if the ceiling of its AI
+doesn't allow the key in the new place, and a request that waits then can't be approved. Deliveries go by the rules of
+their machine, so a move doesn't change them. `key.moved` records it. Folder names are unique, whatever their case.
+
 Neither value is stored in the database, an event or a log; `kh-noleak` plants both, including the attempts
 the vault refused, and the real-vault scenario checks the vault's audit log after a replacement.
 

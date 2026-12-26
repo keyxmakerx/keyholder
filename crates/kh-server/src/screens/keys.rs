@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use kh_core::id::{FolderId, KeyId};
 use kh_core::model::{ExposureTier, KeyKind};
-use kh_lend::{AddKey, LendError};
+use kh_lend::{AddKey, KeyFolder, LendError};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
@@ -57,6 +57,9 @@ struct KeysPage {
     groups: Vec<Group>,
 }
 
+/// The heading of the keys in no folder. No folder can have this name.
+const NO_FOLDER: &str = "No folder";
+
 fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -75,7 +78,7 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
     let mut groups: Vec<Group> = Vec::new();
     let mut conn = app.store.pool().acquire().await?;
     for k in &keys {
-        let folder = k.folder.clone().unwrap_or_else(|| "No folder".into());
+        let folder = k.folder.clone().unwrap_or_else(|| NO_FOLDER.into());
         if groups.last().is_none_or(|g| g.name != folder) {
             groups.push(Group {
                 name: folder,
@@ -139,6 +142,21 @@ pub async fn list(State(app): State<AppState>, s: Session) -> AppResult<Response
             g.keys.push(view);
         }
     }
+    // A folder with no key in it, so that a new or emptied one can be found.
+    for f in query::folders(app.store.pool()).await? {
+        if !groups.iter().any(|g| g.name == f.name) {
+            let before = |g: &Group| g.name < f.name && g.name != NO_FOLDER;
+            let at = groups.iter().take_while(|g| before(g)).count();
+            groups.insert(
+                at,
+                Group {
+                    name: f.name,
+                    count: String::new(),
+                    keys: Vec::new(),
+                },
+            );
+        }
+    }
     let folders = groups.len();
     for g in &mut groups {
         g.count = count(g.keys.len(), "key", "keys");
@@ -196,6 +214,7 @@ struct NewKeyPage {
     admin: bool,
     generated: bool,
     folders: Vec<FolderOpt>,
+    new_folder: Option<String>,
     kinds: Vec<KindOpt>,
     /// Keep the key without saying where it may be sent. No agent can use it until then.
     store_only: bool,
@@ -211,6 +230,8 @@ pub struct NewKeyForm {
     name: String,
     #[serde(default)]
     folder: String,
+    #[serde(default)]
+    new_folder: String,
     #[serde(default)]
     kind: String,
     #[serde(default)]
@@ -241,6 +262,18 @@ impl std::fmt::Debug for NewKeyForm {
     }
 }
 
+/// The folder that a form chose: an id, `new` with a name, or nothing.
+pub(crate) fn folder_choice(folder: &str, new: &str) -> Result<KeyFolder, &'static str> {
+    match folder {
+        "" => Ok(KeyFolder::None),
+        "new" if new.trim().is_empty() => Err("Give the new folder a name."),
+        "new" => Ok(KeyFolder::New(new.trim().to_owned())),
+        id => FolderId::parse(id)
+            .map(KeyFolder::In)
+            .map_err(|_| "Choose a folder."),
+    }
+}
+
 async fn new_key_page(
     app: &AppState,
     s: &Session,
@@ -265,6 +298,9 @@ async fn new_key_page(
                 name: f.name,
             })
             .collect(),
+        new_folder: form
+            .filter(|f| f.folder == "new")
+            .map(|f| f.new_folder.clone()),
         kinds: KINDS
             .iter()
             .map(|k| KindOpt {
@@ -351,15 +387,9 @@ pub async fn add(
         )
         .await;
     };
-    let folder = if f.folder.is_empty() {
-        None
-    } else {
-        match FolderId::parse(&f.folder) {
-            Ok(id) => Some(id),
-            Err(_) => {
-                return new_key_page(&app, &s, Some(&f), Some("Choose a folder.".into())).await;
-            }
-        }
+    let folder = match folder_choice(&f.folder, &f.new_folder) {
+        Ok(to) => to,
+        Err(m) => return new_key_page(&app, &s, Some(&f), Some(m.into())).await,
     };
     let decoy = f.lend == "decoy";
     // A decoy's value is always random, so a real one can't end up behind it.
@@ -470,6 +500,59 @@ pub async fn replace_page(
         rotated: k
             .rotated_ms
             .map_or_else(|| "never".into(), |t| fmt::ago(t, now)),
+        out_now: k.out_now,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "key_move.html")]
+struct MovePage {
+    c: Chrome,
+    id: String,
+    name: String,
+    folder: String,
+    in_folder: bool,
+    folders: Vec<FolderOpt>,
+    new_folder: Option<String>,
+    out_now: bool,
+}
+
+/// `GET /keys/{id}/folder`: put the key in another folder. The change itself is the `key.move` step-up.
+pub async fn move_page(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    if let Err(r) = person_or_redirect(&app, &s).await? {
+        return Ok(r);
+    }
+    let id = KeyId::parse(&id)
+        .map_err(|_| AppError::NotFound)?
+        .to_string();
+    let k = query::keys(app.store.pool())
+        .await?
+        .into_iter()
+        .find(|k| k.id == id)
+        .ok_or(AppError::NotFound)?;
+    // Folder names are unique, so the name says which one the key is in.
+    let folders = query::folders(app.store.pool())
+        .await?
+        .into_iter()
+        .filter(|f| k.folder.as_ref() != Some(&f.name))
+        .map(|f| FolderOpt {
+            id: f.id,
+            name: f.name,
+            selected: false,
+        })
+        .collect();
+    page(&MovePage {
+        c: chrome(&app, format!("Move {}", k.name), "key-move", &s).await?,
+        id: k.id,
+        name: k.name,
+        in_folder: k.folder.is_some(),
+        folder: k.folder.unwrap_or_else(|| NO_FOLDER.into()),
+        folders,
+        new_folder: None,
         out_now: k.out_now,
     })
 }

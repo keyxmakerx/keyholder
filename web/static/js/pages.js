@@ -348,9 +348,21 @@ document.addEventListener("DOMContentLoaded", () => {
         r.hidden = !words.every((w) => text[i].includes(w));
         if (!r.hidden) n += 1;
       });
-      for (const g of document.querySelectorAll("#keys [data-group]")) g.hidden = !g.querySelector("[data-find]:not([hidden])");
+      for (const g of document.querySelectorAll("#keys [data-group]")) g.hidden = words.length > 0 && !g.querySelector("[data-find]:not([hidden])");
       $("find-says").textContent = words.length ? `${n} of ${rows.length} keys` : "";
     });
+  }
+
+  // The name of a new folder shows only while "New folder" is chosen.
+  const folder = $("k-folder");
+  if (folder && $("k-new-folder")) {
+    const sync = () => {
+      const isNew = folder.value === "new";
+      $("k-new-folder-field").hidden = !isNew;
+      $("k-new-folder").required = isNew;
+    };
+    folder.addEventListener("change", sync);
+    sync();
   }
 
   if (page === "key-new") {
@@ -437,6 +449,23 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         await stepUp("loan.resume", btn.dataset.loan, {}, { box: "resume-terms", list: "resume-terms-list" });
         window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
+  }
+
+  if (page === "key-move") {
+    $("move").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      const btn = $("move-btn");
+      busy(btn, true);
+      try {
+        await stepUp("key.move", $("move").dataset.key, { folder: folder.value, new_folder: $("k-new-folder").value }, { box: "move-terms", list: "move-terms-list" });
+        window.location.assign("/keys");
       } catch (e) {
         KH.showError(e);
       } finally {

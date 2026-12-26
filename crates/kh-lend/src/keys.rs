@@ -7,9 +7,10 @@
 //! changes nothing. Values never enter the database, an event or a log.
 
 use kh_core::broker::Destination;
+use kh_core::ceiling::Ceiling;
 use kh_core::event::Actor;
-use kh_core::id::{FolderId, KeyId, PersonId};
-use kh_core::model::{ExposureTier, KeyKind};
+use kh_core::id::{FolderId, KeyId, LoanId, PersonId};
+use kh_core::model::{ExposureTier, KeyKind, LoanEnd};
 use kh_core::text::{AiText, TextField};
 use kh_store::WriteTx;
 use kh_store::rows::{self, NewKey};
@@ -21,6 +22,7 @@ use crate::approve::{
     ProofId, add_destination, check_destination, check_proof, destination_fields,
 };
 use crate::error::LendError;
+use crate::takeback::end_in;
 use crate::{Backend, Lender, event, find_key, ulid};
 
 /// The step-up action that replaces a key's value.
@@ -29,13 +31,27 @@ pub const REPLACE_ACTION: &str = "key.replace_value";
 /// The step-up action that sets where a key may be sent.
 pub const DESTINATION_ACTION: &str = "key.destination";
 
+/// The step-up action that moves a key to another folder.
+pub const MOVE_ACTION: &str = "key.move";
+
+/// Where a key is put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFolder {
+    /// In no folder.
+    None,
+    /// In a folder that exists.
+    In(FolderId),
+    /// In a new folder with this name.
+    New(String),
+}
+
 /// A key a person adds from the Keys screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddKey {
     /// Its name, which agents ask for it by.
     pub name: String,
     /// Its folder.
-    pub folder: Option<FolderId>,
+    pub folder: KeyFolder,
     /// Its kind.
     pub kind: KeyKind,
     /// Its tier. A Brokered key needs a destination. An Exposed one is kept in the vault but no
@@ -78,6 +94,128 @@ fn check_value(kind: KeyKind, value: &str) -> Result<(), LendError> {
         }
     }
     Ok(())
+}
+
+/// Checks the name of a new folder.
+async fn check_folder_name(conn: &mut SqliteConnection, name: &str) -> Result<(), LendError> {
+    AiText::new(TextField::KeyRef, name)
+        .map_err(|_| LendError::BadInput("a folder name is 1 to 120 plain characters"))?;
+    if name.trim() != name || name.is_empty() {
+        return Err(LendError::BadInput(
+            "a folder name can't start or end with a space",
+        ));
+    }
+    // What the pages and the signed terms say for a key in no folder.
+    if ["none", "no folder"].contains(&name.to_lowercase().as_str()) {
+        return Err(LendError::BadInput("give the folder another name"));
+    }
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM folders")
+        .fetch_all(conn)
+        .await?;
+    if names
+        .iter()
+        .any(|n| n.to_lowercase() == name.to_lowercase())
+    {
+        return Err(LendError::BadInput(
+            "a folder with that name already exists",
+        ));
+    }
+    Ok(())
+}
+
+/// The folder's name, if it exists.
+async fn folder_name(conn: &mut SqliteConnection, id: FolderId) -> Result<String, LendError> {
+    sqlx::query_scalar("SELECT name FROM folders WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_optional(conn)
+        .await?
+        .ok_or(LendError::BadInput("no such folder"))
+}
+
+/// The folder to put a key in, made first if it is a new one.
+async fn folder_in(
+    tx: &mut WriteTx,
+    to: &KeyFolder,
+    by: PersonId,
+    now: i64,
+) -> Result<Option<FolderId>, LendError> {
+    match to {
+        KeyFolder::None => Ok(None),
+        KeyFolder::In(id) => folder_name(tx.conn(), *id).await.map(|_| Some(*id)),
+        KeyFolder::New(name) => {
+            check_folder_name(tx.conn(), name).await?;
+            let id = FolderId::from_ulid(ulid(now));
+            rows::insert_folder(tx.conn(), id, name, now).await?;
+            tx.append_event(
+                event("folder.created", Actor::Person(by))
+                    .subject(id)
+                    .with("name", name.as_str()),
+            )
+            .await?;
+            Ok(Some(id))
+        }
+    }
+}
+
+/// What a move does to the AIs.
+#[derive(Default)]
+struct Shift {
+    /// The names of those that may ask for the key only after it.
+    gain: Vec<String>,
+    /// The names of those that may ask for it only before.
+    lose: Vec<String>,
+    /// The open loans of the key to an AI that may not ask for it after.
+    ends: Vec<(LoanId, String)>,
+}
+
+async fn shift(
+    conn: &mut SqliteConnection,
+    key: KeyId,
+    from: Option<FolderId>,
+    to: Option<FolderId>,
+) -> Result<Shift, LendError> {
+    let rows = sqlx::query("SELECT id, name, ceiling FROM identities WHERE id <> ? ORDER BY name")
+        .bind(kh_store::DELIVERIES_IDENTITY)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut out = Shift::default();
+    for r in rows {
+        let ceiling: Ceiling = serde_json::from_str(&r.try_get::<String, _>("ceiling")?)
+            .map_err(|_| LendError::Store(kh_store::StoreError::Corrupt("ceiling")))?;
+        let may = |folder| ceiling.scope.allows(key, folder);
+        let name: String = r.try_get("name")?;
+        if may(to) {
+            if !may(from) {
+                out.gain.push(name);
+            }
+            continue;
+        }
+        let loans: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM loans WHERE key_id = ? AND identity_id = ? AND state <> 'ended' ORDER BY id",
+        )
+        .bind(key.to_string())
+        .bind(r.try_get::<String, _>("id")?)
+        .fetch_all(&mut *conn)
+        .await?;
+        for l in loans {
+            let id = LoanId::parse(&l)
+                .map_err(|_| LendError::Store(kh_store::StoreError::Corrupt("loan id")))?;
+            out.ends.push((id, name.clone()));
+        }
+        if may(from) {
+            out.lose.push(name);
+        }
+    }
+    Ok(out)
+}
+
+/// Names as one signed field.
+fn listed(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    }
 }
 
 /// The key's facts a replacement is signed over, read on `conn`. Refused for a deleted key or
@@ -163,23 +301,14 @@ impl<B: Backend> Lender<B> {
         if taken {
             return Err(LendError::BadInput("a key with that name already exists"));
         }
-        if let Some(f) = k.folder {
-            let found: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM folders WHERE id = ?)")
-                    .bind(f.to_string())
-                    .fetch_one(tx.conn())
-                    .await?;
-            if !found {
-                return Err(LendError::BadInput("no such folder"));
-            }
-        }
+        let folder = folder_in(&mut tx, &k.folder, by, now).await?;
         let id = KeyId::from_ulid(ulid(now));
         rows::insert_key(
             tx.conn(),
             &NewKey {
                 id,
                 name: &k.name,
-                folder: k.folder,
+                folder,
                 kind: k.kind,
                 tier: k.tier,
                 description: &k.description,
@@ -346,6 +475,123 @@ impl<B: Backend> Lender<B> {
             .execute(tx.conn())
             .await?;
         add_destination(tx, key, to, by, Some(proof), self.now()).await?;
+        Ok(())
+    }
+
+    /// The fields a passkey signs to move `key` to another folder, built from the records on
+    /// `conn`. They name the AIs that may ask for the key only after the move or only before it,
+    /// and the loans that it ends.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::NotFound`]; [`LendError::BadInput`] if there is no such folder, the key is
+    /// in it already, or the name of a new one is not allowed.
+    pub async fn move_fields(
+        &self,
+        conn: &mut SqliteConnection,
+        key: KeyId,
+        to: &KeyFolder,
+    ) -> Result<Vec<(&'static str, String)>, LendError> {
+        self.move_terms(conn, key, to).await.map(|(f, _)| f)
+    }
+
+    /// [`Lender::move_fields`], and the loans that the move ends.
+    async fn move_terms(
+        &self,
+        conn: &mut SqliteConnection,
+        key: KeyId,
+        to: &KeyFolder,
+    ) -> Result<(Vec<(&'static str, String)>, Vec<LoanId>), LendError> {
+        let k = find_key(conn, &key.to_string())
+            .await?
+            .ok_or(LendError::NotFound)?;
+        let none = || "none".to_owned();
+        let (was, was_id) = match k.facts.folder {
+            Some(f) => (folder_name(conn, f).await?, f.to_string()),
+            None => (none(), none()),
+        };
+        let (folder, id, f) = match to {
+            KeyFolder::None => (none(), none(), None),
+            KeyFolder::In(f) => (folder_name(conn, *f).await?, f.to_string(), Some(*f)),
+            KeyFolder::New(name) => {
+                check_folder_name(conn, name).await?;
+                (name.clone(), "new".to_owned(), None)
+            }
+        };
+        if id == was_id {
+            return Err(LendError::BadInput("the key is there already"));
+        }
+        let s = shift(conn, key, k.facts.folder, f).await?;
+        let ends: Vec<String> = s
+            .ends
+            .iter()
+            .map(|(l, who)| format!("{l} of {who}"))
+            .collect();
+        let fields = vec![
+            ("key", key.to_string()),
+            ("key_name", k.name),
+            ("from_folder", was),
+            ("from_folder_id", was_id),
+            ("to_folder", folder),
+            ("to_folder_id", id),
+            ("who_gains_it", listed(&s.gain)),
+            ("who_loses_it", listed(&s.lose)),
+            ("loans_that_end", listed(&ends)),
+        ];
+        Ok((fields, s.ends.into_iter().map(|(l, _)| l).collect()))
+    }
+
+    /// Moves `key` to another folder, inside the step-up's finish transaction, and ends the loans
+    /// of the AIs that may not ask for it there. Returns those. Call [`Lender::moved`] with them
+    /// after the commit.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::TermsChanged`] unless `proof` is a stored step-up by `by` whose terms are the
+    /// fields rebuilt now; and as [`Lender::move_fields`].
+    pub async fn move_key_in(
+        &self,
+        tx: &mut WriteTx,
+        key: KeyId,
+        by: PersonId,
+        to: &KeyFolder,
+        proof: &ProofId,
+    ) -> Result<Vec<LoanId>, LendError> {
+        let (fields, ends) = self.move_terms(tx.conn(), key, to).await?;
+        check_proof(tx.conn(), proof, MOVE_ACTION, &key.to_string(), by, &fields).await?;
+        let now = self.now();
+        let folder = folder_in(tx, to, by, now).await?;
+        sqlx::query("UPDATE keys SET folder_id = ? WHERE id = ?")
+            .bind(folder.map(|f| f.to_string()))
+            .bind(key.to_string())
+            .execute(tx.conn())
+            .await?;
+        let id = folder.map_or_else(|| "none".to_owned(), |f| f.to_string());
+        let mut ev = event("key.moved", Actor::Person(by)).subject(key);
+        for (k, v) in fields.iter().filter(|(k, _)| k.contains("folder")) {
+            ev = ev.with(k, if *k == "to_folder_id" { &id } else { v }.as_str());
+        }
+        tx.append_event(ev.with("step_up", proof.as_str())).await?;
+        for l in &ends {
+            end_in(tx, *l, LoanEnd::TakenBack, Actor::Person(by), now).await?;
+        }
+        Ok(ends)
+    }
+
+    /// After a move that ended `loans`: deletes their token files and revokes them. What fails
+    /// stays queued.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn moved(&self, loans: &[LoanId]) -> Result<(), LendError> {
+        for l in loans {
+            let _ = self.backend().delete_token(*l);
+        }
+        if !loans.is_empty() {
+            self.inner.decided.notify_waiters();
+            self.drain_revocations().await?;
+        }
         Ok(())
     }
 }
