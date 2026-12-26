@@ -130,6 +130,15 @@ pub enum LendError {
     /// The loan already has its "didn't work" report.
     #[error("this loan was already reported")]
     AlreadyReported,
+    /// The access that the AI says something about isn't over.
+    #[error("that access isn't over yet; say what it was for when it is")]
+    NotOver,
+    /// It ended too long ago.
+    #[error("that access ended over an hour ago, so nothing more can be said about it")]
+    TooLate,
+    /// The AI already said what it was for.
+    #[error("you already said what that access was for")]
+    AlreadySaid,
     /// A retry named a request with no open retry invitation for this identity.
     #[error("no retry was invited for that request, or the invitation has expired or been used")]
     RetryNotInvited,
@@ -200,6 +209,9 @@ impl LendError {
             Self::RequestDecided => "request_decided",
             Self::LoanEnded => "loan_ended",
             Self::AlreadyReported => "already_reported",
+            Self::NotOver => "not_over",
+            Self::TooLate => "too_late",
+            Self::AlreadySaid => "already_said",
             Self::RetryNotInvited => "retry_not_invited",
             Self::NoUsableLoan => "no_usable_loan",
             Self::LoanNotUsable => "loan_not_usable",
@@ -229,6 +241,9 @@ impl LendError {
             Self::RequestDecided
             | Self::LoanEnded
             | Self::AlreadyReported
+            | Self::NotOver
+            | Self::TooLate
+            | Self::AlreadySaid
             | Self::RetryNotInvited
             | Self::NoUsableLoan
             | Self::NoDestination

@@ -15,6 +15,7 @@ use serde::Deserialize;
 use super::destination::{DestinationForm, address_warnings, brokerable};
 use super::now::Ask;
 use super::query::{self, FolderRow, RequestCard};
+use super::said::{self, SaidView};
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
 use super::{folders, root_query, visits};
 use crate::auth::lend_actions::app_error;
@@ -175,6 +176,7 @@ struct CardPage {
     asked: String,
     pending: bool,
     outcome: Option<String>,
+    said: Option<SaidView>,
     title: String,
     tier: Tier,
     tier_note: &'static str,
@@ -433,6 +435,15 @@ pub async fn card(
         o
     });
 
+    let loan: Option<String> = sqlx::query_scalar("SELECT id FROM loans WHERE request_id = ?")
+        .bind(r.id.to_string())
+        .fetch_optional(pool)
+        .await?;
+    let said = match loan {
+        Some(l) => said::of(pool, &l, now).await?,
+        None => None,
+    };
+
     // What approving would sign, so only while it can still be approved.
     let destination = match &card.key {
         Some(k) if pending => {
@@ -641,6 +652,7 @@ pub async fn card(
         asked,
         pending,
         outcome,
+        said,
         title,
         tier_note: tier_note(tier),
         tier: tier.into(),

@@ -69,7 +69,7 @@
             }
           }
         },
-        "description": "The thing exists but is not in a state that allows this. Codes:\n`request_decided` (cancel of a decided request; `request` holds it),\n`loan_ended` (return of an ended loan, or a report on a loan that ended over an hour ago; `loan` holds it),\n`already_reported` (a second report on the same loan; `loan` holds it),\n`retry_not_invited` (a `retry_of` with no open invitation for this identity),\n`no_usable_loan` (a read naming a key with no active loan with uses left),\n`recording_stopped` (a start on a machine that isn't known to record),\n`batch_out_of_order` (a summary whose number doesn't follow),\n`loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),\n`loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).\n"
+        "description": "The thing exists but is not in a state that allows this. Codes:\n`request_decided` (cancel of a decided request; `request` holds it),\n`loan_ended` (return of an ended loan, or a report on a loan that ended over an hour ago; `loan` holds it),\n`already_reported` (a second report on the same loan; `loan` holds it),\n`not_over`, `too_late`, `already_said` (what an access was for: it isn't over, it ended over an hour ago, or\nit was already said),\n`retry_not_invited` (a `retry_of` with no open invitation for this identity),\n`no_usable_loan` (a read naming a key with no active loan with uses left),\n`recording_stopped` (a start on a machine that isn't known to record),\n`batch_out_of_order` (a summary whose number doesn't follow),\n`loan_not_usable` (a read naming a loan that is issuing, ended or spent; `loan` holds it),\n`loan_paused` (a read on a paused loan, for example past the hourly read limit; `loan` holds it).\n"
       },
       "Forbidden": {
         "content": {
@@ -201,6 +201,10 @@
       }
     },
     "schemas": {
+      "AccessId": {
+        "pattern": "^[lgsx]_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "type": "string"
+      },
       "ActivityAnswer": {
         "additionalProperties": false,
         "properties": {
@@ -810,6 +814,9 @@
                   "request_decided",
                   "loan_ended",
                   "already_reported",
+                  "not_over",
+                  "too_late",
+                  "already_said",
                   "retry_not_invited",
                   "no_usable_loan",
                   "loan_not_usable",
@@ -1916,6 +1923,26 @@
         "pattern": "^x_[0-7][0-9a-hjkmnp-tv-z]{25}$",
         "type": "string"
       },
+      "SaidBody": {
+        "additionalProperties": false,
+        "properties": {
+          "points": {
+            "description": "Very short points, in the agent's words. One line each, the same rules as `reason`. Never a value.",
+            "items": {
+              "maxLength": 80,
+              "minLength": 3,
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "type": "object"
+      },
       "SignedProof": {
         "description": "One passkey signature and what it covers.",
         "properties": {
@@ -2275,13 +2302,49 @@
               "$ref": "#/components/schemas/Request"
             },
             "type": "array"
+          },
+          "say_what_for": {
+            "description": "Accesses that ended in the last hour and that the identity has said nothing about, newest first. Please\nanswer with `POST /api/v1/used/{id}`. A key that was never used or was reported as not working isn't here.\n",
+            "items": {
+              "properties": {
+                "ended_at": {
+                  "$ref": "#/components/schemas/Time"
+                },
+                "id": {
+                  "$ref": "#/components/schemas/AccessId"
+                },
+                "kind": {
+                  "enum": [
+                    "key",
+                    "folder",
+                    "visit",
+                    "root"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "description": "The key's name, the folder's path, the machine's name or the task's.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "name",
+                "ended_at"
+              ],
+              "type": "object"
+            },
+            "maxItems": 20,
+            "type": "array"
           }
         },
         "required": [
           "paused",
           "lending",
           "requests",
-          "loans"
+          "loans",
+          "say_what_for"
         ],
         "type": "object"
       },
@@ -2325,7 +2388,8 @@
               "command_line",
               "service",
               "access",
-              "note"
+              "note",
+              "point"
             ],
             "type": "string"
           },
@@ -4743,6 +4807,94 @@
         "summary": "The identity's open requests and loans",
         "tags": [
           "identity"
+        ]
+      }
+    },
+    "/api/v1/used/{id}": {
+      "parameters": [
+        {
+          "description": "A loan (`l_`), a folder (`g_`), a visit over SSH (`s_`) or a root run (`x_`).",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/AccessId"
+          }
+        }
+      ],
+      "post": {
+        "description": "Keyholder asks for this politely and nothing depends on it: not answering blocks nothing and raises no\nalert. The owner sees the points as the AI's claim, beside what was recorded, and they change nothing\nthere. `GET /api/v1/status` lists what can still be answered in `say_what_for`.\n\nOne answer for each access, from the identity that had it, within an hour of its end. Text that looks like\na password is removed before it is kept. Works while the identity is paused and while lending is halted.\n",
+        "operationId": "sayUsed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "points": [
+                  "Pushed release tag v0.4.1",
+                  "Checked the build status"
+                ]
+              },
+              "schema": {
+                "$ref": "#/components/schemas/SaidBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/AccessId"
+                    },
+                    "said": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "said"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "It was kept."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidText"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/LendingHalted"
+          }
+        },
+        "summary": "Say what an access was used for, once it is over",
+        "tags": [
+          "loans"
         ]
       }
     },

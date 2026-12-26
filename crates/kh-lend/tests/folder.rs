@@ -516,3 +516,30 @@ async fn a_waiting_machine_hears_at_once() {
     assert_eq!(r.unwrap().1, FolderOrder::End);
     assert!(begun.elapsed() < Duration::from_secs(2));
 }
+
+#[tokio::test]
+async fn the_ai_says_what_it_was_for_once_it_is_over() {
+    let w = World::new().await;
+    sqlx::query("UPDATE used_for_since SET at = 0")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    let points = ["Fixed the menu".to_owned()];
+    let said = async |id| {
+        let id = kh_lend::AccessId::Folder(id);
+        w.lender.say_used(w.bot, id, &points).await
+    };
+    let id = w.asked().await;
+    w.approve(id, 30).await.unwrap();
+    w.lender.folder_start(w.host, id).await.unwrap();
+    assert!(said(id).await.is_err(), "it never opened");
+    w.report(id, FolderReport::Opened).await;
+    assert!(said(id).await.is_err(), "it is still open");
+    w.report(id, ended("done")).await;
+    let open = w.lender.unsaid(w.bot).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!((&*open[0].kind, &open[0].id), ("folder", &id.to_string()));
+    said(id).await.unwrap();
+    assert!(w.lender.unsaid(w.bot).await.unwrap().is_empty());
+    assert_eq!(w.events("activity.said").await, 1);
+}

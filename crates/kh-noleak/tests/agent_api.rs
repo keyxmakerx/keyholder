@@ -369,6 +369,18 @@ async fn no_answer_to_an_agent_holds_a_stored_value() {
         .await;
     }
 
+    // What they were for: taken once, and refused the second time.
+    for _ in 0..2 {
+        d.call(
+            &agent,
+            "POST /api/v1/used/{id}",
+            Method::POST,
+            &format!("/api/v1/used/{api_loan}"),
+            Some(&json!({ "points": ["Read the backup list", "Compared two exports"] })),
+        )
+        .await;
+    }
+
     // Everything again after the loans ended, and the errors: unknown ids, routes and methods.
     for (op, method, path) in [
         (

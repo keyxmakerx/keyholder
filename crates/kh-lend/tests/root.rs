@@ -713,3 +713,29 @@ async fn refusals_at_the_machine_are_recorded_and_counted() {
     ));
     assert_eq!(w.events("root.refused").await, 1);
 }
+
+#[tokio::test]
+async fn the_ai_says_what_it_was_for_once_it_is_over() {
+    let w = World::new().await;
+    sqlx::query("UPDATE used_for_since SET at = 0")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    let points = ["Fixed the menu".to_owned()];
+    let said = async |id| {
+        let id = kh_lend::AccessId::Run(id);
+        w.lender.say_used(w.bot, id, &points).await
+    };
+    let id = w.asked().await;
+    w.approve(id).await.unwrap();
+    w.lender.root_start(w.host, id).await.unwrap();
+    assert!(said(id).await.is_err(), "it still runs");
+    let done = result(RootOutcome::Exited(0));
+    w.lender.root_finish(w.host, id, done).await.unwrap();
+    let open = w.lender.unsaid(w.bot).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!((&*open[0].kind, &open[0].id), ("root", &id.to_string()));
+    said(id).await.unwrap();
+    assert!(w.lender.unsaid(w.bot).await.unwrap().is_empty());
+    assert_eq!(w.events("activity.said").await, 1);
+}

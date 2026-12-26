@@ -16,6 +16,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 
+use super::said::{self, SaidView};
 use super::{chrome, fmt, folders, person_or_redirect, query, visits};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
@@ -621,6 +622,7 @@ struct Line {
     what: String,
     text: Option<String>,
     notes: String,
+    said: Option<SaidView>,
 }
 
 #[derive(Template)]
@@ -760,27 +762,26 @@ pub async fn show(
         format!("/identities/{id}/timeline?{}", q.finish())
     });
     let mut last_day = String::new();
-    let entries = all
-        .into_iter()
-        .map(|e| {
-            let d = fmt::date(e.at, offset);
-            let new = d != last_day;
-            last_day.clone_from(&d);
-            Line {
-                day: new.then_some(d),
-                clock: fmt::clock(e.at, offset),
-                kind: KINDS
-                    .iter()
-                    .find(|(v, _)| *v == e.kind)
-                    .map_or("", |(_, l)| l),
-                machine: e.machine,
-                link: e.link,
-                what: e.what,
-                text: e.text,
-                notes: e.notes.join(", "),
-            }
-        })
-        .collect();
+    let mut entries = Vec::with_capacity(all.len());
+    for e in all {
+        let d = fmt::date(e.at, offset);
+        let new = d != last_day;
+        last_day.clone_from(&d);
+        entries.push(Line {
+            said: said::of(pool, &e.key, now).await?,
+            day: new.then_some(d),
+            clock: fmt::clock(e.at, offset),
+            kind: KINDS
+                .iter()
+                .find(|(v, _)| *v == e.kind)
+                .map_or("", |(_, l)| l),
+            machine: e.machine,
+            link: e.link,
+            what: e.what,
+            text: e.text,
+            notes: e.notes.join(", "),
+        });
+    }
     let mut lines = Vec::new();
     let mut conn = pool.acquire().await?;
     for (h, name) in &hosts {
