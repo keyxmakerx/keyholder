@@ -187,6 +187,11 @@ the helper doesn't run, since the service may have to start again meanwhile.
 
 Without Keyholder, `sudo kh-hostd delivery end <id>|all` at the machine removes them.
 
+The helper also removes a value by itself when its file was moved, or when more users could read it than the rule says. While it
+runs it holds on to the file, so it empties the value wherever it went. If the folder was moved while the helper didn't run, it
+says that something is left, and names the folder's number in its journal. Once the owner has looked and removed the value,
+`kh-hostd delivery end <id>` counts it as gone. A new delivery of that rule waits until then.
+
 ## Keyholder's side
 
 | Thing | Names |

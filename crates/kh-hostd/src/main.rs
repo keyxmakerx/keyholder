@@ -31,6 +31,7 @@ Run these as root, at this machine:
   kh-hostd ssh close                    the same for all; the service does it when it stops
   kh-hostd delivery list
   kh-hostd delivery end <id>|all        remove a value that was delivered to a service, also without Keyholder
+  kh-hostd delivery close               remove what a crash left half written; the service does it when it stops
   kh-hostd recording resume             after records were lost, and you have looked
   kh-hostd doctor
   kh-hostd serve                        the service itself";
@@ -84,6 +85,7 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["ssh", "remove"] => c.ssh_release(&place.ssh()?, None)?,
         ["delivery", "list"] => c.delivery_list(&place)?,
         ["delivery", "end", which] => c.delivery_end(&place, which)?,
+        ["delivery", "close"] => c.delivery_close(&place)?,
         ["recording", "resume"] => c.recording_resume(&place)?,
         ["doctor"] => {
             if !c.doctor(&place)? {

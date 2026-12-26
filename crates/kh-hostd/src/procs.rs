@@ -20,6 +20,26 @@ pub fn read(pid: u32, file: &str) -> io::Result<Option<String>> {
     }
 }
 
+/// When a process started, in ticks since the boot. With its number, this tells it from a later one. Nothing if it has ended.
+///
+/// # Errors
+///
+/// It can't be read.
+pub fn started(pid: u32) -> io::Result<Option<u64>> {
+    let Some(stat) = read(pid, "stat")? else {
+        return Ok(None);
+    };
+    // The name comes before, in brackets, and may have any in it.
+    let after = stat.rsplit_once(')').map_or("", |(_, a)| a);
+    let ticks = after
+        .split_whitespace()
+        .nth(19)
+        .and_then(|n| n.parse().ok());
+    ticks
+        .map(Some)
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, format!("process {pid}: its stat")))
+}
+
 /// What a line of a process's `status` says, such as that of `Name:`.
 #[must_use]
 pub fn field<'a>(status: &'a str, name: &str) -> &'a str {
@@ -45,6 +65,8 @@ mod tests {
         let status = read(me, "status").unwrap().unwrap();
         assert_eq!(numbers(&status, "Pid:"), [me]);
         assert_eq!(field(&status, "Nothing:"), "");
+        assert!(started(me).unwrap() > started(1).unwrap());
+        assert_eq!(started(u32::MAX).unwrap(), None);
         // No process gets so high a number.
         assert_eq!(read(u32::MAX, "status").unwrap(), None);
         // This one is there, and can't be read as a file.

@@ -4,6 +4,7 @@
 //! told.
 
 pub mod keeper;
+mod place;
 mod shared;
 pub mod unit;
 

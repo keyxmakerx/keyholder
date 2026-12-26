@@ -3,10 +3,10 @@
 //! What is about to be written is on the disk first, so a crash in the middle is undone at the next start. A delivery stands
 //! also while the helper doesn't run or Keyholder can't be reached, because a service needs its value to start.
 
+use super::place::{self, Held, Lost, Placed, put};
 use super::{Around, Found, ReaderId, Refusal, Systemd, every_ai, no_systemd, unclear};
-use crate::account::{self, uid_of};
+use crate::account::{self, MOST_READ, ask_with, uid_of};
 use crate::folders::private;
-use crate::folders::walk::open_real;
 use crate::program::hex;
 use crate::recording::files::Files;
 use crate::recording::reads::Watched;
@@ -19,14 +19,13 @@ use kh_core::root::Section;
 use kh_core::root::delivery::{DELIVERY_VERSION, DeliveryDoc, DeliveryRule, Reader, Target};
 use kh_core::root::talk::Delivered;
 use kh_seal::{OneTimeKey, Purpose};
-use rustix::fs::{AtFlags, Gid, Mode, OFlags, Uid};
+use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::{self, DirBuilder, File};
-use std::io::{self, ErrorKind, Read as _, Write as _};
+use std::fs::{self, DirBuilder};
+use std::io::{self, ErrorKind, Read as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -47,13 +46,19 @@ struct Kept {
     /// The document's exact text.
     delivery: String,
     approval: Approval,
-    /// Whether it was written wholly. If not, a crash came in between.
-    written: bool,
+    /// What was written. If nothing is said of it, a crash came in between.
+    placed: Option<Placed>,
+    /// The owner was told that nobody knows where the value is, and has to look.
+    #[serde(default)]
+    lost: bool,
 }
 
 #[derive(Debug, Clone)]
 struct Stands {
     doc: DeliveryDoc,
+    /// The value's file, once it was written.
+    held: Option<Arc<Held>>,
+    placed: Option<Placed>,
     /// Why it must go.
     stop: Option<String>,
     not_before: u64,
@@ -68,6 +73,8 @@ impl Stands {
     fn new(doc: DeliveryDoc) -> Self {
         Self {
             doc,
+            held: None,
+            placed: None,
             stop: None,
             not_before: 0,
             checked: 0,
@@ -148,25 +155,9 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes a value. No link on the way is followed, since a delivery may have to go exactly because someone else can change
-/// a folder on the way by now.
-fn remove_value(path: &Path) -> io::Result<()> {
-    let bad = || io::Error::from(ErrorKind::InvalidInput);
-    let (Some(dir), Some(name)) = (path.parent().and_then(Path::to_str), path.file_name()) else {
-        return Err(bad());
-    };
-    let dir = match open_real(dir) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        d => d?,
-    };
-    gone_is_fine(rustix::fs::unlinkat(&dir, name, AtFlags::empty()).map_err(io::Error::from))?;
-    let dir = rustix::fs::openat(
-        &dir,
-        ".",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    File::from(dir).sync_all()
+/// What a delivery's file is called until it is whole. After a crash, this says whose it is.
+fn part(id: DeliveryId) -> String {
+    format!(".keyholder-{id}")
 }
 
 /// Every delivery that stands, as its file has it.
@@ -195,12 +186,12 @@ pub fn ours(records: &Path, systemd: &Systemd, name: &str) -> io::Result<Vec<Str
         .collect())
 }
 
-fn all_kept(records: &Path) -> io::Result<Vec<(DeliveryDoc, bool)>> {
+fn all_kept(records: &Path) -> io::Result<Vec<(DeliveryDoc, Option<Placed>)>> {
     let mut all = Vec::new();
     for id in list(records, "delivery")? {
         if let Some(k) = read::<Kept>(&file(records, id, "delivery"))? {
             let doc = DeliveryDoc::parse(&k.delivery).map_err(io::Error::other)?;
-            all.push((doc, k.written));
+            all.push((doc, k.placed));
         }
     }
     Ok(all)
@@ -213,61 +204,6 @@ fn all_kept(records: &Path) -> io::Result<Vec<(DeliveryDoc, bool)>> {
 /// It can't be written.
 pub fn ask_to_remove(records: &Path, id: DeliveryId) -> io::Result<()> {
     write(&file(records, id, "stop"), &"console")
-}
-
-/// Writes a file whole or not at all, with its owner and rights from the start. The folder is opened with no link on the
-/// way, and nothing is ever written through a name that someone could swap.
-fn put(path: &Path, bytes: &[u8], owner: (u32, u32), mode: u32) -> io::Result<()> {
-    let bad = || io::Error::from(ErrorKind::InvalidInput);
-    let (dir, name) = (
-        path.parent().ok_or_else(bad)?,
-        path.file_name().ok_or_else(bad)?,
-    );
-    let dir = open_real(dir.to_str().ok_or_else(bad)?)?;
-    let tmp = format!(".keyholder-{}", hex(&random::<8>()?));
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut f = File::from(rustix::fs::openat(&dir, &tmp, flags, Mode::empty())?);
-    let r = || -> io::Result<()> {
-        f.write_all(bytes)?;
-        rustix::fs::fchown(
-            &f,
-            Some(Uid::from_raw(owner.0)),
-            Some(Gid::from_raw(owner.1)),
-        )?;
-        rustix::fs::fchmod(&f, Mode::from_raw_mode(mode))?;
-        f.sync_all()?;
-        rustix::fs::renameat(&dir, &tmp, &dir, name)?;
-        Ok(())
-    }();
-    if r.is_err() {
-        let _ = rustix::fs::unlinkat(&dir, &tmp, AtFlags::empty());
-    }
-    r?;
-    sync_dir(path.parent().ok_or_else(bad)?)
-}
-
-/// Lets `program` read `input`, and returns what it prints.
-fn pipe(program: &Path, args: &[&str], input: &[u8]) -> io::Result<Vec<u8>> {
-    let mut child = Command::new(program)
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .env("LC_ALL", "C")
-        .current_dir("/")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let sent = child
-        .stdin
-        .take()
-        .map_or(Ok(()), |mut to| to.write_all(input));
-    let out = child.wait_with_output()?;
-    sent?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(io::Error::other(format!("{} failed", program.display())));
-    }
-    Ok(out.stdout)
 }
 
 impl Systemd {
@@ -294,7 +230,9 @@ impl Systemd {
         doc: &DeliveryDoc,
         value: &[u8],
         reader: Option<ReaderId>,
+        done: &mut dyn FnMut(Held),
     ) -> Result<(), Refusal> {
+        let part = part(doc.id);
         let no =
             |e: io::Error| Refusal::new("cannot_write", format!("the value can't be written: {e}"));
         let at = self.kept(&doc.delivery, &doc.rule);
@@ -304,7 +242,7 @@ impl Systemd {
                 Some(ReaderId::Group(g)) => ((0, g), 0o440),
                 None => ((0, 0), 0o400),
             };
-            return put(&at, value, owner, mode).map_err(no);
+            return put(&at, &part, value, owner, mode).map(done).map_err(no);
         };
         if let Some(d) = self.credstore.parent() {
             DirBuilder::new()
@@ -320,13 +258,13 @@ impl Systemd {
                 let args = ["encrypt", name.as_str(), "-", "-"];
                 (
                     "LoadCredentialEncrypted",
-                    pipe(creds, &args, value).map_err(no)?,
+                    encrypt(creds, &args, value).map_err(no)?,
                 )
             }
             _ => ("LoadCredential", Vec::new()),
         };
         let bytes = if sealed.is_empty() { value } else { &sealed };
-        put(&at, bytes, (0, 0), 0o400).map_err(no)?;
+        done(put(&at, &part, bytes, (0, 0), 0o400).map_err(no)?);
         let text = format!(
             "# Written by kh-hostd for the delivery {}, which the owner approved. Take it back in Keyholder, or with\n\
              # kh-hostd delivery end {}\n[Service]\n{how}={name}:{}\n",
@@ -342,35 +280,71 @@ impl Systemd {
                 .create(d)
                 .map_err(no)?;
         }
-        put(&dropin, text.as_bytes(), (0, 0), 0o644).map_err(no)?;
+        put(&dropin, &part, text.as_bytes(), (0, 0), 0o644).map_err(no)?;
         self.reload()
     }
 
     /// Removes the value and the drop-in. A service that runs still knows the value.
-    fn clear(&self, name: &str, rule: &DeliveryRule) -> io::Result<()> {
-        let value = remove_value(&self.kept(name, rule));
+    fn clear(&self, doc: &DeliveryDoc, held: Option<&Held>) -> io::Result<()> {
+        let (name, rule, part) = (&doc.delivery, &doc.rule, part(doc.id));
+        let value = place::remove(&self.kept(name, rule), &part, held);
+        self.clear_dropin(name, rule, &part)?;
+        value
+    }
+
+    fn clear_dropin(&self, name: &str, rule: &DeliveryRule, part: &str) -> io::Result<()> {
         if matches!(rule.to, Target::File { .. }) {
-            return value;
+            return Ok(());
         }
         let dropin = self.dropin(name, rule);
         let had = dropin.symlink_metadata().is_ok();
         remove(&dropin)?;
+        place::remove_part(&dropin, part)?;
         if let Some(d) = dropin.parent() {
             // Only if nothing else is in it.
             let _ = fs::remove_dir(d);
         }
-        value?;
         if had {
             self.reload().map_err(|e| io::Error::other(e.message))?;
         }
         Ok(())
     }
 
-    /// Whether everything that a delivery put there still is.
-    fn is_there(&self, name: &str, rule: &DeliveryRule) -> bool {
-        let there = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_file());
-        there(&self.kept(name, rule))
-            && (matches!(rule.to, Target::File { .. }) || there(&self.dropin(name, rule)))
+    /// Removes what is left of a delivery whose place holds the value of another one.
+    fn clear_own(&self, doc: &DeliveryDoc, held: Option<&Held>) -> io::Result<()> {
+        let part = part(doc.id);
+        place::remove_part(&self.kept(&doc.delivery, &doc.rule), &part)?;
+        if matches!(doc.rule.to, Target::Credential { .. }) {
+            place::remove_part(&self.dropin(&doc.delivery, &doc.rule), &part)?;
+        }
+        held.map_or(Ok(()), Held::wipe)
+    }
+
+    /// Why what a delivery put there isn't as it was any more, if so.
+    fn check_place(&self, s: &Stands) -> Option<Refusal> {
+        let (name, rule) = (&s.doc.delivery, &s.doc.rule);
+        let Some(held) = &s.held else {
+            return Some(Refusal::new("gone", "the value isn't where it was"));
+        };
+        let dropin = self.dropin(name, rule);
+        if matches!(rule.to, Target::Credential { .. })
+            && !dropin.symlink_metadata().is_ok_and(|m| m.is_file())
+        {
+            return Some(Refusal::new("gone", "someone removed its drop-in"));
+        }
+        held.check(&self.kept(name, rule))
+            .unwrap_or_else(|e| Some(unclear(e)))
+    }
+}
+
+/// Encrypts a value for this machine.
+fn encrypt(program: &Path, args: &[&str], value: &[u8]) -> io::Result<Vec<u8>> {
+    let out = ask_with(program, args, value)?;
+    let whole = !out.stdout.is_empty() && out.stdout.len() < MOST_READ;
+    if out.status.success() && whole {
+        Ok(out.stdout)
+    } else {
+        Err(io::Error::other(format!("{} failed", program.display())))
     }
 }
 
@@ -424,16 +398,24 @@ impl Deliveries {
         }
         private(&records)?;
         let mut state = State::default();
-        for (doc, written) in all_kept(&records)? {
+        for (doc, placed) in all_kept(&records)? {
             // It was over, and the crash came before its file was gone. Its place may hold a newer value by now.
             if file(&records, doc.id, "ended").exists() {
                 remove(&file(&records, doc.id, "delivery"))?;
                 continue;
             }
             let mut s = Stands::new(doc);
-            if !written {
+            if let (Some(p), Some(systemd)) = (&placed, &systemd) {
+                let at = systemd.kept(&s.doc.delivery, &s.doc.rule);
+                match Held::find(&at, p) {
+                    Ok(h) => s.held = h.map(Arc::new),
+                    // It is tried again when it goes.
+                    Err(e) => eprintln!("kh-hostd: the delivery {}: {e}", s.doc.id),
+                }
+            } else if placed.is_none() {
                 s.stop = Some("helper_restarted".to_owned());
             }
+            s.placed = placed;
             state.stands.insert(s.doc.id, s);
         }
         let d = Self {
@@ -610,11 +592,28 @@ impl Deliveries {
             .map_err(unclear)?
             .map_err(|e| Refusal::new("approval_not_valid", e.to_string()))?;
         let systemd = self.systemd()?;
-        // One of a rule that changed goes first, since its value may lie elsewhere.
         for old in self.of_rule(&doc.delivery) {
-            if old.rule != doc.rule {
-                self.stop(old.id, "rules_changed");
-                self.end(old.id);
+            // One of a rule that changed goes first, since its value may lie elsewhere. The same if it was moved.
+            if old.doc.rule != doc.rule {
+                self.stop(old.doc.id, "rules_changed");
+            } else if let Some(e) = systemd.check_place(&old)
+                && e.rule != "cannot_look"
+            {
+                self.stop(old.doc.id, e.rule);
+            }
+            let stopped = |id| {
+                let s = unlocked(&self.state);
+                s.stands.get(&id).is_some_and(|s| s.stop.is_some())
+            };
+            if stopped(old.doc.id) {
+                self.end(old.doc.id);
+            }
+            // Its next try would remove the new value.
+            if stopped(old.doc.id) {
+                return Err(Refusal::new(
+                    "cannot_write",
+                    "the value from before can't be removed yet: see journalctl -u kh-hostd on the machine",
+                ));
             }
         }
         let found = self.look(trust, lent, &doc.delivery, &doc.rule)?;
@@ -647,7 +646,8 @@ impl Deliveries {
         let mut kept = Kept {
             delivery: text.clone(),
             approval,
-            written: false,
+            placed: None,
+            lost: false,
         };
         write(&self.file(doc.id, "delivery"), &kept).map_err(no)?;
         let olds = self.of_rule(&doc.delivery);
@@ -656,13 +656,18 @@ impl Deliveries {
             .insert(doc.id, Stands::new(doc.clone()));
         // Before anyone could read it.
         self.watch();
-        systemd.store(&doc, &value, found.reader)?;
-        kept.written = true;
+        systemd.store(&doc, &value, found.reader, &mut |held| {
+            kept.placed = Some(held.placed.clone());
+            if let Some(s) = unlocked(&self.state).stands.get_mut(&doc.id) {
+                s.placed.clone_from(&kept.placed);
+                s.held = Some(Arc::new(held));
+            }
+        })?;
         write(&self.file(doc.id, "delivery"), &kept).map_err(no)?;
-        // The old value was in the same place, so only its record is left.
+        // The old value was in the same place.
         for old in olds {
-            self.write_end(old.id, "replaced").map_err(no)?;
-            unlocked(&self.state).stands.remove(&old.id);
+            self.stop(old.doc.id, "replaced");
+            self.end(old.doc.id);
         }
         self.watch();
         if !doc.rule.restart {
@@ -684,12 +689,12 @@ impl Deliveries {
         }
     }
 
-    fn of_rule(&self, name: &str) -> Vec<DeliveryDoc> {
+    fn of_rule(&self, name: &str) -> Vec<Stands> {
         let s = unlocked(&self.state);
         s.stands
             .values()
             .filter(|s| s.doc.delivery == name)
-            .map(|s| s.doc.clone())
+            .cloned()
             .collect()
     }
 
@@ -714,7 +719,7 @@ impl Deliveries {
             .iter()
             .filter(|(name, _)| grant.deliveries.contains(*name))
             .map(|(name, rule)| {
-                let id = self.of_rule(name).first().map(|d| d.id);
+                let id = self.of_rule(name).first().map(|s| s.doc.id);
                 delivered(id, name, rule)
             })
             .collect())
@@ -735,13 +740,18 @@ impl Deliveries {
         let Some(s) = unlocked(&self.state).stands.get(&id).cloned() else {
             return;
         };
-        let why = s.stop.as_deref().unwrap_or("taken_back");
-        let r = self
-            .systemd()
-            .map_err(|e| io::Error::other(e.message))
-            .and_then(|d| d.clear(&s.doc.delivery, &s.doc.rule))
-            .and_then(|()| self.write_end(id, why));
-        match r {
+        let mut why = s.stop.as_deref().unwrap_or("taken_back");
+        let mut replaced = Vec::new();
+        let r = self.clear(&s, &mut replaced).or_else(|e| {
+            // Only the owner can say that it is gone, and only after being told to look.
+            if Lost::is(&e) && self.owner_has_looked(id)? {
+                why = "console";
+                Ok(())
+            } else {
+                Err(e)
+            }
+        });
+        match r.and_then(|()| self.write_end(id, why)) {
             Ok(()) => {
                 eprintln!("kh-hostd: the delivery {id} was removed: {why}");
                 let mut state = unlocked(&self.state);
@@ -749,9 +759,19 @@ impl Deliveries {
                 state.read.retain(|(d, _), _| *d != id);
                 drop(state);
                 self.watch();
+                for old in replaced {
+                    self.stop(old, "replaced");
+                    self.end(old);
+                }
             }
             Err(e) => {
                 eprintln!("kh-hostd: the delivery {id} can't be removed wholly: {e}");
+                if Lost::is(&e) {
+                    eprintln!(
+                        "kh-hostd: look for that folder, and put it back or remove the value. Then run: \
+                         kh-hostd delivery end {id}"
+                    );
+                }
                 let mut state = unlocked(&self.state);
                 let Some(s) = state.stands.get_mut(&id) else {
                     return;
@@ -763,6 +783,52 @@ impl Deliveries {
                 }
             }
         }
+    }
+
+    /// Removes what a delivery put there, and nothing of another one of its rule that is still in place. `replaced` gets the
+    /// others, if this one took their place.
+    fn clear(&self, s: &Stands, replaced: &mut Vec<DeliveryId>) -> io::Result<()> {
+        let systemd = self.systemd().map_err(|e| io::Error::other(e.message))?;
+        let at = systemd.kept(&s.doc.delivery, &s.doc.rule);
+        let mut others = self.of_rule(&s.doc.delivery);
+        others.retain(|o| o.doc.id != s.doc.id && systemd.kept(&o.doc.delivery, &o.doc.rule) == at);
+        for o in &others {
+            if let Some(h) = &o.held
+                && h.is_at(&at)?
+            {
+                return systemd.clear_own(&s.doc, s.held.as_deref());
+            }
+        }
+        replaced.extend(others.iter().map(|o| o.doc.id));
+        let held = match (&s.held, &s.placed) {
+            (None, Some(p)) => match Held::find(&at, p) {
+                Ok(Some(h)) => Some(Arc::new(h)),
+                // It went with the machine's memory.
+                Ok(None) => None,
+                Err(e) => {
+                    systemd.clear_dropin(&s.doc.delivery, &s.doc.rule, &part(s.doc.id))?;
+                    return Err(e);
+                }
+            },
+            (h, _) => h.clone(),
+        };
+        systemd.clear(&s.doc, held.as_deref())
+    }
+
+    /// Whether the owner asked at the console for a delivery to go, after being told that its value can't be found.
+    fn owner_has_looked(&self, id: DeliveryId) -> io::Result<bool> {
+        let at = self.file(id, "delivery");
+        let Some(mut kept) = read::<Kept>(&at)? else {
+            return Ok(false);
+        };
+        if kept.lost {
+            return Ok(self.file(id, "stop").exists());
+        }
+        kept.lost = true;
+        write(&at, &kept)?;
+        // Asked before that was known.
+        remove(&self.file(id, "stop"))?;
+        Ok(false)
     }
 
     /// Removes what has to go, and looks at each delivery again now and then. It asks nobody but this machine. This has to
@@ -796,7 +862,7 @@ impl Deliveries {
                 continue;
             };
             if s.stop.is_none() && (s.checked == 0 || now >= s.checked + CHECK_EVERY) {
-                let wrong = self.wrong(trust, lent, &s.doc);
+                let wrong = self.wrong(trust, lent, &s);
                 let mut state = unlocked(&self.state);
                 if let Some(s) = state.stands.get_mut(&id) {
                     s.checked = now;
@@ -829,7 +895,8 @@ impl Deliveries {
     }
 
     /// Why a delivery may not stand any longer.
-    fn wrong(&self, trust: &TrustFile, lent: &[String], doc: &DeliveryDoc) -> Option<Refusal> {
+    fn wrong(&self, trust: &TrustFile, lent: &[String], s: &Stands) -> Option<Refusal> {
+        let doc = &s.doc;
         let section = match trust.with(|t| t.section()) {
             Ok(s) => s,
             Err(e) => return Some(unclear(e)),
@@ -844,11 +911,9 @@ impl Deliveries {
                 "the owner's rules no longer allow it",
             ));
         }
-        match self.systemd() {
-            Ok(s) if !s.is_there(&doc.delivery, &doc.rule) => {
-                return Some(Refusal::new("gone", "someone removed a part of it"));
-            }
-            Ok(_) => {}
+        match self.systemd().map(|d| d.check_place(s)) {
+            Ok(None) => {}
+            Ok(e) => return e,
             Err(e) => return Some(e),
         }
         match self.look(trust, lent, &doc.delivery, &doc.rule) {
@@ -936,6 +1001,25 @@ impl Deliveries {
         }
     }
 
+    /// Removes what a helper that was killed left half written, while no service runs.
+    ///
+    /// # Errors
+    ///
+    /// Something is left.
+    pub fn close(&self) -> io::Result<()> {
+        let _turn = unlocked(&self.turn);
+        let half = || -> Vec<DeliveryId> {
+            let s = unlocked(&self.state);
+            let half = s.stands.values().filter(|s| s.placed.is_none());
+            half.map(|s| s.doc.id).collect()
+        };
+        half().into_iter().for_each(|id| self.end(id));
+        match half().len() {
+            0 => Ok(()),
+            n => Err(io::Error::other(format!("{n} not removed wholly"))),
+        }
+    }
+
     /// Removes one delivery, or all, while no service runs. Keyholder hears of it once it does.
     ///
     /// # Errors
@@ -944,6 +1028,7 @@ impl Deliveries {
     pub fn remove_now(&self, ids: &[DeliveryId]) -> io::Result<()> {
         let _turn = unlocked(&self.turn);
         for id in ids {
+            ask_to_remove(&self.records, *id)?;
             self.stop(*id, "console");
             self.end(*id);
         }
