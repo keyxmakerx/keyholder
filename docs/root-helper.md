@@ -285,7 +285,7 @@ line, for instance, with the programs that it starts.
 
 Verify and unpack the new archive, then run `sudo ./install.sh` again. What you set up stays. It refuses while an
 approved command runs, because restarting the service would end that command. Requests that wait for your approval end,
-and the AI has to ask again.
+and the AI has to ask again. A lent folder closes for a moment and opens again, but what the AI ran in it is ended.
 
 Update it yourself, not through `kh sudo`.
 

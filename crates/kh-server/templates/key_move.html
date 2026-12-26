@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-ident-head">
+  <div class="kh-stack">
+    <p class="kh-eyebrow"><a href="/keys">Keys</a> / move to a folder</p>
+    <h1>Move <code>{{ name }}</code> to another folder</h1>
+    <p class="kh-muted">An AI that may ask for every key in a folder may then ask for this one too. Each loan still needs your approval.</p>
+  </div>
+</div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
+
+{% if out_now %}
+<p class="kh-muted">This key is out on a loan. The loan ends if that AI may not ask for keys in the new folder.</p>
+{% endif %}
+<form class="kh-stack" id="move" data-key="{{ id }}" autocomplete="off">
+  <p>It is in <strong>{{ folder }}</strong> now.</p>
+  <div class="kh-field">
+    <label for="k-folder">Move it to</label>
+    <select id="k-folder">
+      {% for f in folders %}<option value="{{ f.id }}">{{ f.name }}</option>{% endfor %}
+      <option value="new">New folder</option>
+      {% if in_folder %}<option value="">No folder</option>{% endif %}
+    </select>
+  </div>
+  {% include "new_folder.html" %}
+  <div class="kh-row"><button class="kh-btn kh-btn--solid" type="submit" id="move-btn">Move with passkey</button><a class="kh-btn kh-btn--quiet" href="/keys">Cancel</a></div>
+</form>
+<section class="kh-signed" id="move-terms" aria-labelledby="move-signs-h" hidden>
+  <h2 id="move-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
+  <dl class="kh-facts kh-small" id="move-terms-list"></dl>
+</section>
+{% endblock %}

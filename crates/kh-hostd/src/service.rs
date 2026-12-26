@@ -312,8 +312,8 @@ struct Written {
 ///
 /// # Errors
 ///
-/// Keyholder can't be reached, or the machine's own file can't be used. A policy that isn't believed is left
-/// out, and what was in force stays.
+/// Keyholder can't be reached ([`ErrorKind::NotConnected`]) or says no, or the machine's own file can't be
+/// used. A policy that isn't believed is left out, and what was in force stays.
 pub fn refresh(
     net: &impl Net,
     trust: &TrustFile,
@@ -321,14 +321,24 @@ pub fn refresh(
     recording: Option<Recording>,
     lost_at: Option<u64>,
 ) -> io::Result<Option<String>> {
-    let Reply::Policy {
-        policy,
-        passkeys,
-        trusts,
-        broker,
-    } = net.call(Call::Policy)
-    else {
-        return Err(ErrorKind::NotConnected.into());
+    let (policy, passkeys, trusts, broker) = match net.call(Call::Policy) {
+        Reply::Policy {
+            policy,
+            passkeys,
+            trusts,
+            broker,
+        } => (policy, passkeys, trusts, broker),
+        Reply::No { code } => {
+            return Err(io::Error::other(match code.as_str() {
+                "unauthorized" => {
+                    "Keyholder doesn't know this machine. If it was removed there, add it again with kh-hostd enrol"
+                }
+                "lending_halted" => "Keyholder has stopped all lending. Its own pages say why",
+                "rate_limited" => "Keyholder got too many requests. Try again in a minute",
+                _ => "Keyholder answers, but gave this machine no rules",
+            }));
+        }
+        _ => return Err(ErrorKind::NotConnected.into()),
     };
     let accepted_serial = trust.with(|t| {
         if let Some(p) = policy

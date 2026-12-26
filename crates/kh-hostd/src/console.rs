@@ -370,6 +370,12 @@ impl Console<'_> {
     fn fetch(&mut self, place: &Place) -> io::Result<Option<String>> {
         match refresh(&place.net(), &place.trust(), &place.records()?, None, None) {
             Ok(broker) => Ok(broker),
+            Err(e) if e.kind() != io::ErrorKind::NotConnected => {
+                self.say(format!(
+                    "{e}. This is the newest that this machine has seen."
+                ))?;
+                Ok(None)
+            }
             Err(_) => {
                 self.say(
                     "Keyholder can't be reached. This is the newest that this machine has seen.",
@@ -1143,6 +1149,7 @@ impl Console<'_> {
                 self.say("ok       Keyholder answers")?;
                 hint = Some(broker);
             }
+            Err(e) if e.kind() != io::ErrorKind::NotConnected => bad(self, e.to_string())?,
             Err(_) => bad(
                 self,
                 "Keyholder can't be reached. If its certificate has a new authority, run: kh-hostd trust ca".to_owned(),

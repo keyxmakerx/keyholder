@@ -61,14 +61,16 @@ const SECRET_NAMES: &[&str] = &[
     "credentials",
 ];
 
-/// Whether a word is exactly one of Keyholder's own ids: `k_ f_ i_ r_ l_ u_ p_` and 26 lower-case
+/// Whether a word is exactly one of Keyholder's own ids: a prefix from `id.rs` and 26 lower-case
 /// Crockford base-32 characters. Agents cite their loans and requests in notes, so these are allowed.
 fn is_keyholder_id(word: &str) -> bool {
     let Some((prefix, rest)) = word.split_once('_') else {
         return false;
     };
-    matches!(prefix, "k" | "f" | "i" | "r" | "l" | "u" | "p")
-        && rest.len() == 26
+    matches!(
+        prefix,
+        "k" | "f" | "i" | "r" | "l" | "u" | "p" | "t" | "h" | "x" | "g" | "s" | "d" | "n" | "w"
+    ) && rest.len() == 26
         && rest.starts_with(|c: char| ('0'..='7').contains(&c))
         && rest.chars().all(|c| {
             c.is_ascii_digit() || (c.is_ascii_lowercase() && !matches!(c, 'i' | 'l' | 'o' | 'u'))
@@ -204,6 +206,10 @@ mod tests {
 
     #[test]
     fn keyholder_ids_may_be_cited() {
+        for p in "kfirlupthxgsdnw".chars() {
+            assert!(!is_token(&format!("{p}_01jfz3q8w2k7m4n6p8r0s2t4v8")), "{p}");
+        }
+        assert!(is_token("z_01jfz3q8w2k7m4n6p8r0s2t4v8"));
         assert_eq!(
             looks_secret(
                 "loan l_01jfz3q8w2k7m4n6p8r0s2t4v7 for request r_01jfz3q8w2k7m4n6p8r0s2t4v6 got 401"
@@ -216,7 +222,7 @@ mod tests {
         );
         // Only the exact shape: other prefixes, upper case, wrong length or letters outside Crockford.
         for t in [
-            "x_01jfz3q8w2k7m4n6p8r0s2t4v7 failed",
+            "z_01jfz3q8w2k7m4n6p8r0s2t4v7 failed",
             "l_01JFZ3Q8W2K7M4N6P8R0S2T4V7 failed",
             "l_01jfz3q8w2k7m4n6p8r0s2t4v7a failed",
             "l_01jfz3q8w2k7m4n6p8r0s2t4vu failed",
