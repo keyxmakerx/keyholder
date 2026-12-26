@@ -451,6 +451,57 @@ async fn missing_out_of_scope_and_canary_look_the_same() {
 }
 
 #[tokio::test]
+async fn an_agent_is_told_the_names_in_its_folders_without_the_canary() {
+    let w = world().await;
+    let who = w.lender.whoami(w.bot).await.unwrap();
+    assert_eq!(who.ceiling.folders.len(), 1);
+    let ci = &who.ceiling.folders[0];
+    assert_eq!(ci.keys, ["db-login", "forge-token"]);
+    assert!(!ci.more_keys);
+    sqlx::query("UPDATE keys SET deleted_at = ? WHERE name = 'db-login'")
+        .bind(T0)
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    let who = w.lender.whoami(w.bot).await.unwrap();
+    assert_eq!(who.ceiling.folders[0].keys, ["forge-token"]);
+}
+
+/// What the agent hears when it asks for this key in a new world, after `before` other requests and as a retry or not.
+async fn heard(key: &str, before: u32, as_retry: bool) -> (String, Duration, usize) {
+    let w = world().await;
+    for _ in 0..before {
+        let _ = w.lender.request_key(w.bot, ask("nothing", 600, 1)).await;
+    }
+    let mut req = ask(key, 600, 1);
+    if as_retry {
+        req.retry_of = Some(failed_and_invited(&w).await.1);
+    }
+    let began = std::time::Instant::now();
+    let e = w.lender.request_key(w.bot, req).await.unwrap_err();
+    let took = began.elapsed();
+    let said = match &e {
+        LendError::Refused { refusal, .. } => format!("{refusal:?} {} {e}", e.code()),
+        _ => format!("{e:?} {} {e}", e.code()),
+    };
+    (said, took, events(&w.store, "canary.tripped").await.len())
+}
+
+#[tokio::test]
+async fn a_canary_answers_like_a_missing_key_also_when_something_else_is_wrong() {
+    let limit = Config::default().flood_requests;
+    for (before, as_retry) in [(0, false), (limit, false), (0, true)] {
+        let missing = heard("no-such-key", before, as_retry).await;
+        let canary = heard("backup-root", before, as_retry).await;
+        assert_eq!(missing.0, canary.0);
+        assert_eq!((missing.2, canary.2), (0, 1), "only the canary trips");
+        for took in [missing.1, canary.1] {
+            assert!(took >= Duration::from_millis(50), "{took:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn canary_takes_everything_back() {
     let w = world().await;
     let loan = lend(&w, "forge-token", 5).await;

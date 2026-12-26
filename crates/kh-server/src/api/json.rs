@@ -124,7 +124,9 @@ pub fn ceiling(c: &CeilingView) -> Value {
     json!({
         "max_terms": terms(x.max_terms),
         "max_open_loans": x.max_open_loans,
-        "scope": { "folders": named(&c.folders), "keys": named(&c.keys) },
+        "scope": { "folders": c.folders.iter().map(|f| json!({
+            "id": f.id, "name": f.name, "keys": f.keys, "more_keys": f.more_keys,
+        })).collect::<Vec<_>>(), "keys": named(&c.keys) },
         "max_tier": x.max_tier.as_str(),
         "new_key_kinds": x.new_key_kinds.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
         "allow_ssh": x.allow_ssh,

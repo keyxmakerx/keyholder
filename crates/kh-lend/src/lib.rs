@@ -68,8 +68,8 @@ pub use tokens::{AuthOutcome, Caller, TokenFacts, TokenTerms};
 pub use used::{AccessId, MAX_POINTS, SAY_WINDOW_MS, Said, Unsaid, said};
 pub use vault::VaultBackend;
 pub use views::{
-    CeilingView, LoanView, Named, NewKeyAsk, Paused, RequestView, RetryView, Revocation, Status,
-    WhoAmI, refusal_message,
+    CeilingView, FolderNames, LoanView, Named, NewKeyAsk, Paused, RequestView, RetryView,
+    Revocation, Status, WhoAmI, refusal_message,
 };
 pub use visit::{
     SSH_APPROVE_ACTION, Visit, VisitAsk, VisitReport, VisitState, VisitView, VisitWork,

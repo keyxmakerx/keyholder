@@ -131,13 +131,26 @@ impl LoanView {
     }
 }
 
+/// A folder that an identity may ask from. Canaries and deleted keys are left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderNames {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The names of its keys, in order.
+    pub keys: Vec<String>,
+    /// Whether there are more than are listed.
+    pub more_keys: bool,
+}
+
 /// The ceiling, with names for its scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CeilingView {
     /// The ceiling.
     pub ceiling: Ceiling,
-    /// Its folders, named.
-    pub folders: Vec<Named<String>>,
+    /// Its folders, with the names of the keys in them.
+    pub folders: Vec<FolderNames>,
     /// Its keys, named. Canaries and deleted keys are left out.
     pub keys: Vec<Named<String>>,
 }
