@@ -648,6 +648,19 @@ async fn a_pause_or_a_stop_of_everything_removes_it() {
         Err(LendError::IdentityPaused { .. })
     ));
 
+    // Paused on its page while a value is on its way: the loan that carries it ends as well.
+    let w = World::new().await;
+    let stands = w.written().await;
+    let coming = w.asked().await;
+    w.approve(coming).await.unwrap();
+    w.fetch(coming).await.unwrap();
+    let live = "SELECT count(*) FROM loans WHERE state <> 'ended'";
+    assert!(w.one::<i64>(live).await > 0);
+    w.lender.shut_down_one(w.bot, w.person).await.unwrap();
+    assert_eq!(w.one::<i64>(live).await, 0);
+    assert_eq!(w.order(stands).await, DeliveryOrder::Remove);
+    assert_eq!(w.order(coming).await, DeliveryOrder::Remove);
+
     let w = World::new().await;
     let stands = w.written().await;
     let waits = w.asked().await;

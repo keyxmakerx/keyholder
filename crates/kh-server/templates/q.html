@@ -1,0 +1,36 @@
+{# Parts that every question page shares. #}
+{% macro facts(list) %}
+<dl class="kh-facts">
+  {% for f in list %}
+  <div>
+    <dt>{{ f.dt }}</dt>
+    <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
+  </div>
+  {% endfor %}
+</dl>
+{% endmacro %}
+
+{% macro flags(list) %}
+{% if !list.is_empty() %}
+<div class="kh-look" role="list" aria-label="Worth a look">
+  {% for f in list %}
+  <div class="kh-flag" role="listitem">
+    <p><b>{{ f.title }}</b></p>
+    {% if let Some(d) = f.detail %}<p>{{ d }}</p>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endmacro %}
+
+{# The rest of what a passkey signs: ids, hashes and numbers. Never folded away. #}
+{% macro also(list, pending) %}
+{% if !list.is_empty() %}
+<div class="kh-also">
+  <h3 class="kh-eyebrow">{% if pending %}Also in the signature{% else %}Details{% endif %}</h3>
+  <dl class="kh-facts kh-small">
+    {% for f in list %}<div><dt>{{ f.dt }}</dt><dd><code>{{ f.dd }}</code></dd></div>{% endfor %}
+  </dl>
+</div>
+{% endif %}
+{% endmacro %}

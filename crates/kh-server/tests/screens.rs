@@ -140,17 +140,17 @@ async fn the_screens_from_request_to_shut_down() {
     let list = page(&mut owner, "/requests").await;
     at(&list, "CI bot asks for");
 
-    // The card: what Keyholder knows and its flags first, then the terms beside the ceiling,
+    // The card: the flags first, then what the passkey signs, with the terms beside the ceiling,
     // then the agent's reason labelled as its claim, then Approve.
     let card = page(&mut owner, &format!("/requests/{rid}")).await;
-    let facts = at(&card, "What Keyholder knows");
+    let facts = at(&card, r#"class="kh-signed""#);
     let flag = at(&card, "Asks for a key that does not exist yet.");
     let terms = at(&card, r#"id="terms-h""#);
     let ceiling = at(&card, "ceiling 1 h");
     let claim = at(&card, "This is its claim");
     let reason = at(&card, REASON);
     let approve = at(&card, "Approve with passkey");
-    assert!(facts < flag && flag < terms && terms < ceiling && ceiling < claim);
+    assert!(flag < facts && facts < terms && terms < ceiling && ceiling < claim);
     assert!(claim < reason && reason < approve);
     at(&card, r#"max="3" value="3""#);
     at(&card, r#"id="card-terms""#);
@@ -922,7 +922,8 @@ async fn a_key_is_lent_only_once_its_owner_says_where_it_may_be_sent() {
     at(&card, "192.0.2.10:8443");
     at(&card, "One request, which is one vault read.");
     at(&card, "after 300 requests in an hour, or 20");
-    assert!(facts < at(&card, "It can change things there"));
+    let flag = at(&card, "It can change things there");
+    assert!(flag < facts && facts < at(&card, "Approve with passkey"));
     assert!(!card.contains(r#"id="blocked""#));
     let a = owner.approve(&rid, 600, 2).await.unwrap();
     let loan = a["loan"].as_str().unwrap().to_owned();
@@ -1383,4 +1384,44 @@ async fn asking_for_a_decoy_pauses_the_ai_and_tells_the_owner() {
     let got = alerts.recv().await.unwrap();
     assert!(got.contains(kh_server::pauses::PAUSED), "{got}");
     assert!(got.contains("Other") && got.contains("too many"), "{got}");
+
+    // A person pauses one AI from its page: no passkey, an event, an alert, and only that AI.
+    let id: String = sqlx::query_scalar("SELECT id FROM identities WHERE name = 'Other'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    let at_page = format!("/identities/{id}");
+    let (_, fin) = owner
+        .step_up("identity.resume", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let shown = page(&mut owner, &at_page).await;
+    at(&shown, "Pause Other");
+    let to = format!("{}/pause", at_page);
+    let r = owner.browser.post_form(&to, &[]).await.unwrap();
+    assert_eq!(r.location(), at_page);
+    let shown = page(&mut owner, &at_page).await;
+    at(&shown, "Paused: by the owner");
+    at(&shown, r#"id="resume""#);
+    assert!(!shown.contains(r#"id="pause""#));
+    assert_eq!(pauses.step().await.unwrap(), 1);
+    let got = alerts.recv().await.unwrap();
+    assert!(got.contains("Sam paused Other"), "{got}");
+    let r = other
+        .post("/api/v1/requests/new", &new_key_body(1))
+        .await
+        .unwrap();
+    assert!(r.body.contains("identity_paused"), "{}", r.body);
+
+    let (_, fin) = owner
+        .step_up("identity.resume", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert_eq!(event_count(&s, "identity.resumed").await, 2);
+    // "Shut it all down" pauses every AI and sends no alert for each.
+    let r = owner.browser.post_json("/shutdown", &json!({})).await;
+    r.unwrap().ok_json().unwrap();
+    assert_eq!(pauses.step().await.unwrap(), 0);
 }

@@ -107,7 +107,7 @@ fn status(i: &IdentityRow) -> (String, bool) {
     match (i.paused_ms, &i.paused_reason) {
         (Some(_), Some(r)) => (format!("Paused: {r}"), true),
         (Some(_), None) => ("Paused".into(), true),
-        _ => ("Active".into(), false),
+        _ => ("Working".into(), false),
     }
 }
 
@@ -256,6 +256,22 @@ pub async fn revoke_token(
     Ok(see_other(&format!("/identities/{id}")))
 }
 
+/// `POST /identities/{id}/pause`: "Shut it all down" for one AI. No passkey: stopping is always allowed. Going on needs
+/// one, through the `identity.resume` step-up.
+pub async fn pause(
+    State(app): State<AppState>,
+    s: Session,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let person = require_person(&s)?;
+    let id = IdentityId::parse(&id).map_err(|_| AppError::NotFound)?;
+    super::lending(&app)?
+        .shut_down_one(id, person)
+        .await
+        .map_err(app_error)?;
+    Ok(see_other(&format!("/identities/{id}")))
+}
+
 /// An address that tried this identity's token and was refused.
 #[derive(Debug)]
 pub struct RefusedView {
@@ -286,6 +302,8 @@ struct ShowPage {
     c: Chrome,
     id: String,
     i: IdentityView,
+    /// How many keys it has now.
+    out: i64,
     refused: Vec<RefusedView>,
     visits: Vec<super::visits::Open>,
     deliveries: Vec<super::deliveries::Standing>,
@@ -402,6 +420,7 @@ pub async fn show(
     page(&ShowPage {
         c: chrome(&app, row.name.clone(), "identity", &s).await?,
         id: row.id.clone(),
+        out: row.open_loans,
         i: IdentityView::new(&row, now, app.cfg.utc_offset_minutes),
         refused,
         visits: super::visits::Open::all(pool, now, |r| r.identity_id == row.id).await?,

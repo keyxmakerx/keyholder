@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::error::LendError;
 use crate::views::{self, LoanView, Revocation};
-use crate::{Backend, Lender, event, pause_identity_in};
+use crate::{Backend, Lender, event, identity_row, pause_identity_in};
 
 /// What a drain of the revocation queue did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +47,9 @@ pub struct ShutdownReport {
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long "Shut it all down" waits for revocations before it seals.
 const SHUTDOWN_REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The reason written on an identity that a person paused on its own.
+pub const OWNER_PAUSE: &str = "by the owner";
 
 /// The reason written on every identity paused by "Shut it all down".
 pub const SHUTDOWN_PAUSE: &str = "Shut it all down";
@@ -417,6 +420,35 @@ impl<B: Backend> Lender<B> {
         self.drain_revocations().await
     }
 
+    /// "Shut it all down" for one identity: pauses it, takes back every loan, folder, visit and delivery, and ends
+    /// every request, all in one transaction. Needs no step-up. It stays paused until
+    /// [`Lender::resume_identity`]. On one that is paused already it takes back what is left. Says whether it was
+    /// paused now.
+    ///
+    /// Revocations get a few seconds. What the vault didn't confirm by then stays queued.
+    ///
+    /// # Errors
+    ///
+    /// [`LendError::NotFound`], or a database error.
+    pub async fn shut_down_one(
+        &self,
+        identity: IdentityId,
+        by: PersonId,
+    ) -> Result<bool, LendError> {
+        let (now, by) = (self.now(), Actor::Person(by));
+        let mut tx = self.store().begin_write().await?;
+        identity_row(tx.conn(), identity).await?;
+        let paused = pause_identity_in(&mut tx, identity, by, OWNER_PAUSE, now).await?;
+        let (loans, _) = sweep_identity(&mut tx, Some(identity), by, now).await?;
+        tx.commit().await?;
+        self.inner.decided.notify_waiters();
+        for l in &loans {
+            let _ = self.backend().delete_token(*l);
+        }
+        self.drain_within(SHUTDOWN_REVOKE_TIMEOUT).await?;
+        Ok(paused)
+    }
+
     /// "Shut it all down": stops lending, takes back every loan, expires every request, pauses
     /// every identity, then seals the vault. Needs no step-up. Unsealing gives nothing back:
     /// lending stays shut until [`Lender::reopen`], and every identity stays paused.
@@ -526,7 +558,8 @@ impl<B: Backend> Lender<B> {
     }
 }
 
-/// Ends every open loan and expires every pending request, of one identity or of all.
+/// Ends every open loan and expires every pending request, of one identity or of all. A value on its way to a service
+/// has a loan of its own, held by nobody's identity, which ends with the AI that asked for the delivery.
 pub(crate) async fn sweep_identity(
     tx: &mut WriteTx,
     identity: Option<IdentityId>,
@@ -535,9 +568,9 @@ pub(crate) async fn sweep_identity(
 ) -> Result<(Vec<LoanId>, u32), LendError> {
     let who = identity.map(|i| i.to_string());
     let loans: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM loans WHERE state <> 'ended' AND (? IS NULL OR identity_id = ?)",
+        "SELECT id FROM loans WHERE state <> 'ended' AND (?1 IS NULL OR identity_id = ?1 OR request_id IN (
+            SELECT q.id FROM requests q JOIN delivery_requests d ON d.id = q.delivery_id WHERE d.identity_id = ?1))",
     )
-    .bind(&who)
     .bind(&who)
     .fetch_all(tx.conn())
     .await?;

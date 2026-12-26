@@ -704,10 +704,18 @@ pub(crate) fn destination_fields(
 ) -> Result<Vec<(&'static str, String)>, LendError> {
     let mut out = d.describe();
     out.push(("one_use", "one request, which is one vault read".to_owned()));
-    let json = serde_json::to_string(d).map_err(kh_store::StoreError::from)?;
-    let hash = Sha256::digest(json.as_bytes());
-    out.push(("destination_sha256", crate::hex(&hash)));
+    out.push(("destination_sha256", destination_sha256(d)?));
     Ok(out)
+}
+
+/// The hash of all of a destination, as a passkey signs it.
+///
+/// # Errors
+///
+/// If it can't be written as JSON.
+pub fn destination_sha256(d: &Destination) -> Result<String, LendError> {
+    let json = serde_json::to_string(d).map_err(kh_store::StoreError::from)?;
+    Ok(crate::hex(&Sha256::digest(json.as_bytes())))
 }
 
 /// Adds the next version of a key's destination, with its event. Returns its row id.

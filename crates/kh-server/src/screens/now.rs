@@ -11,6 +11,7 @@ use kh_core::model::ExposureTier;
 use serde_json::json;
 
 use super::deliveries::{self, Standing};
+use super::findings::{self, FindingLine};
 use super::folders::{self, Lent};
 use super::query::{self, LoanRow, RequestRow};
 use super::removed::From;
@@ -399,6 +400,9 @@ struct NowPage {
     /// How many wait in all. `asks` has the first of them.
     waiting: usize,
     asks: Vec<Ask>,
+    /// What the watcher found and nobody has seen yet, and how many there are in all.
+    findings: Vec<FindingLine>,
+    unseen: i64,
     out: Vec<Row>,
     deliveries: Vec<Standing>,
     /// How many keys the vault holds.
@@ -409,9 +413,10 @@ struct NowPage {
 }
 
 impl NowPage {
-    /// How many of the things that are out or delivered need the owner to look at them.
+    /// How many findings, and things that are out or delivered, need the owner to look at them.
     fn to_look(&self) -> usize {
-        self.out.iter().filter(|r| r.needs).count()
+        usize::try_from(self.unseen).unwrap_or(0)
+            + self.out.iter().filter(|r| r.needs).count()
             + self.deliveries.iter().filter(|d| d.needs).count()
     }
 
@@ -486,6 +491,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         .map(|l| Back::new(l, now, offset))
         .collect();
     let feed = touched(pool, 12, offset).await?;
+    let (findings, unseen) = findings::unseen(pool, now).await?;
     page(&NowPage {
         c: chrome(&app, "Now", "home", &s).await?,
         vault: app
@@ -508,6 +514,8 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         unseal: unseal_view(&app).await,
         waiting,
         asks,
+        findings,
+        unseen,
         out,
         deliveries,
         keys: query::key_count(pool).await?,
@@ -639,6 +647,8 @@ mod tests {
             unseal: None,
             waiting: 0,
             asks: Vec::new(),
+            findings: Vec::new(),
+            unseen: 0,
             out: Vec::new(),
             deliveries: Vec::new(),
             keys: 0,

@@ -340,6 +340,13 @@ Root requests get their own tables, since `requests` and `loans` need a key.
 - The helper only makes outgoing HTTPS calls, and waits on a long poll. No port is opened on the machine.
 - Root requests count towards the same flood and decline brakes as key requests. Pausing an identity, a canary, and
   "Shut it all down" also end its waiting root requests.
+- The owner can pause one AI identity on its page. For that identity it does what "Shut it all down" does: its key
+  loans, lent folders and SSH visits are taken back, its delivered values are removed, its waiting requests end,
+  its open tokens at the vault are revoked, and a root command that already runs goes on to its end. The vault stays
+  unsealed and the other identities go on. Every new request is refused with `identity_paused` until an owner resumes
+  the identity with a passkey; resuming gives nothing back. Pausing needs no passkey, because it only takes away. It is
+  the event `identity.paused`, it alerts every channel, and it is stored with the identity, so it holds across restarts.
+  `keyholder restored` pauses every identity, so a restored database can't let one go on either.
 - Events hold hashes and names, not file contents. Contents stay with the request, and no agent route returns them.
 - A run that started and never reported shows as "result unknown", with an alert.
 - The no-leak suite drives `kh sudo` and the host API with marker values, including one in a root command's

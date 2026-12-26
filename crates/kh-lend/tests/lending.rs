@@ -2553,3 +2553,82 @@ async fn nobody_is_asked_about_a_key_that_was_not_used_or_did_not_work() {
         .await;
     assert!(matches!(late, Err(LendError::TooLate)));
 }
+
+#[tokio::test]
+async fn the_owner_pauses_one_ai_and_only_that_one() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 5).await;
+    let waits = w
+        .lender
+        .request_key(w.bot, ask("db-login", 600, 1))
+        .await
+        .unwrap();
+    let others = w
+        .lender
+        .request_key(w.other, ask("db-login", 600, 1))
+        .await
+        .unwrap();
+    assert!(w.lender.shut_down_one(w.bot, w.person).await.unwrap());
+
+    // Everything it had is gone at the vault too, and what waited is over.
+    let mine = w.lender.status(w.bot).await.unwrap();
+    let ended = mine.loans.iter().find(|l| l.id == loan).unwrap();
+    assert_eq!(ended.end_reason, Some(LoanEnd::Shutdown));
+    assert_eq!(w.fake.s.lock().unwrap().revoked.len(), 1);
+    assert!(w.fake.s.lock().unwrap().files.is_empty());
+    assert_eq!(
+        w.lender.get_request(w.bot, waits.id).await.unwrap().state,
+        RequestState::Expired
+    );
+    let refused = w.lender.request_key(w.bot, ask("db-login", 600, 1)).await;
+    let Err(LendError::IdentityPaused { reason, .. }) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(reason, kh_lend::OWNER_PAUSE);
+
+    // The vault stays open, and the other AI goes on.
+    assert!(w.lender.halted().await.unwrap().is_none());
+    assert_eq!(w.fake.s.lock().unwrap().sealed_calls, 0);
+    assert_eq!(
+        w.lender
+            .get_request(w.other, others.id)
+            .await
+            .unwrap()
+            .state,
+        RequestState::Pending
+    );
+
+    // A second time changes nothing. Going on gives nothing back.
+    assert!(!w.lender.shut_down_one(w.bot, w.person).await.unwrap());
+    let paused = "SELECT count(*) FROM events WHERE kind = 'identity.paused'";
+    let n: i64 = sqlx::query_scalar(paused)
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    assert!(w.lender.resume_identity(w.bot, w.person).await.unwrap());
+    let mine = w.lender.status(w.bot).await.unwrap();
+    assert!(mine.loans.iter().all(|l| l.state == LoanState::Ended));
+    w.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pause_takes_back_what_an_automatic_pause_left() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 5).await;
+    w.lender
+        .pause_identity(w.bot, Actor::System, kh_lend::DECLINE_PAUSE)
+        .await
+        .unwrap();
+    assert!(!w.lender.shut_down_one(w.bot, w.person).await.unwrap());
+    let who = w.lender.whoami(w.bot).await.unwrap();
+    assert_eq!(who.paused.unwrap().reason, kh_lend::DECLINE_PAUSE);
+    let l = w.lender.status(w.bot).await.unwrap();
+    let l = l.loans.iter().find(|l| l.id == loan).unwrap();
+    assert_eq!(l.state, LoanState::Ended);
+    let nobody = IdentityId::parse(kh_store::DELIVERIES_IDENTITY).unwrap();
+    assert!(matches!(
+        w.lender.shut_down_one(nobody, w.person).await,
+        Err(LendError::NotFound)
+    ));
+}

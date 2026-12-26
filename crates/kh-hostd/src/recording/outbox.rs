@@ -15,10 +15,11 @@ use kh_core::activity::{
     Batch, FileAction, Flood, MAX_FILES_BYTES, MAX_ROWS, MAX_ROWS_BYTES, Ran, Refused, Touched,
 };
 use kh_core::id::HostId;
+use kh_core::watch::{Rule, rules};
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::os::unix::fs::DirBuilderExt;
@@ -34,6 +35,11 @@ const MOST_READ: usize = MAX_ROWS / 2;
 /// How many rows of a batch only tries of left-out files may take, so that nothing else can crowd them out.
 const FOR_LEFT_OUT: usize = 50;
 const BYTES_FOR_LEFT_OUT: usize = 40 * 1024;
+/// How many rows of a batch only starts that one of the watcher's rules matches may take, for the same reason.
+const FOR_RULES: usize = 50;
+const BYTES_FOR_RULES: usize = 60 * 1024;
+/// How many of the kept rows one rule may take, so that it can't crowd out another.
+const FOR_ONE_RULE: usize = 10;
 /// How many different things done with files one batch remembers, to write each of them once.
 const MOST_KNOWN: usize = 50_000;
 
@@ -59,6 +65,8 @@ struct Open {
     files_read: usize,
     more_files: u64,
     floods: Vec<Flood>,
+    /// How many of the kept rows each rule took.
+    kept: BTreeMap<Rule, usize>,
     /// The place in `files` of what was done already, or `None` if there was no room for it.
     known: HashMap<Deed, Option<usize>>,
 }
@@ -77,6 +85,7 @@ impl Open {
             files_read: 0,
             more_files: 0,
             floods: Vec::new(),
+            kept: BTreeMap::new(),
             known: HashMap::new(),
         }
     }
@@ -84,6 +93,44 @@ impl Open {
     fn reach(&mut self, at: u64) {
         self.from = self.from.min(at);
         self.to = self.to.max(at);
+    }
+
+    /// Whether one of these rules still has kept rows, and takes one.
+    fn keep(&mut self, rules: &[Rule]) -> bool {
+        let took = |r: &Rule| self.kept.get(r).copied().unwrap_or(0);
+        let ok = rules.iter().any(|r| took(r) < FOR_ONE_RULE);
+        if ok {
+            for r in rules {
+                *self.kept.entry(*r).or_default() += 1;
+            }
+        }
+        ok
+    }
+
+    /// Lists a program that was started, or counts it if there is no room.
+    fn start(&mut self, r: Ran) {
+        if let Some(x) = self
+            .ran
+            .iter_mut()
+            .find(|x| x.same(&r) && x.times < u32::MAX)
+        {
+            x.times += 1;
+            return;
+        }
+        let bytes = serde_json::to_vec(&r).map_or(usize::MAX, |v| v.len() + 1);
+        let after = self.bytes.saturating_add(bytes);
+        let fits =
+            self.ran.len() < MAX_ROWS - FOR_RULES && after <= MAX_ROWS_BYTES - BYTES_FOR_RULES;
+        let ok = fits
+            || (self.ran.len() < MAX_ROWS
+                && after <= MAX_ROWS_BYTES
+                && self.keep(&rules::of_program(&r.program, &r.line)));
+        if !ok {
+            self.more += 1;
+            return;
+        }
+        self.bytes = after;
+        self.ran.push(r);
     }
 
     /// Lists something that was done with a file. Returns its place, if there was room.
@@ -96,23 +143,20 @@ impl Open {
         let bytes = serde_json::to_vec(&t).map_or(usize::MAX, |v| v.len() + 1);
         let left_out = t.refused == Some(Refused::LeftOut);
         let read = t.action == FileAction::Read && !left_out;
-        let (rows, room) = if left_out {
-            (MAX_ROWS, MAX_FILES_BYTES)
-        } else {
-            (
-                MAX_ROWS - FOR_LEFT_OUT,
-                MAX_FILES_BYTES - BYTES_FOR_LEFT_OUT,
-            )
-        };
-        if self.files.len() >= rows
-            || self.files_bytes.saturating_add(bytes) > room
-            || (read && self.files_read >= MOST_READ)
-        {
+        let after = self.files_bytes.saturating_add(bytes);
+        let fits = self.files.len() < MAX_ROWS - FOR_LEFT_OUT
+            && after <= MAX_FILES_BYTES - BYTES_FOR_LEFT_OUT
+            && !(read && self.files_read >= MOST_READ);
+        let ok = fits
+            || (self.files.len() < MAX_ROWS
+                && after <= MAX_FILES_BYTES
+                && (left_out || self.keep(&rules::of_file(&t.path, t.to.as_deref(), t.refused))));
+        if !ok {
             self.more_files += 1;
             return None;
         }
         self.files_read += usize::from(read);
-        self.files_bytes += bytes;
+        self.files_bytes = after;
         self.files.push(t);
         Some(self.files.len() - 1)
     }
@@ -235,17 +279,7 @@ impl To {
         );
         r.cut |= e.cut;
         r.login = login.map(|l| l.name.clone());
-        if let Some(x) = o.ran.iter_mut().find(|x| x.same(&r) && x.times < u32::MAX) {
-            x.times += 1;
-            return;
-        }
-        let bytes = serde_json::to_vec(&r).map_or(usize::MAX, |v| v.len() + 1);
-        if o.ran.len() >= MAX_ROWS || o.bytes.saturating_add(bytes) > MAX_ROWS_BYTES {
-            o.more += 1;
-            return;
-        }
-        o.bytes += bytes;
-        o.ran.push(r);
+        o.start(r);
     }
 
     /// Whether the same was done in this batch already, and counts it then.
@@ -721,11 +755,36 @@ mod tests {
         let [b] = sent.as_slice() else {
             panic!("{sent:?}")
         };
-        assert_eq!((b.number, b.from, b.to, b.more), (1, 3, 9, 8));
-        assert_eq!(b.ran.len(), MAX_ROWS);
+        assert_eq!((b.number, b.from, b.to, b.more), (1, 3, 9, 58));
+        assert_eq!(b.ran.len(), MAX_ROWS - FOR_RULES);
         assert_eq!(b.ran[0].times, 2);
         let (made, noted) = from_the_log(d.path(), 1);
         assert_eq!((&made, &noted), (&b.record_sha256, &b.record_sha256));
+    }
+
+    #[test]
+    fn a_busy_minute_hides_nothing_from_the_rules() {
+        let d = tempfile::tempdir().unwrap();
+        let mut o = open(d.path(), 1);
+        for i in 0..MAX_ROWS {
+            o.add(&Line::Did(&event(9, 1001, &[&format!("n{i}")])))
+                .unwrap();
+        }
+        // One rule can't use up what is kept for the others.
+        for i in 0..MAX_ROWS {
+            o.add(&Line::Did(&event(9, 1001, &["sudo", &format!("n{i}")])))
+                .unwrap();
+        }
+        o.add(&Line::Did(&event(9, 1001, &["cat", ".ssh/id_rsa"])))
+            .unwrap();
+        o.close().unwrap();
+        let sent = all(&mut o, 1);
+        let b = &sent[0];
+        let sudo = b.ran.iter().filter(|r| r.line.starts_with("sudo ")).count();
+        assert_eq!(sudo, FOR_ONE_RULE);
+        assert_eq!(b.ran.last().unwrap().line, "cat .ssh/id_rsa");
+        assert_eq!(b.ran.len(), MAX_ROWS - FOR_RULES + FOR_ONE_RULE + 1);
+        b.check().unwrap();
     }
 
     #[test]

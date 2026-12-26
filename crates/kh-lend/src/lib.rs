@@ -38,7 +38,9 @@ mod vault;
 mod views;
 pub mod visit;
 
-pub use approve::{APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId, ValueSource};
+pub use approve::{
+    APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId, ValueSource, destination_sha256,
+};
 pub use audit::{AuditFinding, AuditReport, AuditWatch};
 pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
@@ -63,7 +65,7 @@ pub use root::{
     RootView,
 };
 pub use ssh::IdentityKey;
-pub use takeback::{DrainReport, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
+pub use takeback::{DrainReport, OWNER_PAUSE, SHUTDOWN_PAUSE, ShutdownReport, queue_revocation};
 pub use tokens::{AuthOutcome, Caller, TokenFacts, TokenTerms};
 pub use used::{AccessId, MAX_POINTS, SAY_WINDOW_MS, Said, Unsaid, said};
 pub use vault::VaultBackend;

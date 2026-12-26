@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% import "q.html" as q %}
 {% block page_mod %} kh-req{% endblock %}
 {% block content %}
 {% include "halt.html" %}
 <section class="kh-req-top" aria-labelledby="folder-h">
   <p class="kh-eyebrow">{{ eyebrow }}</p>
-  <h1 id="folder-h">{{ who }} asks {% if write %}to work in a folder{% else %}to read a folder{% endif %} on {{ machine }}</h1>
+  <h1 id="folder-h">{% if pending %}Let {{ who }} {% if write %}work in{% else %}read{% endif %} a folder on {{ machine }}?{% else %}{{ who }} asked to {% if write %}work in{% else %}read{% endif %} a folder on {{ machine }}{% endif %}</h1>
   <p class="kh-muted kh-small">{{ asked }}</p>
 </section>
 
@@ -30,32 +31,22 @@
 </div>
 {% endif %}
 
+{% call q::flags(flags) %}{% endcall %}
+
 <div class="kh-req-grid">
 <div class="kh-req-facts">
-<section class="kh-panel" aria-labelledby="facts-h">
-  <div class="kh-panel__head">
-    <h2 id="facts-h" class="kh-eyebrow">What it gets</h2>
-  </div>
+<section class="{% if pending %}kh-signed{% else %}kh-panel{% endif %}" aria-labelledby="facts-h">
+  <h2 id="facts-h" class="kh-eyebrow">What it gets</h2>
   <p class="kh-key" id="path">{{ path }}</p>
   {% if let Some(d) = doc %}
-  <dl class="kh-facts">
-    {% for f in d.facts %}
-    <div>
-      <dt>{{ f.dt }}</dt>
-      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
-    </div>
-    {% endfor %}
-  </dl>
-  {% if !flags.is_empty() %}
-  <div class="kh-stack" role="list" aria-label="Worth a look">
-    {% for f in flags %}
-    <div class="kh-flag" role="listitem">
-      <p><b>{{ f.title }}</b></p>
-      {% if let Some(t) = f.detail %}<p>{{ t }}</p>{% endif %}
-    </div>
-    {% endfor %}
+  {% if pending %}
+  <div class="kh-term">
+    <label for="minutes">Minutes, {{ d.minutes }} at most</label>
+    <div class="kh-term__val"><input class="kh-term__long" id="minutes" type="number" inputmode="numeric" min="1" max="{{ d.minutes }}" step="1" value="{{ d.minutes }}"><span>minutes</span></div>
+    <p class="kh-hint">You can give less time, never more.</p>
   </div>
   {% endif %}
+  {% call q::facts(&d.facts) %}{% endcall %}
   {% for l in d.lists %}
   <section class="kh-stack" aria-label="{{ l.title }}">
     <h3 class="kh-eyebrow">{{ l.title }}</h3>
@@ -64,26 +55,19 @@
     {% if let Some(m) = l.more %}<p class="kh-muted kh-small">{{ m }}</p>{% endif %}
   </section>
   {% endfor %}
+  {% call q::also(&d.details, pending) %}{% endcall %}
   {% else %}
   <p class="kh-muted">The machine refused it before it looked into the folder.</p>
   {% endif %}
 </section>
+</div>
+
+<div class="kh-req-side">
 <section class="kh-claim" aria-labelledby="claim-h">
   <h2 id="claim-h" class="kh-claim__label">The AI's reason. This is its claim; Keyholder has not checked it.</h2>
   <blockquote>{{ reason }}</blockquote>
 </section>
 {% include "said.html" %}
-</div>
-
-<div class="kh-req-side">
-{% if let Some(d) = doc %}
-<details class="kh-more">
-  <summary>Request details</summary>
-  <dl class="kh-facts kh-small">
-    {% for f in d.details %}<div><dt>{{ f.dt }}</dt><dd><code>{{ f.dd }}</code></dd></div>{% endfor %}
-  </dl>
-</details>
-{% endif %}
 
 {% if pending %}
 <div class="kh-flag" role="alert" id="error" hidden></div>
@@ -93,10 +77,7 @@
 <div class="kh-decide">
   <p>Count everything the AI could read there as seen. Taking the folder back doesn't take that back.</p>
   <p class="kh-small">Leaving out what looks like a secret can't find every one. If a password is in another file, the AI can read it.</p>
-  {% if let Some(d) = doc %}
-  <label class="kh-field"><span class="kh-legend">Minutes, {{ d.minutes }} at most</span><input id="minutes" type="number" inputmode="numeric" min="1" max="{{ d.minutes }}" step="1" value="{{ d.minutes }}"></label>
-  {% endif %}
-  <p class="kh-small kh-muted">Your passkey signs exactly what is shown here. The machine {{ machine }} checks that signature itself. The time starts when the folder is open, and you can take it back earlier.</p>
+  <p class="kh-small kh-muted">Your passkey signs exactly what is inside the corners. The machine {{ machine }} checks that signature itself. The time starts when the folder is open, and you can take it back earlier.</p>
   <section id="folder-terms" aria-labelledby="folder-signs-h" hidden>
     <h2 id="folder-signs-h" class="kh-eyebrow">The signed document</h2>
     <dl class="kh-facts kh-small" id="folder-terms-list"></dl>

@@ -27,6 +27,7 @@ pub mod seal;
 pub mod sealed;
 pub mod setup;
 pub mod util;
+pub mod watch;
 pub mod web;
 
 use std::net::SocketAddr;
@@ -232,6 +233,7 @@ async fn serve_on(cfg: config::Config, store: events::Store) -> anyhow::Result<(
         ),
     }
     root::watch(app.clone());
+    watch::start(app.clone());
     let db = app.store.clone();
     let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = axum::serve(

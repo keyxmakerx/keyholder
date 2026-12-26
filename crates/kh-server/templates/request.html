@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% import "q.html" as q %}
 {% block page_mod %} kh-req{% endblock %}
 {% block content %}
 {% include "halt.html" %}
 <section class="kh-req-top" aria-labelledby="req-h">
   <p class="kh-eyebrow">{{ eyebrow }}</p>
-  <h1 id="req-h">{{ who }} asks for {% if new_key.is_some() %}a new key{% else %}a key{% endif %}</h1>
+  <h1 id="req-h">{% if pending %}Let {{ who }} use {% if new_key.is_some() %}a new key{% else %}{{ title }}{% endif %}?{% else %}{{ who }} asked for {% if new_key.is_some() %}a new key{% else %}{{ title }}{% endif %}{% endif %}</h1>
   <p class="kh-muted kh-small">{{ asked }}</p>
 </section>
 
@@ -12,47 +13,20 @@
 <div class="kh-panel"><p>{{ o }}</p><p><a href="/requests">Back to requests</a></p></div>
 {% endif %}
 
-<div class="kh-req-grid">
-<div class="kh-req-facts">
-<section class="kh-panel" aria-labelledby="facts-h">
-  <div class="kh-panel__head">
-    <h2 id="facts-h" class="kh-eyebrow">What Keyholder knows</h2>
-  </div>
-  <p class="kh-key">{{ title }}</p>
-  <dl class="kh-facts">
-    <div>
-      <dt>Tier</dt>
-      <dd>
-        <span class="kh-tier kh-tier--big kh-tier--{{ tier.class }}">{{ tier.word }}</span>
-        <span class="kh-muted">{{ tier_note }}</span>
-      </dd>
-    </div>
-    {% for f in facts %}
-    <div>
-      <dt>{{ f.dt }}</dt>
-      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
-    </div>
-    {% endfor %}
-  </dl>
+{% call q::flags(flags) %}{% endcall %}
 
-  {% if !flags.is_empty() %}
-  <div class="kh-stack" role="list" aria-label="Worth a look">
-    {% for f in flags %}
-    <div class="kh-flag" role="listitem">
-      <p><b>{{ f.title }}</b></p>
-      {% if let Some(d) = f.detail %}<p>{{ d }}</p>{% endif %}
-    </div>
-    {% endfor %}
-  </div>
-  {% endif %}
-</section>
-</div>
-
-<div class="kh-req-side">
 {% if pending %}
-<form id="approve" class="kh-stack-l" data-request="{{ id }}"{% if let Some(n) = new_key %} data-kind="{{ n.kind_value }}"{% endif %} aria-labelledby="terms-h">
+<form id="approve" class="kh-req-grid" data-request="{{ id }}"{% if let Some(n) = new_key %} data-kind="{{ n.kind_value }}"{% endif %} aria-labelledby="req-h">
+{% else %}
+<div class="kh-req-grid">
+{% endif %}
+<div class="kh-req-facts">
+<section class="{% if pending %}kh-signed{% else %}kh-panel{% endif %}" aria-labelledby="facts-h">
+  <h2 id="facts-h" class="kh-eyebrow">{% if pending %}What you sign{% else %}What it asked for{% endif %}</h2>
+  <p class="kh-key">{{ title }}</p>
+  {% if pending %}
   <section class="kh-stack" aria-labelledby="terms-h">
-    <h2 id="terms-h" class="kh-eyebrow">Terms</h2>
+    <h2 id="terms-h" class="kh-visually-hidden">Terms</h2>
     <div class="kh-terms">
       <div class="kh-term">
         <label for="t-for">For</label>
@@ -68,6 +42,23 @@
     <p class="kh-hint">You can lower these before you approve. Nobody can raise them above what it asked for or above the ceiling, you included.</p>
   </section>
 
+  {% endif %}
+  <dl class="kh-facts">
+    <div>
+      <dt>Tier</dt>
+      <dd>
+        <span class="kh-tier kh-tier--big kh-tier--{{ tier.class }}">{{ tier.word }}</span>
+        <span class="kh-muted">{{ tier_note }}</span>
+      </dd>
+    </div>
+    {% for f in facts %}
+    <div>
+      <dt>{{ f.dt }}</dt>
+      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% if pending %}
   {% if let Some(n) = new_key %}
   <fieldset class="kh-stack">
     <legend class="kh-eyebrow">Save the new key</legend>
@@ -107,23 +98,29 @@
   {% if n.brokerable %}{% include "destination_fields.html" %}{% endif %}
   {% endif %}
 
-  <section class="kh-claim" aria-labelledby="claim-h">
-    <h2 id="claim-h" class="kh-claim__label">The agent's reason. This is its claim; Keyholder has not checked it.</h2>
-    {% if !claims.is_empty() %}
-    <dl class="kh-facts kh-small">
-      {% for f in claims %}<div><dt>{{ f.dt }}</dt><dd>{{ f.dd }}</dd></div>{% endfor %}
-    </dl>
-    {% endif %}
-    <blockquote>{{ reason }}</blockquote>
-  </section>
+  {% endif %}
+  {% call q::also(details, pending) %}{% endcall %}
+</section>
+</div>
 
-  <details class="kh-more">
-    <summary>Request details</summary>
-    <dl class="kh-facts kh-small">
-      {% for f in details %}<div><dt>{{ f.dt }}</dt><dd><code>{{ f.dd }}</code></dd></div>{% endfor %}
-    </dl>
-  </details>
-
+<div class="kh-req-side">
+{% if !known.is_empty() %}
+<section class="kh-panel" aria-labelledby="known-h">
+  <h2 id="known-h" class="kh-eyebrow">What Keyholder knows</h2>
+  {% call q::facts(known) %}{% endcall %}
+</section>
+{% endif %}
+<section class="kh-claim" aria-labelledby="claim-h">
+  <h2 id="claim-h" class="kh-claim__label">The agent's reason. This is its claim; Keyholder has not checked it.{% if pending %} Your passkey signs it as that.{% endif %}</h2>
+  {% if !claims.is_empty() %}
+  <dl class="kh-facts kh-small">
+    {% for f in claims %}<div><dt>{{ f.dt }}</dt><dd>{{ f.dd }}</dd></div>{% endfor %}
+  </dl>
+  {% endif %}
+  <blockquote>{{ reason }}</blockquote>
+</section>
+{% include "said.html" %}
+{% if pending %}
   <section class="kh-panel" id="card-terms" aria-labelledby="signs-h" hidden>
     <h2 id="signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
     <dl class="kh-facts kh-small" id="card-terms-list"></dl>
@@ -135,39 +132,29 @@
   {% endif %}
   <div class="kh-decide">
     <div class="kh-decide__row">
-      <a class="kh-btn kh-btn--big" href="#decline">Decline</a>
+      <button class="kh-btn kh-btn--big" type="submit" form="decline">Decline</button>
       <button class="kh-btn kh-btn--big kh-btn--solid" type="submit" id="approve-btn"{% if blocked.is_some() %} disabled{% endif %}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8 11a4 4 0 1 1 8 0v1.5M12 11v6M6.5 14.5a6 6 0 0 0 11 0"/></svg>
         Approve with passkey
       </button>
     </div>
-  </div>
-</form>
-
-<form id="decline" class="kh-panel" method="post" action="/requests/{{ id }}/decline" aria-labelledby="dec-h">
-  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-  <h2 id="dec-h" class="kh-eyebrow">Decline</h2>
-  <div class="kh-field">
-    <label for="dec-note">A note for the agent (optional)</label>
-    <textarea id="dec-note" name="note" maxlength="500"></textarea>
+    <details class="kh-more">
+      <summary>Add a note if you decline</summary>
+      <div class="kh-field">
+        <label for="dec-note">A note for the agent (optional)</label>
+        <textarea id="dec-note" name="note" maxlength="500" form="decline"></textarea>
+      </div>
+    </details>
     <p class="kh-hint">Declining needs no passkey. Several declines in a row pause this identity.</p>
   </div>
-  <div class="kh-row">
-    <button class="kh-btn" type="submit">Decline this request</button>
-  </div>
-</form>
-{% else %}
-<section class="kh-claim" aria-labelledby="claim-h">
-  <h2 id="claim-h" class="kh-claim__label">The agent's reason. This is its claim; Keyholder has not checked it.</h2>
-  {% if !claims.is_empty() %}
-  <dl class="kh-facts kh-small">
-    {% for f in claims %}<div><dt>{{ f.dt }}</dt><dd>{{ f.dd }}</dd></div>{% endfor %}
-  </dl>
-  {% endif %}
-  <blockquote>{{ reason }}</blockquote>
-</section>
-{% include "said.html" %}
 {% endif %}
 </div>
+{% if pending %}
+</form>
+<form id="decline" method="post" action="/requests/{{ id }}/decline">
+  <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+</form>
+{% else %}
 </div>
+{% endif %}
 {% endblock %}
