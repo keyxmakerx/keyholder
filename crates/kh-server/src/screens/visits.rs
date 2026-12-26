@@ -271,6 +271,7 @@ pub struct Open {
     pub who: String,
     pub state: String,
     pub why: String,
+    pub ends: Option<i64>,
     /// The owner has to look at the machine.
     pub stuck: bool,
     /// It can still be asked back.
@@ -285,6 +286,7 @@ impl Open {
             who: r.identity.clone(),
             state: how(r, now),
             why: r.reason.clone(),
+            ends: r.ends_at,
             stuck: r.stuck_at.is_some(),
             take_back: r.can_end(now),
         }

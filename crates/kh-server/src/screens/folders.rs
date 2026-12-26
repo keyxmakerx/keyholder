@@ -272,6 +272,7 @@ pub struct Lent {
     pub access: &'static str,
     pub state: String,
     pub why: String,
+    pub ends: Option<i64>,
     /// The owner has to look at the machine.
     pub stuck: bool,
     /// It can still be asked back.
@@ -288,6 +289,7 @@ impl Lent {
             access: r.use_words(),
             state: how(r, now),
             why: r.reason.clone(),
+            ends: r.ends_at,
             stuck: r.stuck_at.is_some(),
             take_back: !r.is_recalled(now),
         }

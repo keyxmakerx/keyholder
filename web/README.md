@@ -37,7 +37,7 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
 
 ## Screens in mockups/
 
-`request.html` (phone one column, desktop two columns with the decision column in view), `now.html`, `setup.html`,
+`request.html` (phone one column, desktop two columns with the decision column in view), `setup.html`,
 `identity.html`, `keys.html`, `new-key.html` (a request for a key that doesn't exist yet, with a service guide) and
 `loan.html` (a loan the agent reported as not working, and the invitation to try again).
 
