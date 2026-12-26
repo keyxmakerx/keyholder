@@ -655,6 +655,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/policy:
     get:
@@ -677,6 +679,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/report:
     post:
@@ -708,6 +712,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/activity:
     post:
@@ -854,6 +860,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
     delete:
       tags: [root]
       operationId: cancelRoot
@@ -877,6 +885,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/requests/{id}/start:
     parameters:
@@ -943,6 +953,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/strays:
     post:
@@ -974,6 +986,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/{id}/visit:
     parameters:
@@ -1012,6 +1026,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/{id}/refusal:
     parameters:
@@ -1049,6 +1065,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/{id}/start:
     parameters:
@@ -1118,6 +1136,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/folders:
     post:
@@ -1233,6 +1253,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
     delete:
       tags: [root]
       operationId: cancelFolder
@@ -1256,6 +1278,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/folders/{id}/start:
     parameters:
@@ -1323,6 +1347,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/deliveries:
     post:
@@ -1429,6 +1455,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/deliveries/{id}:
     parameters:
@@ -1465,6 +1493,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
     delete:
       tags: [root]
       operationId: cancelDelivery
@@ -1488,6 +1518,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/deliveries/{id}/report:
     parameters:
@@ -1526,6 +1558,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/activity/orders:
     get:
@@ -1568,6 +1602,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/activity/orders/{id}:
     parameters:
@@ -1606,6 +1642,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/requests/{id}/result:
     parameters:
@@ -1641,6 +1679,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
 components:
   securitySchemes:
@@ -1810,7 +1850,8 @@ components:
     LendingHalted:
       description: |
         Nothing is lent or read right now. Code: `lending_halted`; `halted` says why. Cancelling requests and
-        returning loans still work.
+        returning loans still work, except while the reason is `database_behind`: then every agent and machine
+        is refused, and a machine sends its reports again later.
       content:
         application/json:
           schema:

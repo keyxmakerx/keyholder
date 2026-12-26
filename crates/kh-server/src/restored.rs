@@ -1,9 +1,10 @@
 //! Notices that an older copy of the database was put back, and `keyholder restored`, which lets Keyholder go on after it.
 //!
-//! An older copy still trusts what was taken away since it was made: agent tokens, passkeys, a recovery code, a pause.
+//! An older copy still trusts what was taken away since it was made: agent tokens, passkeys, machines, a recovery code,
+//! a pause.
 //! So Keyholder notes the head of its event log in the vault, within [`NOTE_EVERY`] of any event, and compares the two
 //! before it serves anything and before each new note. If this database does not hold the event that the vault knows,
-//! agents and approvals are refused until the owner runs `keyholder restored` at the console.
+//! agents, machines and approvals are refused until the owner runs `keyholder restored` at the console.
 //!
 //! What this cannot see: a copy put back together with a copy of the vault from the same time. Then both agree, and the
 //! owner has to run the command without being asked (`deploy/README.md`).
@@ -11,7 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kh_core::id::LoanId;
+use kh_core::id::{HostId, LoanId};
 use kh_vault::{Mark, VaultClient};
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -19,12 +20,16 @@ use tokio::task::JoinHandle;
 
 use crate::auth::people;
 use crate::events::{Actor, Store, StoreError, ev};
+use crate::root;
 use crate::util::now_rfc3339;
 
 /// How often the head is noted, when it moved.
 pub const NOTE_EVERY: Duration = Duration::from_secs(5);
 /// How long a stop waits for the last note.
 const LAST_WAIT: Duration = Duration::from_secs(3);
+
+/// How many machines an alert names.
+const NAMED: usize = 20;
 
 /// What the database knows about being the newest one.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -256,12 +261,14 @@ impl Noting {
         ))
         .await?;
         tx.commit().await?;
+        let machines = machines_text(&self.store).await?;
         tracing::warn!(reason = %what, "this database is an older copy; run `keyholder restored`");
         self.alert(
             "Keyholder: its database is an older copy, lending halted",
             &format!(
                 "{what} Nothing is lent and nothing can be approved until you run keyholder restored on Keyholder's \
-                 machine. If you did not put a backup back, someone changed Keyholder's database: look at that machine."
+                 machine. If you did not put a backup back, someone changed Keyholder's database: look at that machine. \
+                 {machines}"
             ),
         )
         .await;
@@ -353,6 +360,51 @@ pub async fn trusted(store: &Store) -> Result<Vec<Trusted>, sqlx::Error> {
     .await
 }
 
+/// A machine that this database lets call.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    /// In Unix milliseconds, as the other one.
+    pub enrolled_at: i64,
+    pub last_seen_at: Option<i64>,
+}
+
+/// Every machine that this database lets call, in a fixed order.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn machines(store: &Store) -> Result<Vec<Machine>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, name, enrolled_at, last_seen_at FROM hosts
+         WHERE enrolled_at IS NOT NULL AND removed_at IS NULL ORDER BY enrolled_at, id",
+    )
+    .fetch_all(store.pool())
+    .await
+}
+
+/// Says which machines this database lets call, for an alert.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn machines_text(store: &Store) -> Result<String, sqlx::Error> {
+    let all = machines(store).await?;
+    if all.is_empty() {
+        return Ok("This copy has no machines.".into());
+    }
+    let mut names: Vec<_> = all.iter().take(NAMED).map(|m| m.name.as_str()).collect();
+    let more = format!("{} more", all.len().saturating_sub(NAMED));
+    if all.len() > NAMED {
+        names.push(&more);
+    }
+    Ok(format!(
+        "Machines in this copy: {}. Remove any that should no longer be there.",
+        names.join(", ")
+    ))
+}
+
 /// What the vault last knew, for [`restore`].
 ///
 /// # Errors
@@ -389,13 +441,14 @@ pub struct Summary {
     pub identities: u32,
     pub sessions: u64,
     pub passkeys: usize,
+    pub machines: usize,
     /// Recovery codes in this copy that were used or replaced since.
     pub codes: u64,
 }
 
 /// Lets Keyholder go on with a database that was put back: ends every agent token and loan, pauses every identity, signs
-/// everyone out, removes the passkeys in `remove`, marks a recovery code used unless it is the one the vault knows, and
-/// starts a new run of notes.
+/// everyone out, removes the passkeys in `remove` and the machines in `gone`, ends every enrolment code, marks a recovery
+/// code used unless it is the one the vault knows, and starts a new run of notes.
 ///
 /// # Errors
 ///
@@ -404,6 +457,7 @@ pub async fn restore(
     store: &Store,
     known: Option<&Mark>,
     remove: &[Trusted],
+    gone: &[Machine],
 ) -> anyhow::Result<Summary> {
     let by = Actor::Recovery;
     let mut tx = store.begin_write().await?;
@@ -443,6 +497,23 @@ pub async fn restore(
         ))
         .await?;
     }
+    let why = json!({ "why": "keyholder restored" });
+    for m in gone {
+        let id = HostId::parse(&m.id)?;
+        root::remove_host_in(&mut tx, id, by, why.clone())
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!("{} can't be removed: {e}. Nothing was changed.", m.name)
+            })?;
+    }
+    // A code that still waits may have been used since.
+    let waiting: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM hosts WHERE enrolled_at IS NULL AND removed_at IS NULL")
+            .fetch_all(tx.conn())
+            .await?;
+    for id in &waiting {
+        root::remove_host_in(&mut tx, HostId::parse(id)?, by, why.clone()).await?;
+    }
     // Without a note there is nothing to tell a used code by.
     let codes = match known {
         None => 0,
@@ -473,6 +544,7 @@ pub async fn restore(
             "identities_paused": ended.identities,
             "sessions_ended": sessions,
             "passkeys_removed": remove.len(),
+            "machines_removed": gone.len(),
             "recovery_codes_ended": codes,
         }),
     ))
@@ -485,14 +557,15 @@ pub async fn restore(
         identities: ended.identities,
         sessions,
         passkeys: remove.len(),
+        machines: gone.len(),
         codes,
     })
 }
 
-/// Reads which passkeys to remove from what was typed: numbers from the list, with spaces or commas between. `None` if it
-/// is anything else.
+/// Reads which entries of a list to remove from what was typed: numbers from the list, with spaces or commas between.
+/// `None` if it is anything else.
 #[must_use]
-pub fn picked(typed: &str, listed: &[Trusted]) -> Option<Vec<Trusted>> {
+pub fn picked<T: Clone>(typed: &str, listed: &[T]) -> Option<Vec<T>> {
     let mut n = typed
         .split([' ', ','])
         .filter(|w| !w.is_empty())

@@ -14,7 +14,7 @@ use kh_server::auth::people;
 use kh_server::config::Config;
 use kh_server::db::{self, settings};
 use kh_server::events::{Actor, ev};
-use kh_server::{alerts, anchor, recovery, restored, setup};
+use kh_server::{alerts, anchor, recovery, restored, screens, setup};
 
 #[derive(Parser)]
 #[command(
@@ -64,7 +64,7 @@ enum Command {
     /// identity, removes every person, passkey and recovery code, and prints a fresh setup code.
     ResetOwner,
     /// Run this after you put a backup of Keyholder's database back. It ends every AI token and loan, pauses every AI,
-    /// signs everyone out, and lists the passkeys for you to check.
+    /// signs everyone out, and lists the passkeys and machines for you to check.
     Restored,
 }
 
@@ -365,8 +365,8 @@ async fn restored(cfg: &Config) -> anyhow::Result<()> {
         (None, None) => println!("The vault has no note of an earlier database."),
     }
     println!(
-        "It ends every AI token and loan, pauses every AI identity and signs everyone out. Keys, limits, machines and the \
-         event history stay as they are in this copy."
+        "It ends every AI token and loan, pauses every AI identity and signs everyone out. Keys, limits and the event \
+         history stay as they are in this copy."
     );
     let keys = restored::trusted(&store).await?;
     println!();
@@ -390,10 +390,35 @@ async fn restored(cfg: &Config) -> anyhow::Result<()> {
         restored::picked(&typed, &keys)
             .ok_or_else(|| anyhow::anyhow!("Type numbers from the list. Nothing was changed."))?
     };
+    let machines = restored::machines(&store).await?;
+    println!();
+    let gone = if machines.is_empty() {
+        println!("This copy has no machines.");
+        Vec::new()
+    } else {
+        println!(
+            "These machines can ask for access in this copy, also ones you removed after it was made:"
+        );
+        let day = |ms| screens::fmt::date(ms, cfg.utc_offset_minutes);
+        for (i, m) in machines.iter().enumerate() {
+            let seen = m
+                .last_seen_at
+                .map_or_else(|| "never".into(), |ms| format!("on {}", day(ms)));
+            println!(
+                "  {}. {}, added on {}, last seen {seen}",
+                i + 1,
+                m.name,
+                day(m.enrolled_at)
+            );
+        }
+        let typed = prompt("Numbers of the machines to remove, or Enter to keep them all: ")?;
+        restored::picked(&typed, &machines)
+            .ok_or_else(|| anyhow::anyhow!("Type numbers from the list. Nothing was changed."))?
+    };
     if prompt("Type restored to confirm: ")? != "restored" {
         anyhow::bail!("Nothing was changed.");
     }
-    let s = restored::restore(&store, known.as_ref(), &remove).await?;
+    let s = restored::restore(&store, known.as_ref(), &remove, &gone).await?;
     let files = kh_vault::tokenfile::TokenFiles::open(
         cfg.data_dir.join("loan-tokens"),
         vault.token_file_key(),
@@ -409,23 +434,26 @@ async fn restored(cfg: &Config) -> anyhow::Result<()> {
         "Keyholder: running on a restored database",
         &format!(
             "keyholder restored was run. {} AI token(s) ended, {} identity(ies) paused, {} loan(s) taken back, {} \
-             passkey(s) removed. If this was not you, shut Keyholder down now.",
+             passkey(s) and {} machine(s) removed. If this was not you, shut Keyholder down now. {}",
             s.tokens,
             s.identities,
             s.loans.len(),
-            s.passkeys
+            s.passkeys,
+            s.machines,
+            restored::machines_text(&store).await?
         ),
     )
     .await;
     println!(
         "Done: {} AI token(s) ended, {} identity(ies) paused, {} loan(s) and {} request(s) ended, {} browser(s) signed \
-         out, {} passkey(s) removed.",
+         out, {} passkey(s) and {} machine(s) removed.",
         s.tokens,
         s.identities,
         s.loans.len(),
         s.requests,
         s.sessions,
-        s.passkeys
+        s.passkeys,
+        s.machines
     );
     if s.codes > 0 {
         println!(
@@ -443,7 +471,7 @@ async fn restored(cfg: &Config) -> anyhow::Result<()> {
     }
     println!("Then log in at {} and:", cfg.origin_str());
     println!(
-        "  - look through each AI's limits, the machines and where each key may be sent: changes after the backup are gone;"
+        "  - look through each AI's limits, the machines' rules and where each key may be sent: changes after the backup are gone;"
     );
     println!("  - give each AI a new token, and resume it.");
     Ok(())
