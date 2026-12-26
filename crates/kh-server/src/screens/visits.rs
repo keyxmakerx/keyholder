@@ -378,14 +378,12 @@ fn details(d: &VisitDoc) -> Vec<Fact> {
         ("Request", d.id.to_string()),
         ("Machine", d.host.to_string()),
         ("AI identity", d.identity.to_string()),
-        ("Account number", d.uid.to_string()),
+        ("AI's account", format!("{} ({})", shown(&d.account), d.uid)),
+        ("One-time number", d.nonce.clone()),
+        ("Form", format!("version {}", d.v)),
     ]
     .into_iter()
-    .map(|(dt, dd)| Fact {
-        dt,
-        dd,
-        muted: None,
-    })
+    .map(|(dt, dd)| Fact::new(dt, dd))
     .collect()
 }
 

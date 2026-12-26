@@ -1033,7 +1033,7 @@ async fn the_card_shows_hostile_text_whole_and_as_text() {
         "It uses files that the AI wrote.",
         "letters from outside plain English",
         "There is a long gap in it.",
-        "the file “conf”, shown whole below",
+        "the file “conf”, shown whole here",
         ">empty<",
     ] {
         at(&card, note);
@@ -1076,7 +1076,7 @@ async fn a_task_card_says_what_the_ai_chose_and_how_the_run_went() {
     m.ask(&doc, WHY, &files).await.unwrap().ok_json().unwrap();
     let card = w.page(&format!("/runs/{id}")).await;
     for text in [
-        "CI bot asks to run this as root on web",
+        "Let CI bot run this as root on web?",
         "Restart a website",
         "the AI chose the “unit” in this",
         "systemctl can start other programs.",
@@ -2157,16 +2157,16 @@ async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_ser
     let id = ask().await;
     let card_at = format!("/deliveries/{id}");
     let card = w.page(&card_at).await;
-    // The facts, then the warnings in the order of the decision, then the claim, then the button.
+    // The warnings in the order of the decision, then the facts, then the claim, then the button.
     let order = [
-        "db-password for site.service",
+        "can make it reveal the value",
+        "listens on the port 8080",
+        "The service restarts when the value arrives.",
+        "<p class=\"kh-key\" id=\"delivery\">",
         "It runs as www-data, with the groups www-data.",
         "as its systemd credential db_password",
         "/usr/bin/site (root&#39;s)",
         "only the place, never the value",
-        "can make it reveal the value",
-        "listens on the port 8080",
-        "The service restarts when the value arrives.",
         "This is its claim",
         "id=\"approve-delivery\"",
     ]

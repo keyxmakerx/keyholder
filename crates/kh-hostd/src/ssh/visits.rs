@@ -814,8 +814,7 @@ impl Visits {
             let Some(call) = unlocked(&self.state).unsent.front().cloned() else {
                 break;
             };
-            // A no won't become a yes.
-            if !matches!(net.call(call), Reply::Done | Reply::No { .. }) {
+            if !net.call(call).settles() {
                 return Ok(());
             }
             unlocked(&self.state).unsent.pop_front();
@@ -827,10 +826,7 @@ impl Visits {
             }
             let at = self.file(id, "ended");
             let Some(report) = read(&at)? else { continue };
-            if !matches!(
-                net.call(Call::SshReport { id, report }),
-                Reply::Done | Reply::No { .. }
-            ) {
+            if !net.call(Call::SshReport { id, report }).settles() {
                 return Ok(());
             }
             remove(&at)?;

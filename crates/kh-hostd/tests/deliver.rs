@@ -836,12 +836,17 @@ struct Told {
     away: AtomicBool,
     /// Doesn't know this machine any more.
     unknown: AtomicBool,
+    /// Refuses every machine for now, as after an older copy of its database was put back.
+    halted: AtomicBool,
 }
 
 impl Net for Told {
     fn call(&self, call: Call) -> Reply {
         match call {
             _ if self.away.load(Ordering::SeqCst) => Reply::Unreachable,
+            _ if self.halted.load(Ordering::SeqCst) => Reply::No {
+                code: "lending_halted".to_owned(),
+            },
             Call::DeliveryWork if self.unknown.load(Ordering::SeqCst) => Reply::No {
                 code: "unauthorized".to_owned(),
             },
@@ -1062,6 +1067,12 @@ fn a_credential_is_written_looked_after_and_removed() {
     assert_eq!(k.stand().len(), 1);
     let mut heard = written(true);
     heard.extend(gone("replaced"));
+    // While Keyholder refuses everything, nothing is lost and nothing ends.
+    k.net.halted.store(true, Ordering::SeqCst);
+    assert_eq!(k.hears(), []);
+    assert_eq!(k.d.follow(&k.net), None);
+    assert_eq!(k.stand().len(), 1);
+    k.net.halted.store(false, Ordering::SeqCst);
     assert_eq!(k.hears(), heard);
     k.tick();
 

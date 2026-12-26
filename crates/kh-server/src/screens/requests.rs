@@ -139,6 +139,16 @@ pub struct Fact {
     pub muted: Option<String>,
 }
 
+impl Fact {
+    pub(super) fn new(dt: &'static str, dd: impl Into<String>) -> Self {
+        Self {
+            dt,
+            dd: dd.into(),
+            muted: None,
+        }
+    }
+}
+
 /// Something worth a look before approving.
 #[derive(Debug)]
 pub struct Flag {
@@ -192,7 +202,10 @@ struct CardPage {
     title: String,
     tier: Tier,
     tier_note: &'static str,
+    /// What the passkey signs, in words.
     facts: Vec<Fact>,
+    /// What Keyholder knows besides. It isn't signed.
+    known: Vec<Fact>,
     flags: Vec<Flag>,
     duration: TermInput,
     uses: TermInput,
@@ -490,10 +503,11 @@ pub async fn card(
     .filter(|_| pending);
 
     let mut facts = Vec::new();
+    let mut known = Vec::new();
     let mut claims = Vec::new();
     let (title, tier, new_key) = match &card.key {
         Some(k) => {
-            facts.push(Fact {
+            known.push(Fact {
                 dt: "It can",
                 dd: if k.description.is_empty() {
                     "No description yet.".into()
@@ -504,12 +518,12 @@ pub async fn card(
             });
             facts.push(Fact {
                 dt: "Kind",
-                dd: match &k.folder {
-                    Some(f) => format!("{}, in the {f} folder", fmt::kind(k.kind)),
-                    None => fmt::kind(k.kind).into(),
-                },
+                dd: fmt::kind(k.kind).into(),
                 muted: None,
             });
+            if let Some(f) = &k.folder {
+                known.push(Fact::new("Folder", f.as_str()));
+            }
             if let Some(d) = &destination {
                 facts.extend(destination_facts(d, &card.ceiling));
             }
@@ -535,7 +549,7 @@ pub async fn card(
             } else {
                 String::new()
             };
-            facts.push(Fact {
+            known.push(Fact {
                 dt: "Before",
                 dd: before,
                 muted: Some(format!("{others}{rotated}")),
@@ -573,7 +587,8 @@ pub async fn card(
                 r.new_kind.map_or("key", |k| k.as_str())
             );
             (
-                format!("A new {} for {service}", lower_first(kind)),
+                // The service is the agent's word, so it stands with its claims.
+                format!("A new {}", lower_first(kind)),
                 ExposureTier::Brokered,
                 Some(NewKey {
                     kind_value: r.new_kind.map_or("", |k| k.as_str()),
@@ -628,23 +643,29 @@ pub async fn card(
         meter_value: uses_cap,
         ceiling: format!("ceiling {ceil_uses}"),
     };
-    let details = vec![
-        Fact {
-            dt: "Request",
-            dd: r.id.clone(),
-            muted: None,
-        },
-        Fact {
-            dt: "Identity",
-            dd: card.identity_id.clone(),
-            muted: None,
-        },
-        Fact {
-            dt: "Open loans",
-            dd: format!("{} of {} allowed", card.open_loans, c.max_open_loans),
-            muted: None,
-        },
+    let mut details = vec![
+        Fact::new("Request", r.id.as_str()),
+        Fact::new("Identity", format!("{} {}", r.identity, card.identity_id)),
     ];
+    if let Some(k) = &card.key {
+        details.push(Fact::new("Key", k.id.as_str()));
+    }
+    details.extend([
+        Fact::new(
+            "The most it may get",
+            format!("{}, {}", fmt::duration(ceil_secs), fmt::uses(ceil_uses)),
+        ),
+        Fact::new(
+            "Open loans",
+            format!("{} of {} allowed", card.open_loans, c.max_open_loans),
+        ),
+    ]);
+    if let Some(d) = &destination {
+        details.push(Fact::new(
+            "Where it goes, SHA-256",
+            kh_lend::destination_sha256(d).map_err(app_error)?,
+        ));
+    }
     let mut flags = flags(&card, offset);
     if let Some(d) = &destination {
         flags.extend(destination_flags(&app, d).await);
@@ -669,6 +690,7 @@ pub async fn card(
         tier_note: tier_note(tier),
         tier: tier.into(),
         facts,
+        known,
         flags,
         duration,
         uses,

@@ -38,7 +38,9 @@ mod vault;
 mod views;
 pub mod visit;
 
-pub use approve::{APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId, ValueSource};
+pub use approve::{
+    APPROVE_ACTION, ApprovalInput, Approved, NewKeyInput, ProofId, ValueSource, destination_sha256,
+};
 pub use audit::{AuditFinding, AuditReport, AuditWatch};
 pub use backend::{
     Backend, Clock, Expose, FailureKind, MintTerms, Minted, SystemClock, VaultFailure, VaultState,
