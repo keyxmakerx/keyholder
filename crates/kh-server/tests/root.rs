@@ -2135,7 +2135,7 @@ async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_ser
     m.report("on").await.unwrap().ok_json().unwrap();
     let machine = format!("/machines/{host}");
     let page = w.page(&machine).await;
-    at(&page, "It may ask to have delivered: site-db.");
+    at(&page, "<dt>Deliveries</dt><dd><code>site-db</code></dd>");
     at(
         &page,
         "db-password to site.service, which restarts, as the credential db_password",
