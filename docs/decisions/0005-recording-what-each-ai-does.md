@@ -295,7 +295,8 @@ still need to read every file in lent folders, so it would add a boundary with l
 - **Work handed to another account or machine**, over SSH or through a service that acts for the AI.
 - **Between two looks.** A file that is changed twice within two seconds shows as one change. A stop is noticed within
   30 seconds at most, and what was done in a lent folder in that time shows in the next walk, but reads may not.
-- **Secrets of an unknown shape in arguments** reach Keyholder's database and its backups.
+- **Secrets of an unknown shape in arguments** reach Keyholder's database and its backups. One example is a
+  password file that a shell writes with a here-document (`cat > f <<EOF`) and another command then reads.
 - **`auditd`'s own copy.** `/var/log/audit` holds every argument with nothing removed, and its permissions are the
   owner's. It must stay readable by root only. `kh-hostd doctor` warns if the account can read it. An AI can push older
   entries out of it by doing very much, and slowly enough that no alert says so.

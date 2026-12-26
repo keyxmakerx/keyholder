@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::api::{Api, CallError, RuleBrief};
 use crate::sudo::{DECLINED, ENDED, EXPIRED, FAILED, REFUSED};
-use crate::{Error, output, ssh};
+use crate::{Error, output, ssh, used};
 
 /// How often to ask again at most, should the server not hold the call.
 const LEAST: Duration = Duration::from_secs(1);
@@ -164,7 +164,11 @@ pub fn done(api: &Api, id: &str, json: bool) -> Result<i32, Error> {
     if json {
         output::json(&v);
     } else {
-        output::note(&format!("kh: {}", words(&read(&v)?)));
+        let v = read(&v)?;
+        output::note(&format!("kh: {}", words(&v)));
+        if v.ends_at.is_some() && matches!(v.state.as_str(), "ending" | "ended") {
+            used::ask(&id.to_string());
+        }
     }
     Ok(0)
 }
