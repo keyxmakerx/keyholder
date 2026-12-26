@@ -50,11 +50,11 @@ pub struct StepView {
 pub(crate) fn steps(p: Progress, current: u8) -> Vec<StepView> {
     let done = [p.vault, p.owner, p.alerts, p.recovery, p.complete];
     let titles = [
-        "Set up the vault",
-        "Create the owner",
-        "Set up alerts",
-        "Save recovery details",
-        "Add an AI identity",
+        "The vault",
+        "You",
+        "Alerts",
+        "Recovery sheet",
+        "Your first AI",
     ];
     (1..=5u8)
         .map(|n| {
@@ -198,7 +198,7 @@ async fn owner_page(State(app): State<AppState>, s: Session) -> AppResult<Respon
         return Ok(see_other("/setup/vault"));
     }
     page(&OwnerPage {
-        c: Chrome::new("Create the owner", "setup-owner", &s),
+        c: Chrome::new("Make your passkey", "setup-owner", &s),
         steps: steps(p, 2),
         require_uv: settings::require_uv(app.store.pool()).await?,
     })
@@ -493,7 +493,7 @@ async fn recovery_page(State(app): State<AppState>, s: Session) -> AppResult<Res
         .await?
         .ok_or(AppError::NotFound)?;
     page(&RecoveryPage {
-        c: Chrome::new("Save recovery details", "setup-recovery", &s),
+        c: Chrome::new("Keep this sheet", "setup-recovery", &s),
         steps: steps(p, 4),
         code,
         owner: me.display_name,

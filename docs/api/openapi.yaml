@@ -41,7 +41,8 @@ info:
     Asking for a canary, or naming one in a read, also pauses the identity, takes back every loan it holds and
     cancels its requests. The pause is written with the refusal; the take-backs are queued and run after the
     answer is formed, so they do not change its timing. The agent learns of the trip only from its next call,
-    which gets `403 identity_paused`.
+    which gets `403 identity_paused`. Every refused request for a key takes at least 50 milliseconds, so the little
+    more that is written for a canary doesn't show.
 
     ## Lending can stop
 
@@ -655,6 +656,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/policy:
     get:
@@ -677,6 +680,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/report:
     post:
@@ -708,6 +713,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/activity:
     post:
@@ -854,6 +861,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
     delete:
       tags: [root]
       operationId: cancelRoot
@@ -877,6 +886,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/requests/{id}/start:
     parameters:
@@ -943,6 +954,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/strays:
     post:
@@ -974,6 +987,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/{id}/visit:
     parameters:
@@ -1012,6 +1027,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/{id}/refusal:
     parameters:
@@ -1049,6 +1066,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/ssh/{id}/start:
     parameters:
@@ -1118,6 +1137,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/folders:
     post:
@@ -1233,6 +1254,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
     delete:
       tags: [root]
       operationId: cancelFolder
@@ -1256,6 +1279,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/folders/{id}/start:
     parameters:
@@ -1323,6 +1348,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/deliveries:
     post:
@@ -1429,6 +1456,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/deliveries/{id}:
     parameters:
@@ -1465,6 +1494,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
     delete:
       tags: [root]
       operationId: cancelDelivery
@@ -1488,6 +1519,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/deliveries/{id}/report:
     parameters:
@@ -1526,6 +1559,8 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/activity/orders:
     get:
@@ -1568,6 +1603,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/activity/orders/{id}:
     parameters:
@@ -1606,6 +1643,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
   /api/v1/root/requests/{id}/result:
     parameters:
@@ -1641,6 +1680,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
 
 components:
   securitySchemes:
@@ -1810,7 +1851,8 @@ components:
     LendingHalted:
       description: |
         Nothing is lent or read right now. Code: `lending_halted`; `halted` says why. Cancelling requests and
-        returning loans still work.
+        returning loans still work, except while the reason is `database_behind`: then every agent and machine
+        is refused, and a machine sends its reports again later.
       content:
         application/json:
           schema:
@@ -2309,12 +2351,29 @@ components:
         scope:
           type: object
           required: [folders, keys]
-          description: The folders and keys it may ask for, with their names so a client can show them.
+          description: |
+            The folders and keys it may ask for, with their names so a client can show them. A folder lists the names
+            of its keys, never a value. Decoys are left out, and asking for one is answered as for any key that isn't
+            listed.
           properties:
             folders:
               type: array
               items:
-                $ref: "#/components/schemas/Named"
+                type: object
+                required: [id, name, keys, more_keys]
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  keys:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: string
+                  more_keys:
+                    type: boolean
+                    description: Whether the folder has more keys than are listed.
             keys:
               type: array
               items:

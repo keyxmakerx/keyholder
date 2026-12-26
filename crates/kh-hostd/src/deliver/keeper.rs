@@ -1017,8 +1017,7 @@ impl Deliveries {
             let Some(call) = unlocked(&self.state).unsent.front().cloned() else {
                 break;
             };
-            // A no won't become a yes.
-            if !matches!(net.call(call), Reply::Done | Reply::No { .. }) {
+            if !net.call(call).settles() {
                 return;
             }
             unlocked(&self.state).unsent.pop_front();
@@ -1030,10 +1029,7 @@ impl Deliveries {
                 }
                 let at = self.file(id, "ended");
                 let Some(report) = read(&at)? else { continue };
-                if !matches!(
-                    net.call(Call::DeliveryReport { id, report }),
-                    Reply::Done | Reply::No { .. }
-                ) {
+                if !net.call(Call::DeliveryReport { id, report }).settles() {
                     return Ok(());
                 }
                 remove(&at)?;

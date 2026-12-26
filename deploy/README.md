@@ -281,20 +281,20 @@ docker compose -f deploy/compose.yaml --profile app cp -a ./keyholder-backups/20
 docker compose -f deploy/compose.yaml --profile app start keyholder
 ```
 
-An older copy still trusts what you took away after it was made: AI tokens you revoked, passkeys you removed, a
-recovery code you used, an AI you paused. So **after every restore**, unseal the vault if it is sealed, and run:
+An older copy still trusts what you took away after it was made: AI tokens you revoked, passkeys and machines you
+removed, a recovery code you used, an AI you paused. So **after every restore**, unseal the vault if it is sealed, and run:
 
 ```sh
 docker exec -it keyholder keyholder restored
 ```
 
-It lists the passkeys in this copy, and you type the numbers of those that should no longer work. Then it ends every AI
+It lists the passkeys and then the machines in this copy, and you type the numbers of those that should no longer work. Then it ends every AI
 token, loan and waiting request, pauses every AI, and signs everyone out. A recovery code that was used or replaced since
-the backup stops working too. Afterwards, look through each AI's limits, the machines and where each key may be sent,
+the backup stops working too. Afterwards, look through each AI's limits, the rules of each machine and where each key may be sent,
 since your changes to those are gone as well. Then give each AI a new token and resume it.
 
 Keyholder notices most restores by itself. Within seconds of any event it notes in the vault how far its log goes, and it
-compares the two at each start. If the database is older, it refuses every AI and every approval, alerts, and says so on
+compares the two at each start. If the database is older, it refuses every AI, every machine and every approval, alerts, and says so on
 the Now page until you run the command. If you see that and did not restore anything, someone changed Keyholder's
 database: find out who can write to it.
 

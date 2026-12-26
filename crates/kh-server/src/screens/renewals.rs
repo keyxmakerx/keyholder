@@ -9,7 +9,7 @@ use kh_core::root::delivery::{DeliveryDoc, MAX_RENEWED, ServiceFile, renewal_lis
 use kh_core::root::shown::shown;
 use sqlx::SqlitePool;
 
-use super::deliveries::{DeliveryRow, facts, how, rows, warnings};
+use super::deliveries::{DeliveryRow, details, facts, how, rows, warnings};
 use super::now::Ask;
 use super::requests::Fact;
 use super::{chrome, halt_note, lending, person_or_redirect, query};
@@ -71,6 +71,7 @@ struct Ready {
     changed: Vec<String>,
     warnings: Vec<String>,
     facts: Vec<Fact>,
+    details: Vec<Fact>,
     /// Why it can't be approved now.
     blocked: Option<String>,
 }
@@ -189,6 +190,7 @@ async fn place(app: &AppState, old: &DeliveryRow, now: i64) -> AppResult<Place> 
             .chain(n.not_recorded(now))
             .collect(),
         facts: facts(&n, &d),
+        details: details(&d),
         hash: renewal_list([d.text().as_str()]),
         id: n.id,
         blocked,

@@ -199,10 +199,19 @@ impl World {
 
     /// As `keyholder restored` does it.
     async fn restored(&self, remove: &str) -> anyhow::Result<restored::Summary> {
+        self.restored_without(remove, "").await
+    }
+
+    async fn restored_without(
+        &self,
+        remove: &str,
+        machines: &str,
+    ) -> anyhow::Result<restored::Summary> {
         let known = restored::known(&self.store, &self.vault).await?;
         let keys = restored::trusted(&self.store).await?;
         let remove = restored::picked(remove, &keys).unwrap();
-        restored::restore(&self.store, known.as_ref(), &remove).await
+        let gone = restored::picked(machines, &restored::machines(&self.store).await?).unwrap();
+        restored::restore(&self.store, known.as_ref(), &remove, &gone).await
     }
 }
 
@@ -552,4 +561,112 @@ async fn the_command_works_unasked_when_vault_and_database_were_put_back_togethe
     w.noting().begin().await.unwrap();
     assert_eq!(w.state().await.behind_at, None);
     assert!(w.names()[0].starts_with("1-3-"), "{:?}", w.names());
+}
+
+/// A machine that enrolled: its row and the hash of its token, as an enrolment leaves them.
+async fn machine(w: &World, n: u8, name: &str) -> (String, Agent) {
+    let id = kh_core::id::HostId::from_parts(u64::from(n), [n; 10])
+        .unwrap()
+        .to_string();
+    let token = format!("khh_{name}");
+    sqlx::query(
+        "INSERT INTO hosts (id, name, created_at, token_hash, enrolled_at) VALUES (?, ?, 1, ?, ?)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(&kh_server::util::sha256(token.as_bytes())[..])
+    .bind(i64::from(n))
+    .execute(w.store.pool())
+    .await
+    .unwrap();
+    (id, Agent::new(w.base.clone(), &token).unwrap())
+}
+
+#[tokio::test]
+async fn a_machine_removed_after_the_copy_stays_away() {
+    let mut w = World::new().await;
+    let mut noting = w.up().await;
+    let code = kh_server::setup::issue_code(w.store.pool()).await.unwrap();
+    let (mut owner, _) = Owner::set_up(w.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    let (old_id, old) = machine(&w, 1, "old").await;
+    let (_, kept) = machine(&w, 2, "kept").await;
+    // One that waits for its code to be typed.
+    let input = json!({ "name": "waiting" });
+    let (_, r) = owner
+        .step_up("host.enrol", None, input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let waiting = "SELECT count(*) FROM hosts WHERE name = 'waiting' AND removed_at IS NULL";
+    assert_eq!(w.count(waiting).await, 1);
+    let policy = "/api/v1/root/policy";
+    assert_eq!(old.get(policy).await.unwrap().status, StatusCode::OK);
+    noting.step().await.unwrap();
+    let copy = w.copy().await;
+    owner
+        .browser
+        .post_form(&format!("/machines/{old_id}/remove"), &[])
+        .await
+        .unwrap();
+    let r = old.get(policy).await.unwrap();
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    noting.step().await.unwrap();
+
+    w.down().await;
+    w.put_back(&copy).await;
+    w.up().await;
+    // None is served, since nobody knows yet which of them should be. None can be added with an old code either.
+    let report = json!({ "accepted_serial": 0, "low_disk": false });
+    let hello = json!({ "random": "00".repeat(32), "proof": "00".repeat(32) });
+    for m in [&old, &kept] {
+        for r in [
+            m.get(policy).await.unwrap(),
+            m.get("/api/v1/root/ssh/work?wait=0").await.unwrap(),
+            m.post("/api/v1/root/report", &report).await.unwrap(),
+            m.post("/api/v1/root/enrol", &hello).await.unwrap(),
+        ] {
+            assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.body);
+            assert!(r.body.contains("database_behind"), "{}", r.body);
+        }
+    }
+    assert_eq!(
+        restored::machines_text(&w.store).await.unwrap(),
+        "Machines in this copy: old, kept. Remove any that should no longer be there."
+    );
+
+    let s = w.restored_without("", "1").await.unwrap();
+    assert_eq!(s.machines, 1);
+    let r = old.get(policy).await.unwrap();
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    let r = kept.get(policy).await.unwrap();
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(w.count(waiting).await, 0);
+    assert_eq!(
+        w.count("SELECT count(*) FROM host_codes WHERE code IS NOT NULL")
+            .await,
+        0
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind = 'host.removed'")
+            .await,
+        2
+    );
+    w.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_machine_is_heard_while_the_copy_is_only_unchecked() {
+    let mut w = World::new().await;
+    w.up().await;
+    let (_, m) = machine(&w, 1, "box").await;
+    w.down().await;
+    w.kv.lock().unwrap().sealed = true;
+    w.store = kh_server::db::open(&w.cfg.database_path()).await.unwrap();
+    w.up().await;
+    assert!(w.state().await.waiting_since.is_some());
+    let report = json!({ "accepted_serial": 0, "low_disk": false });
+    let r = m.post("/api/v1/root/report", &report).await.unwrap();
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }

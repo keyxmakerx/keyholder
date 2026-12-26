@@ -41,6 +41,7 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &crate::root::actions::DeliveryRenew,
     &crate::root::looks::ActivityShow,
     &crate::root::looks::ActivityGapSeen,
+    &crate::watch::actions::WatchExpect,
 ];
 
 pub fn find(name: &str) -> Option<&'static dyn StepUpAction> {

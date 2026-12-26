@@ -9,44 +9,52 @@
   <div class="kh-row"><a class="kh-btn kh-btn--solid" href="/keys/new">Add a key</a></div>
 </div>
 
-<section class="kh-panel" aria-labelledby="tiers-h">
-  <h2 id="tiers-h" class="kh-eyebrow">What each tier gives away</h2>
-  <dl class="kh-facts">
-    <div><dt><span class="kh-tier kh-tier--brokered">Brokered</span></dt><dd>Nothing. Keyholder adds the key to the agent's request and sends it only where you said it may go.</dd></div>
-    <div><dt><span class="kh-tier kh-tier--minted">Minted</span></dt><dd>A short-lived key made for one loan and destroyed when it ends. <span class="kh-muted">Not available yet.</span></dd></div>
-    <div><dt><span class="kh-tier kh-tier--exposed">Exposed</span></dt><dd>Kept in the vault, with nowhere it may be sent. No agent can use it. <span class="kh-muted">If an agent read it in an earlier version, replace its value.</span></dd></div>
-  </dl>
-</section>
-
 {% if !groups.is_empty() %}
-<div class="kh-table-wrap" tabindex="0" role="region" aria-label="All keys">
-  <table class="kh-table">
-    <thead>
-      <tr><th scope="col">Key</th><th scope="col">Tier</th><th scope="col">Kind</th><th scope="col">Last lent</th><th scope="col">Last rotated</th><th scope="col"><span class="kh-visually-hidden">Notes</span></th></tr>
-    </thead>
-    <tbody>
-      {% for g in groups %}
-      <tr class="kh-group"><th colspan="6" scope="colgroup">{{ g.name }}<span>{{ g.count }}</span></th></tr>
+<div class="kh-field kh-find" id="find-field" hidden>
+  <label for="find">Find a key</label>
+  <input id="find" type="search" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <p class="kh-hint" id="find-says" role="status"></p>
+</div>
+<section class="kh-rows kh-rows--keys" aria-label="All keys" id="keys">
+  <div class="kh-rows__head" aria-hidden="true"><span>Name</span><span>Sent to</span><span>Last lent</span><span>Last changed</span><span></span></div>
+  {% for g in groups %}
+  <section data-group aria-labelledby="g{{ loop.index }}">
+    <h2 id="g{{ loop.index }}">{{ g.name }} <span>{{ g.count }}</span></h2>
+    <ul>
       {% for k in g.keys %}
-      <tr>
-        <th scope="row"><span class="kh-keyname"><code>{{ k.name }}</code>{% if !k.description.is_empty() %}<span>{{ k.description }}</span>{% endif %}</span></th>
-        <td><span class="kh-tier kh-tier--{{ k.tier.class }}">{{ k.tier.word }}</span></td>
-        <td>{{ k.kind }}</td>
-        <td class="kh-date">{{ k.last_lent }}</td>
-        <td class="kh-date">{{ k.rotated }}</td>
-        <td>{% for (t, needs) in k.tags %}<span class="kh-tag{% if *needs %} kh-tag--needs{% endif %}">{{ t }}</span> {% endfor %}
+      <li data-find="{{ g.name }} {{ k.name }} {{ k.description }} {{ k.kind }} {{ k.sent_to }}">
+        <div class="kh-rows__name">
+          <code>{{ k.name }}</code>
+          <span>{{ k.kind }}{% if !k.description.is_empty() %}. {{ k.description }}{% endif %}</span>
+          <p class="kh-rows__tags"><span class="kh-tier kh-tier--{{ k.tier.class }}">{{ k.tier.word }}</span>
+            {% if let Some(w) = k.with %}<span class="kh-tag kh-tag--out">With {{ w }}</span>{% endif %}
+            {% for (t, needs) in k.tags %}<span class="kh-tag{% if *needs %} kh-tag--needs{% endif %}">{{ t }}</span>{% endfor %}</p>
+        </div>
+        <div><span class="kh-rows__l">Sent to</span>{{ k.sent_to }}</div>
+        <div><span class="kh-rows__l">Last lent</span>{{ k.last_lent }}</div>
+        <div><span class="kh-rows__l">Last changed</span>{{ k.rotated }}</div>
+        <div class="kh-rows__do">
           {% if k.sendable %}
-          <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/destination">Destination<span class="kh-visually-hidden"> of {{ k.name }}</span></a>
+          <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/destination">Where it goes<span class="kh-visually-hidden">: destination of {{ k.name }}</span></a>
           {% endif %}
           {% if k.replace %}
           <a class="kh-btn kh-btn--small" href="/keys/{{ k.id }}/replace">Replace value<span class="kh-visually-hidden"> of {{ k.name }}</span></a>
           {% endif %}
-        </td>
-      </tr>
+        </div>
+      </li>
       {% endfor %}
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
+    </ul>
+  </section>
+  {% endfor %}
+</section>
 {% endif %}
+
+<details class="kh-more">
+  <summary>What Brokered, Minted and Exposed mean</summary>
+  <dl class="kh-facts">
+    <div><dt><span class="kh-tier kh-tier--brokered">Brokered</span></dt><dd>An agent gets nothing. Keyholder adds the key to the agent's request and sends it only where you said it may go.</dd></div>
+    <div><dt><span class="kh-tier kh-tier--minted">Minted</span></dt><dd>A short-lived key made for one loan and destroyed when it ends. <span class="kh-muted">Not available yet.</span></dd></div>
+    <div><dt><span class="kh-tier kh-tier--exposed">Exposed</span></dt><dd>Kept in the vault, with nowhere it may be sent. No agent can use it. <span class="kh-muted">If an agent read it in an earlier version, replace its value.</span></dd></div>
+  </dl>
+</details>
 {% endblock %}

@@ -236,7 +236,7 @@ log yourself, give it more room in `/etc/audit/auditd.conf`, for example `num_lo
 looks at the folder itself, every 5 minutes and once more at the end, and lists what is different. If no record says who
 changed a file, the page says so. That can be you, or a program that kept the file open for a long time.
 If the AI tries to open a file and is refused, that is listed too. For a file that was left out of the loan you also get
-an alert, at most one an hour for each loan. A search through the whole folder sets it off as well, so look at which
+an alert, at most one an hour for each AI. A search through the whole folder sets it off as well, so look at which
 program it was. Other refused tries, such as deleting a file, aren't listed.
 Very large folders, or very many changes at once, can't always be looked at wholly before the loan ends. The page says
 so then. Keyholder also lists at most 10,000 lines for each account and each loan in 24 hours, and counts the rest. The
@@ -257,6 +257,21 @@ programs, their arguments up to 1,000 characters, how often each ran, and the na
 folders. From the arguments it first removes what looks like a password, a key or a token. **It can't recognise every
 secret**, so one of an unusual shape can end up in Keyholder's database and backups, and so can one in a file's name.
 Keyholder keeps summaries for 90 days, and their hashes for good.
+
+**Keyholder points out what is worth a look.** Fixed rules look at each summary as it arrives, and at the reasons your AIs
+give. You get an alert, and find what it was about under **Findings**:
+
+- an AI tried `sudo`, `su` or another way to become root without asking you;
+- a command named a place where secrets usually are, such as `.env` or `.ssh`;
+- it tried to open a file that was left out of a loan;
+- it set something up that goes on without it, such as a cron job or a line in `authorized_keys`;
+- it deleted more than 200 files of a lent folder, or read more than 1,000, within 10 minutes;
+- it did so much in a day that Keyholder only counted the rest;
+- it wrote something that speaks to whoever reviews it.
+
+The rules see only what was recorded. A script that does one of these things by itself isn't noticed, and no finding
+doesn't mean that all is well. They only tell you, and stop nothing. If a finding is just how one of your AIs works, open
+it, say so with your passkey, and you don't hear about that program for up to 90 days.
 
 **If recording stops, no root command starts and every lent folder closes.** The helper tests it every 30 seconds and
 before each run, by starting a harmless program as the AI's account and looking for the record of it. Keyholder alerts

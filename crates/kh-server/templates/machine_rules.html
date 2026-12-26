@@ -7,6 +7,14 @@
 </div>
 
 <form id="rules" class="kh-stack-l" data-machine="{{ id }}" data-after="{{ serial }}" autocomplete="off" novalidate>
+  <section class="kh-panel" aria-labelledby="grants-h">
+    <h2 id="grants-h">Who may ask</h2>
+    <p class="kh-muted">Which account each AI runs as, and what it may ask for. The machine takes only accounts that you added there with <code>kh-hostd account add</code>.</p>
+    {% if identities.is_empty() %}<p>Add an <a href="/identities">AI identity</a> first.</p>{% endif %}
+    <div class="kh-stack-l" id="grants">{% for g in grants %}{% include "rules_grant.html" %}{% endfor %}</div>
+    <div class="kh-row"><button type="button" class="kh-btn" id="add-grant"{% if identities.is_empty() %} disabled{% endif %}>Add an account</button></div>
+  </section>
+
   <section class="kh-panel" aria-labelledby="tasks-h">
     <h2 id="tasks-h">Tasks</h2>
     <p class="kh-muted">Each is one fixed command that you write.</p>
@@ -21,16 +29,8 @@
     <div class="kh-row"><button type="button" class="kh-btn" id="add-delivery"{% if keys.is_empty() %} disabled{% endif %}>Add a delivery</button></div>
   </section>
 
-  <section class="kh-panel" aria-labelledby="grants-h">
-    <h2 id="grants-h">Accounts</h2>
-    <p class="kh-muted">Which account each AI runs as, and what it may ask for. The machine takes only accounts that you added there with <code>kh-hostd account add</code>.</p>
-    {% if identities.is_empty() %}<p>Add an <a href="/identities">AI identity</a> first.</p>{% endif %}
-    <div class="kh-stack-l" id="grants">{% for g in grants %}{% include "rules_grant.html" %}{% endfor %}</div>
-    <div class="kh-row"><button type="button" class="kh-btn" id="add-grant"{% if identities.is_empty() %} disabled{% endif %}>Add an account</button></div>
-  </section>
-
   <section class="kh-panel" aria-labelledby="alarms-h">
-    <h2 id="alarms-h">Alarm list</h2>
+    <h2 id="alarms-h">Always refused</h2>
     <p class="kh-muted">A request that touches accounts, groups, passwords, sudo, login or SSH access, or the helper itself is refused and you are alerted. You can add more, not take these away.</p>
     <label class="kh-field"><span class="kh-legend">Programs and paths to add, one per line</span><textarea id="alarms" rows="3" class="kh-mono" autocapitalize="off" spellcheck="false" placeholder="mount&#10;/srv/backups">
 {{ alarms }}</textarea></label>
@@ -55,7 +55,7 @@
     <p>The machine {{ name }} waits with this until you run <code>sudo kh-hostd policy accept</code> there. It prints what is new once more, from its own copy.</p>
     <p>A task you changed keeps working the old way until then, even if you only took choices away. To stop a task now, remove it.</p>
   </div>
-  <section id="rules-terms" aria-labelledby="rules-signs-h" hidden>
+  <section class="kh-signed" id="rules-terms" aria-labelledby="rules-signs-h" hidden>
     <h3 id="rules-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
     <dl class="kh-facts kh-small" id="rules-terms-list"></dl>
   </section>

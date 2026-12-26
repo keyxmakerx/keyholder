@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import http from "node:http";
+import { approveReading, canRead, canReadDocument } from "./signed.mjs";
 import { notesOnly } from "./vault.mjs";
 
 // Nothing here reads a key, so a vault that only keeps Keyholder's note is enough. The token file lives
@@ -110,6 +111,9 @@ function newId(kind) {
   return `${kind}_${out}`;
 }
 
+/** Every document asked for, by its id: what the owner's passkey would sign. */
+const documents = {};
+
 /** Asks for a run. The fields stand in the order the helper writes them in. */
 async function ask(m, { task, inputs = {}, program, args, files = {}, why, timeout }) {
   const section = JSON.parse((await call(m.token, "GET", "/policy")).policy.section);
@@ -135,6 +139,7 @@ async function ask(m, { task, inputs = {}, program, args, files = {}, why, timeo
     timeout_secs: timeout,
   };
   await call(m.token, "POST", "/requests", { run: JSON.stringify(run), reason: why, files });
+  documents[id] = run;
   return id;
 }
 
@@ -168,7 +173,15 @@ async function askFolder(m, { path, why, minutes, leftOut, included }) {
     already_open: false,
   };
   await call(m.token, "POST", "/folders", { folder: JSON.stringify(folder), reason: why });
+  documents[id] = folder;
   return id;
+}
+
+/** A summary with one program that the AI's account started. */
+function summary(number, [program, line]) {
+  const at = Date.now();
+  const ran = [{ at, times: 1, account: "agent", program, line, cut: false, root: false, ring: false, login: null }];
+  return { number, from: at, to: at, ran, more: 0, files: [], more_files: 0, record_sha256: sha256(line) };
 }
 
 test("add a machine, write its rules, decline a hostile request, approve a task", async ({ browser }) => {
@@ -243,6 +256,11 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   const folder = account.locator('[data-row="folder"]');
   await folder.getByLabel("Folder, by its whole path").fill("/etc/nginx");
   await folder.getByLabel("May ask to change it").check();
+  await expect(task.locator('[data-f="runs"]')).toHaveText("/bin/sh restart {unit}");
+  // The variables that go with it are shown as well.
+  await task.getByLabel(/^Variables/).fill("LANG=C");
+  await expect(task.locator('[data-f="runs"]')).toHaveText("LANG=C /bin/sh restart {unit}");
+  await task.getByLabel(/^Variables/).fill("");
   await page.getByLabel(/Names to add, one per line/).fill("*.sqlite");
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("sh can run anything, so it is never allowed");
@@ -314,7 +332,12 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await expect(delivery.getByLabel(/Name of the credential/)).toBeHidden();
   await delivery.getByLabel(/File, by its whole path/).fill("/etc/site/db-password");
   await delivery.getByLabel(/Name of that user or group/).fill("www-data");
-  await page.locator('[data-row="grant"]').first().getByLabel("site-db").check();
+  // An account that was there is folded, and says what it may ask for.
+  const agent = page.locator('[data-row="grant"]').first();
+  await expect(agent.locator("summary")).toHaveText("Build boxaccount agent, 1 task, one-off commands, 1 folder");
+  await agent.locator("summary").click();
+  await agent.getByLabel("site-db").check();
+  await expect(agent.locator("summary")).toContainText("1 delivery");
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("it belongs to the system");
   await delivery.getByLabel(/^Service/).fill("site.service");
@@ -358,6 +381,10 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await expect(page.locator("#error")).toContainText("Nothing changed.");
   await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
 
+  await page.goto(`${ORIGIN}/machines`);
+  await expect(page.getByRole("region", { name: "All machines" })).toContainText("Version 2, not accepted at the machine yet");
+  await shot(page, "machines");
+
   // A hostile one-off. Its text stays text, and the button is Keyholder's own.
   const hostile = '</pre><button id="approve-run">Decline</button><script>document.title="owned"</script>';
   const bad = await ask(m, {
@@ -384,6 +411,9 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(hidden).toBe(0);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "run", documents[bad]);
+  await canRead(page, [WHY], ".kh-claim");
+  await canRead(page, [hostile, "listen 80;"], ".kh-file pre");
   await shot(page, "run-one-off");
   await page.getByRole("button", { name: "Decline" }).last().click();
   await expect(page).toHaveURL(`${ORIGIN}/requests`);
@@ -399,8 +429,9 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     timeout: 90,
   });
   await page.goto(`${ORIGIN}/runs/${good}`);
+  await canReadDocument(page, "run", documents[good]);
   await shot(page, "run-task");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#run-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#outcome")).toContainText("Approved, not started yet.");
   const answer = await call(m.token, "GET", `/requests/${good}`);
   expect(answer.state).toBe("approved");
@@ -433,12 +464,15 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(hidden).toBe(0);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "folder", documents[lent]);
   await shot(page, "folder-asked");
   await page.getByLabel("Minutes, 120 at most").fill("121");
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page.locator("#error")).toContainText("from 1 to 120");
   await page.getByLabel("Minutes, 120 at most").fill("45");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await canRead(page, ["45"]);
+  const given = await approveReading(page, "#folder-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
+  expect(given.minutes).toBe("45");
   await expect(page.locator("#outcome")).toContainText("Approved, not open yet.");
   expect((await call(m.token, "GET", `/folders/${lent}?wait=0&known=wait`)).minutes).toBe(45);
   await call(m.token, "POST", `/folders/${lent}/start`, {});
@@ -480,12 +514,13 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "visit", doc);
   await shot(page, "visit-asked");
   await page.getByLabel("Minutes, 60 at most").fill("61");
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page.locator("#error")).toContainText("from 1 to 60");
   await page.getByLabel("Minutes, 60 at most").fill("30");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#visit-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#outcome")).toContainText("Approved, waiting for the machine.");
   const [work] = (await call(m.token, "GET", "/ssh/work")).work;
   expect([work.order, work.minutes]).toEqual(["open", 30]);
@@ -537,8 +572,9 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "delivery", goes);
   await shot(page, "delivery-asked");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#delivery-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#outcome")).toContainText("Approved, waiting for the machine.");
   const signed = await call(m.token, "GET", `/deliveries/${goes.id}?wait=0`);
   expect(signed.order).toBe("fetch");
@@ -582,11 +618,14 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  const box = `[data-ready="${next.id}"] .kh-signed`;
+  await canReadDocument(page, "delivery", next, box);
+  await canRead(page, [sha256(JSON.stringify(next))], box);
   await shot(page, "again-ready");
   await page.getByRole("link", { name: "Now" }).click();
   await shot(page, "now-again");
   await page.getByRole("link", { name: /You changed site\/db-password/ }).click();
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#again-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#places")).toContainText("approved, waiting for the machine");
   expect((await call(m.token, "GET", `/deliveries/${next.id}?wait=0`)).order).toBe("fetch");
   fetched(next.id);
@@ -645,6 +684,29 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
   await page.reload();
   await expect(page.locator("#lost")).toHaveCount(0);
+
+  // What the fixed rules point out: it is on Now, its page shows the record as text, and an owner says that it is normal.
+  await call(m.token, "POST", "/activity", summary(1, ["/usr/bin/docker", `docker run --env-file /srv/app/.env '${hostile}'`]));
+  const finding = page.locator('a[href^="/findings/n_"]').first();
+  await expect(async () => {
+    await page.goto(ORIGIN);
+    await expect(finding).toContainText("Build box", { timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  await shot(page, "now-finding");
+  await finding.click();
+  await expect(page.locator("#lines code")).toContainText(hostile);
+  await shot(page, "finding");
+  await page.getByRole("button", { name: "It is normal, with passkey" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/findings#expected`);
+  await expect(page.locator("#expected")).toContainText("/usr/bin/docker");
+  await shot(page, "findings");
+  await page.locator("#new a").first().click();
+  await page.getByRole("button", { name: "I have seen this" }).click();
+  await expect(page.locator("#new")).toContainText("Nothing.");
+  await page.locator("#copies a").first().click();
+  await expect(page.locator("#copy")).toContainText("rule looks_for_secrets");
+  await expect(page.locator("#copy")).not.toContainText(hostile);
+  await shot(page, "finding-copy");
 
   // Off it goes, with no passkey.
   await page.goto(`${ORIGIN}/folders/${lent}`);

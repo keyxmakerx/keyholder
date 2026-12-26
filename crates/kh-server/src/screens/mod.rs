@@ -8,6 +8,7 @@
 pub mod ceiling;
 pub mod deliveries;
 pub mod destination;
+pub mod findings;
 pub mod fmt;
 pub mod folders;
 pub mod identities;
@@ -78,7 +79,13 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/identities/{id}", get(identities::show))
         .route("/identities/{id}/timeline", get(timeline::show))
+        .route("/identities/{id}/copy", get(findings::copy))
+        .route("/findings", get(findings::list))
+        .route("/findings/{id}", get(findings::show))
+        .route("/findings/{id}/seen", post(findings::seen))
+        .route("/findings/expected/{id}/end", post(findings::end_expected))
         .route("/identities/{id}/ceiling", post(identities::lower))
+        .route("/identities/{id}/pause", post(identities::pause))
         .route(
             "/identities/{id}/token/revoke",
             post(identities::revoke_token),
@@ -193,7 +200,7 @@ pub async fn halt_note(app: &AppState) -> Option<HaltView> {
             }),
         }),
         Ok(Some(Halt::StoreBehind)) => Some(HaltView {
-            text: "This is an older copy of Keyholder's database, so nothing is lent and nothing can be approved. It may still trust AI tokens, passkeys and a recovery code that were taken away since. If you put a backup back, run “docker exec -it keyholder keyholder restored” on Keyholder's machine. It ends every AI token, pauses every AI, and shows you the passkeys to check. If you did not put a backup back, someone changed Keyholder's database: press “Shut it all down” and look at this machine.",
+            text: "This is an older copy of Keyholder's database, so nothing is lent and nothing can be approved. It may still trust AI tokens, passkeys, machines and a recovery code that were taken away since. If you put a backup back, run “docker exec -it keyholder keyholder restored” on Keyholder's machine. It ends every AI token, pauses every AI, and shows you the passkeys and machines to check. If you did not put a backup back, someone changed Keyholder's database: press “Shut it all down” and look at this machine.",
             detail: crate::restored::state(&app.store)
                 .await
                 .ok()

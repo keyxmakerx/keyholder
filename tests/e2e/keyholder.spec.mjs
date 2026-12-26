@@ -191,7 +191,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await page.getByRole("link", { name: "Identities" }).click();
   await page.getByLabel("New identity's name").fill("Build bot");
   await page.getByRole("button", { name: "Add identity" }).click();
-  await expect(page.getByRole("heading", { name: "Build bot" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Build bot", exact: true })).toBeVisible();
   await page.getByLabel("Works only from this address").fill("192.0.2.7");
   await page.getByRole("button", { name: "Issue token with passkey" }).click();
   await expect(page.locator("#enrollment-token")).toHaveText(/^kh_[\w-]{43}$/);
@@ -221,7 +221,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await expect(page.getByText("second-webhook-token")).toHaveCount(0);
   await expect.poll(() => delivered.filter((d) => d.body.includes("alert channel added")).length).toBe(2);
   await page.getByRole("button", { name: "Send a test to Second receiver" }).click();
-  await expect(page.getByRole("row", { name: /Second receiver/ })).toContainText("Arrived");
+  await expect(page.locator("#channels li", { hasText: "Second receiver" })).toContainText("arrived");
   if (process.env.KH_E2E_SHOTS) await page.screenshot({ path: `${process.env.KH_E2E_SHOTS}/settings-alerts.png`, fullPage: true });
   await page.getByRole("button", { name: "Remove Second receiver" }).click();
   await expect(page.locator("#channels")).not.toContainText("Second receiver");
@@ -247,7 +247,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   if (process.env.KH_E2E_SHOTS) await page2.screenshot({ path: `${process.env.KH_E2E_SHOTS}/settings-recovered.png`, fullPage: true });
   await page.goto(`${ORIGIN}/settings`);
   await expect(page).toHaveURL(`${ORIGIN}/login`);
-  await page2.getByRole("row", { name: /First passkey/ }).getByRole("button", { name: "Remove" }).click();
+  await page2.getByRole("button", { name: "Remove First passkey" }).click();
   await expect(page2.locator("#before-recovery")).toHaveCount(0);
   await page2.getByRole("button", { name: "Log out everywhere" }).click();
   await expect(page2).toHaveURL(`${ORIGIN}/login`);

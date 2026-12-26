@@ -1,14 +1,13 @@
 # web/
 
 The browser side of Keyholder: one stylesheet, a few small scripts and the bundled fonts. `kh-server` serves
-`web/static/` at `/static/`, and its askama templates use the same class names as the mock-ups here.
+`web/static/` at `/static/`, and its askama templates in `crates/kh-server/templates/` use the class names defined here.
 
 | Path | What it is |
 | --- | --- |
 | `static/css/keyholder.css` | the product stylesheet: design tokens, base styles and every component |
 | `static/js/theme.js` | light, dark or system theme override (pages follow the system without it) |
 | `static/fonts/` | Inter and JetBrains Mono, subset to Latin as WOFF2, with their OFL licences |
-| `mockups/` | static HTML pages for each screen, built with the real stylesheet; open `mockups/index.html` |
 
 ## Rules
 
@@ -27,6 +26,9 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
 - **Readable in both themes.** Text has at least 7:1 contrast on every surface it sits on, and the edge of anything you
   can press or type in at least 3:1. `tests/web/check-static.sh` checks the colour tokens.
   No text is under 15px, and text that can wrap has a line height of at least 1.4.
+- **The corners are the signature.** On a question page, `.kh-signed` draws corner marks around what the passkey signs,
+  with nothing folded away. The agent's reason stands outside, and where it is signed its label says so. `tests/e2e/signed.mjs` reads every field of the
+  signed document there, in both themes, on a computer and on a phone, and fails on a field that it doesn't know.
 - **Server facts before the agent's words.** On the request card, Keyholder's own facts (key, tier, what it can do,
   history, unusual hours or terms) come first, then the terms beside the ceiling, then the agent's reason, labelled
   as its claim (`.kh-claim`). The Approve button comes last and does not stick to the screen, so it is reached by
@@ -34,16 +36,6 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
 - **Exposure tiers never rely on colour or the icon alone.** Every badge carries the word. `.kh-tier--brokered` is
   a plain outline with a hollow ring, `--minted` a dashed outline with a half-filled ring, `--exposed` a solid ink
   badge with a filled disc.
-
-## Screens in mockups/
-
-`request.html` (phone one column, desktop two columns with the decision column in view), `setup.html`,
-`identity.html`, `keys.html`, `new-key.html` (a request for a key that doesn't exist yet, with a service guide) and
-`loan.html` (a loan the agent reported as not working, and the invitation to try again).
-
-Service guides are static data shipped with Keyholder; nothing is fetched. A guide gives the narrowest scopes for
-the access asked for, shows the agent's "access wanted" beside them as its claim, flags anything asked beyond the
-narrowest fit, and offers an issuer ahead of pasting a static value.
 
 ## Fonts
 
@@ -62,8 +54,3 @@ fonttools varLib.instancer 'JetBrainsMono[wght].ttf' wght=400:700 -o jetbrains.t
 pyftsubset jetbrains.ttf --unicodes="$U" --layout-features='kern,ccmp,mark,mkmk' \
   --flavor=woff2 --output-file=JetBrainsMono.woff2
 ```
-
-## Mock-up content
-
-Names, keys, times and commands in `mockups/` are sample content. The token-auth accessor in the setup page is
-made up.

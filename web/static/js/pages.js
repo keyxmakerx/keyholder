@@ -336,6 +336,23 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Keys: narrow the list while typing. Everything stays on the page.
+  if (page === "keys" && $("find")) {
+    const rows = [...document.querySelectorAll("#keys [data-find]")];
+    const text = rows.map((r) => r.dataset.find.toLowerCase());
+    $("find-field").hidden = false;
+    $("find").addEventListener("input", () => {
+      const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean);
+      let n = 0;
+      rows.forEach((r, i) => {
+        r.hidden = !words.every((w) => text[i].includes(w));
+        if (!r.hidden) n += 1;
+      });
+      for (const g of document.querySelectorAll("#keys [data-group]")) g.hidden = !g.querySelector("[data-find]:not([hidden])");
+      $("find-says").textContent = words.length ? `${n} of ${rows.length} keys` : "";
+    });
+  }
+
   if (page === "key-new") {
     // Show only the value fields that fit the kind and where the value comes from.
     const kind = $("k-kind");
@@ -420,6 +437,25 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         await stepUp("loan.resume", btn.dataset.loan, {}, { box: "resume-terms", list: "resume-terms-list" });
         window.location.reload();
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
+  }
+
+  if (page === "finding" && $("expect")) {
+    const form = $("expect");
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      const btn = $("expect-btn");
+      busy(btn, true);
+      try {
+        const input = { program: $("e-program").value, days: Number($("e-days").value) };
+        const r = await stepUp("watch.expect", form.dataset.finding, input);
+        window.location.assign(r.next);
       } catch (e) {
         KH.showError(e);
       } finally {
@@ -714,6 +750,50 @@ document.addEventListener("DOMContentLoaded", () => {
         if (names.length === 0) box.append(make("p", none, "kh-muted"));
       }
     };
+    // What a folded row says about itself.
+    const many = (n, one, more) => (n === 0 ? "" : n === 1 ? `1 ${one}` : `${n} ${more}`);
+    const about = {
+      task: (row) => [f(row, "title").value.trim() || nameOf(row) || "New task", nameOf(row)],
+      delivery: (row) => {
+        const key = f(row, "key");
+        const what = key.value === "" ? "" : key.selectedOptions[0].dataset.name ?? row.dataset.keyName;
+        return [nameOf(row) || "New delivery", [what, f(row, "service").value.trim()].filter(Boolean).join(" to ")];
+      },
+      grant: (row) => {
+        const ticks = (name) => f(row, name).querySelectorAll("input:checked").length;
+        const account = f(row, "account").value.trim();
+        return [f(row, "identity").selectedOptions[0]?.textContent ?? "New account", [
+          account && `account ${account}`,
+          many(ticks("may"), "task", "tasks"),
+          f(row, "one-off").checked ? "one-off commands" : "",
+          many(rows(row, "folder").length, "folder", "folders"),
+          f(row, "ssh").checked ? "SSH" : "",
+          many(ticks("may-deliver"), "delivery", "deliveries"),
+        ].filter(Boolean).join(", ")];
+      },
+    };
+    const top = () => [...rows($("grants"), "grant"), ...rows($("tasks"), "task"), ...rows($("deliveries"), "delivery")];
+    const syncSays = () => {
+      for (const row of top()) {
+        const [name, says] = about[row.dataset.row](row);
+        f(row, "says-name").textContent = name;
+        f(row, "says").textContent = says;
+        if (row.dataset.row === "task") f(row, "runs").replaceChildren(...runs(row));
+      }
+    };
+    // The command as it runs, with the owner's variables on lines of their own before it. An argument with a space in it
+    // gets quotes, so that each stands apart.
+    const runs = (row) => {
+      const parts = [...lines(f(row, "env")).map((l) => `${l}\n`), f(row, "program").value.trim() || "…"];
+      for (const arg of lines(f(row, "args"))) {
+        const [, fixed, blank] = arg.match(/^(.*?)(\{[^{}]*\})?$/);
+        const quote = /\s/.test(arg) ? '"' : "";
+        parts.push(` ${quote}${fixed}`);
+        if (blank) parts.push(make("u", blank));
+        parts.push(quote);
+      }
+      return parts;
+    };
     const syncInput = (row) => {
       for (const part of row.querySelectorAll("[data-for]")) part.hidden = part.dataset.for !== f(row, "kind").value;
     };
@@ -753,10 +833,14 @@ document.addEventListener("DOMContentLoaded", () => {
       box.append(row);
       wire(row);
       syncGrants();
+      const fold = row.querySelector("details");
+      if (fold) fold.open = true;
+      syncSays();
       row.querySelector("input").focus();
     };
-    for (const row of [...rows($("tasks"), "task"), ...rows($("deliveries"), "delivery"), ...rows($("grants"), "grant")]) wire(row);
+    top().forEach(wire);
     syncGrants();
+    syncSays();
     $("add-task").addEventListener("click", () => add("task", $("tasks")));
     $("add-delivery").addEventListener("click", () => add("delivery", $("deliveries")));
     $("add-grant").addEventListener("click", () => add("grant", $("grants")));
@@ -771,10 +855,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (ev.target.closest("[data-drop]")) {
         ev.target.closest("[data-row]").remove();
         syncGrants();
+        syncSays();
       }
       if (ev.target.closest("[data-add], [data-drop], #add-task, #add-delivery, #add-grant")) old();
     });
     form.addEventListener("input", old);
+    form.addEventListener("input", syncSays);
+    form.addEventListener("change", syncSays);
 
     const put = (into, key, value, what) => {
       if (!key) throw new Error(`Give every ${what} a name.`);

@@ -106,9 +106,9 @@ stops, as below, until that loan is over.
 An AI that tries to open a file that the loan left out is worth knowing about. So a refused try to open a file in a lent
 folder is recorded like a use of it, with `refused` saying which it was: `left_out` for a file or folder that the loan
 leaves out, or for anything in one, and `no_access` for every other. The timeline shows both. For `left_out` Keyholder
-also writes `activity.left_out_tried` and alerts the owner, **at most once an hour for each loan**, since a search
-through the whole folder with `grep -r` does the same without meaning anything. The event and the alert don't name the
-file.
+also writes `activity.left_out_tried`, at most once an hour for each loan, and alerts the owner, **at most once an hour for
+each AI**, since a search through the whole folder with `grep -r` does the same without meaning anything. The event and
+the alert don't name the file. The alert is the one of a finding (decision 0008).
 
 A rule limited to the folder isn't enough. If a closed folder lies on the way, the kernel stops there, and no such rule
 matches. So these rules name no folder: they catch every refused open of the account, anywhere, and the helper keeps
@@ -121,7 +121,8 @@ only what was in a folder that is lent to it. The rest is dropped at once and wr
 - **The file would have been new:** the record names only the folder, and so does the timeline.
 
 The numbers of what is left out come from the code that lends, before and after it opens the folder. A program can make
-thousands of other lines, so in each batch and in Keyholder's daily room, some room is kept for tries of left-out files.
+thousands of other lines, so in each batch and in Keyholder's daily room, some room is kept for tries of left-out files
+and for whatever else a rule of the watcher matches (decision 0008).
 
 **A flood of them** can't make the helper lose records, but it can fill `auditd`'s own log, which usually holds 40 MB and
 drops the oldest. About 45,000 refused opens are enough for that, and a program can make 24,000 a second. So an AI could
@@ -156,7 +157,8 @@ most once an hour for each loan. This tells the owner; it doesn't keep the older
   machine. A mark in the machine's record says where each batch ends, so after a restart nothing is missing and no
   number is used twice.
 - **Room in Keyholder.** In 24 hours it keeps at most 10,000 lines of commands for each account, 10,000 lines of files
-  for each loan, half of them for reading, and 100,000 lines for a machine. The rest is only counted, and is on the
+  for each loan, half of them for reading, and 100,000 lines for a machine. Lines that one of the watcher's rules matches
+  get 1,000 more for each account and loan, and 10,000 more for a machine. The rest is only counted, and is on the
   machine. So one AI can neither fill Keyholder's disk nor use up the room of another.
 - **The event log** gets one `activity.recorded` event per batch, with the counts, the SHA-256 of what Keyholder
   stored and the SHA-256 of the machine's full record for that batch, which starts with a random number. Neither copy
