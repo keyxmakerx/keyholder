@@ -485,6 +485,19 @@ pub enum Reply {
     Unreachable,
 }
 
+impl Reply {
+    /// Whether a report was taken, or never will be. While Keyholder refuses everything, or this machine asked too
+    /// often, the report has to be sent again.
+    #[must_use]
+    pub fn settles(&self) -> bool {
+        match self {
+            Self::Done => true,
+            Self::No { code } => code != "lending_halted" && code != "rate_limited",
+            _ => false,
+        }
+    }
+}
+
 /// Any message with a number, so that several calls can be under way at once.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

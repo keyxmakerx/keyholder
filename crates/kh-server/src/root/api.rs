@@ -87,6 +87,16 @@ fn enrol_limited(app: &AppState, ip: std::net::IpAddr) -> Result<(), ApiError> {
     }
 }
 
+/// Refuses machines while this database is known to be an older copy: it may still know one that was removed since. While
+/// that is only unchecked after a start, they are served, so that what they record keeps arriving.
+async fn not_older_copy(app: &AppState) -> Result<(), ApiError> {
+    let mut conn = app.store.pool().acquire().await.map_err(db)?;
+    if kh_lend::store_state(&mut conn).await.map_err(db)?.behind {
+        return Err(ApiError::halted(Halt::StoreBehind));
+    }
+    Ok(())
+}
+
 /// The machine that a token belongs to. A wrong one counts against the address, and a right one against its limit.
 pub(crate) async fn machine(
     app: &AppState,
@@ -97,6 +107,7 @@ pub(crate) async fn machine(
     let token = token.ok_or_else(|| bad_token(app, caller.ip, None))?;
     let who = Who::token(caller.ip, token);
     before_lookup(app, caller.ip, who, bucket)?;
+    not_older_copy(app).await?;
     let host = host_for_token(&app.store, token)
         .await
         .map_err(internal)?
@@ -170,6 +181,7 @@ async fn enrol_host(
     Body(b): Body<Hello>,
 ) -> ApiResult {
     enrol_limited(&app, caller.ip)?;
+    not_older_copy(&app).await?;
     let (random, proof) = (hex32(&b.random)?, hex32(&b.proof)?);
     let done = enrol(&app.store, &app.origin, app.cfg.rp_id(), &random, &proof)
         .await
