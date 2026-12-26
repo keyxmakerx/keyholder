@@ -71,6 +71,9 @@ jobs:
             grep -Eq "^d[rwx-]{9} 65532/65532 .* $d/\$" image-files.txt \
               || { echo "::error::/$d in the image is not owned by 65532"; grep " $d/\$" image-files.txt; exit 1; }
           done
+          # The vault tokens go here, and only the server may read them.
+          grep -Eq "^drwx------ 65532/65532 .* run/keyholder-secrets/\$" image-files.txt \
+            || { echo "::error::/run/keyholder-secrets in the image is not the server's alone"; grep " run/keyholder-secrets/\$" image-files.txt; exit 1; }
           # The AI service's key goes here, and only the watcher may read it.
           grep -Eq "^drwx------ 65531/65531 .* watcher/\$" image-files.txt \
             || { echo "::error::/watcher in the image is not the watcher's alone"; grep " watcher/\$" image-files.txt; exit 1; }
