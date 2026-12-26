@@ -134,9 +134,14 @@ so a value the vault does not take leaves no key row and no `key.created` event.
 
 **A decoy** is the "It is a decoy" choice on the same form (`keys.canary`). It has no destination and a random
 value, and it is never lent or listed to an agent. Asking for it is answered like any key the identity may not ask
-for, but pauses the identity and takes back everything it has. The server follows the event log (`pauses.rs`) and
-sends an alert for this and for every other pause, also one that an owner makes on the page of an identity. A vault read of a decoy is an audit
+for, in the same words and after the same time, but pauses the identity and takes back everything it has. The server
+follows the event log (`pauses.rs`) and sends an alert for this and for every other pause, also one that an owner makes
+on the page of an identity. A vault read of a decoy is an audit
 mismatch like any other read with no loan.
+
+**What an AI sees of the names.** `GET /api/v1/whoami` lists the names of the keys in the folders that the ceiling
+allows, up to 500 for each, and of the single keys that it allows. Values and decoys are never in it. Nothing else shows
+an AI which names there are, so a decoy that is missing there looks like a key that doesn't exist.
 
 **Replace value** (`GET /keys/{id}/replace`) is the `key.replace_value` step-up, because a swapped value can
 send an agent somewhere else. The terms are the key's id, name, folder, tier and current `rotated_at`, so a

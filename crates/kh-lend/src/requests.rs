@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use crate::error::LendError;
 use crate::retry::{OpenInvitation, is_retry, open_invitation};
-use crate::views::{self, CeilingView, Named, RequestView, Status, WhoAmI};
+use crate::views::{self, CeilingView, FolderNames, Named, RequestView, Status, WhoAmI};
 use crate::{
     Backend, Config, IdentityRow, Lender, bounded_terms, event, find_key, halted_in, identity_row,
     open_loans, pause_identity_in, ulid,
@@ -51,12 +51,37 @@ pub struct NewKeyRequest {
     pub reason: String,
 }
 
+/// How long a refused request for a key takes at least. A canary's refusal writes a little more than another one, and
+/// this hides it: both are done long before.
+const REFUSAL_TIME: Duration = Duration::from_millis(50);
+/// The most key names of one folder that an agent is told.
+const NAMES_AT_MOST: usize = 500;
+
 /// The reason written on a pause by a canary.
 pub const CANARY_PAUSE: &str = "asked for a decoy key";
 /// The reason written on a pause by the request flood brake.
 pub const FLOOD_PAUSE: &str = "too many requests in a short time";
 /// The reason written on a pause by the decline brake.
 pub const DECLINE_PAUSE: &str = "too many declines in a row";
+
+/// Writes down that a canary was asked for, and pauses the identity.
+async fn trip_in(
+    tx: &mut WriteTx,
+    identity: IdentityId,
+    key: kh_core::id::KeyId,
+    request: Option<RequestId>,
+    now: i64,
+) -> Result<(), LendError> {
+    let mut ev = event("canary.tripped", Actor::Identity(identity))
+        .subject(identity)
+        .with("key", key.to_string());
+    if let Some(id) = request {
+        ev = ev.with("request", id.to_string());
+    }
+    tx.append_event(ev).await?;
+    pause_identity_in(tx, identity, Actor::System, CANARY_PAUSE, now).await?;
+    Ok(())
+}
 
 impl<B: Backend> Lender<B> {
     /// Asks for an existing key.
@@ -73,16 +98,22 @@ impl<B: Backend> Lender<B> {
         let key_ref = AiText::new(TextField::KeyRef, &req.key)?;
         let reason = AiText::new(TextField::Reason, &req.reason)?;
         let terms = bounded_terms(req.duration_secs, req.uses)?;
-        self.ask(
-            identity,
-            Pending::Existing {
-                key_ref,
-                retry_of: req.retry_of,
-            },
-            terms,
-            reason,
-        )
-        .await
+        let earliest = tokio::time::Instant::now() + REFUSAL_TIME;
+        let r = self
+            .ask(
+                identity,
+                Pending::Existing {
+                    key_ref,
+                    retry_of: req.retry_of,
+                },
+                terms,
+                reason,
+            )
+            .await;
+        if r.is_err() {
+            tokio::time::sleep_until(earliest).await;
+        }
+        r
     }
 
     /// Asks for a key that doesn't exist yet.
@@ -138,19 +169,33 @@ impl<B: Backend> Lender<B> {
 
         let (asked, ask_row, key_facts, retry) = match pending {
             Pending::Existing { key_ref, retry_of } => {
-                let retry = match retry_of {
-                    Some(r) => Some(open_invitation(tx.conn(), identity, r, now).await?),
-                    None => None,
-                };
                 let found = find_key(tx.conn(), key_ref.as_str()).await?;
                 let facts = found.as_ref().map(|k| k.facts);
-                if let Some(inv) = retry
-                    && facts.map(|f| f.id) != Some(inv.key)
-                {
-                    return Err(LendError::BadInput(
-                        "a retry asks for the same key as the loan that did not work",
-                    ));
-                }
+                let retry = match retry_of {
+                    Some(r) => open_invitation(tx.conn(), identity, r, now)
+                        .await
+                        .and_then(|inv| {
+                            if facts.map(|f| f.id) == Some(inv.key) {
+                                Ok(Some(inv))
+                            } else {
+                                Err(LendError::BadInput(
+                                    "a retry asks for the same key as the loan that did not work",
+                                ))
+                            }
+                        }),
+                    None => Ok(None),
+                };
+                let retry = match (retry, facts) {
+                    (Ok(r), _) => r,
+                    // A canary trips here too, and the answer is the one for any other key.
+                    (Err(e), Some(f)) if f.canary => {
+                        trip_in(&mut tx, identity, f.id, None, now).await?;
+                        tx.commit().await?;
+                        self.spawn_take_everything(identity);
+                        return Err(e);
+                    }
+                    (Err(e), _) => return Err(e),
+                };
                 (Asked::Existing(facts), Some(key_ref), facts, retry)
             }
             Pending::New {
@@ -306,18 +351,10 @@ impl<B: Backend> Lender<B> {
         // is formed, so the answer looks and takes the same as any other refusal.
         let mut trip = false;
         if let Some(key) = canary {
-            tx.append_event(
-                event("canary.tripped", actor)
-                    .subject(identity)
-                    .with("key", key.to_string())
-                    .with("request", id.to_string()),
-            )
-            .await?;
-            pause_identity_in(&mut tx, identity, Actor::System, CANARY_PAUSE, now).await?;
+            trip_in(&mut tx, identity, key, Some(id), now).await?;
             trip = true;
         }
-        let braked = flooded && !trip;
-        if braked {
+        if flooded && !trip {
             pause_identity_in(&mut tx, identity, Actor::System, FLOOD_PAUSE, now).await?;
         }
         tx.commit().await?;
@@ -326,7 +363,7 @@ impl<B: Backend> Lender<B> {
         if trip {
             self.spawn_take_everything(identity);
         }
-        if braked {
+        if flooded {
             return Err(LendError::IdentityPaused {
                 at_ms: now,
                 reason: FLOOD_PAUSE.into(),
@@ -547,9 +584,22 @@ impl<B: Backend> Lender<B> {
                 .fetch_optional(&mut *conn)
                 .await?;
             if let Some(name) = name {
-                folders.push(Named {
+                // Without the canaries. Whoever asks for one hears what they hear about any key that isn't listed.
+                let mut keys: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM keys WHERE folder_id = ? AND deleted_at IS NULL AND canary = 0
+                      ORDER BY name LIMIT ?",
+                )
+                .bind(f.to_string())
+                .bind(i64::try_from(NAMES_AT_MOST + 1).unwrap_or(i64::MAX))
+                .fetch_all(&mut *conn)
+                .await?;
+                let more_keys = keys.len() > NAMES_AT_MOST;
+                keys.truncate(NAMES_AT_MOST);
+                folders.push(FolderNames {
                     id: f.to_string(),
                     name,
+                    keys,
+                    more_keys,
                 });
             }
         }
