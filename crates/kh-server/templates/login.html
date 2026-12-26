@@ -1,10 +1,16 @@
 {% extends "base.html" %}
-{% block page_mod %} kh-page--narrow{% endblock %}
+{% block page_mod %} kh-page--narrow kh-page--login{% endblock %}
 {% block content %}
+<svg class="kh-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9M11.3 12.3 20 3.6M16 7.6l3.2 3.2"/></svg>
 <div class="kh-stack">
   <h1>Log in</h1>
-  <p>Use the passkey you created for Keyholder.</p>
+  <p>Use the passkey you made for Keyholder.</p>
 </div>
-<div class="kh-row"><button type="button" class="kh-btn kh-btn--solid kh-btn--big" id="login">Log in with a passkey</button></div>
+<button type="button" class="kh-btn kh-btn--solid kh-btn--big" id="login">Log in with a passkey</button>
 <div class="kh-flag" role="alert" id="error" hidden></div>
+<details class="kh-more">
+  <summary>I lost every passkey</summary>
+  <p>Take your recovery sheet, and run this on the machine Keyholder runs on. It asks for the code on the sheet and prints a link that works once.</p>
+  <pre><code>docker exec -it keyholder keyholder recover</code></pre>
+</details>
 {% endblock %}

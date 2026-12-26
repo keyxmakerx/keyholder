@@ -1,14 +1,13 @@
 # web/
 
 The browser side of Keyholder: one stylesheet, a few small scripts and the bundled fonts. `kh-server` serves
-`web/static/` at `/static/`, and its askama templates use the same class names as the mock-ups here.
+`web/static/` at `/static/`, and its askama templates in `crates/kh-server/templates/` use the class names defined here.
 
 | Path | What it is |
 | --- | --- |
 | `static/css/keyholder.css` | the product stylesheet: design tokens, base styles and every component |
 | `static/js/theme.js` | light, dark or system theme override (pages follow the system without it) |
 | `static/fonts/` | Inter and JetBrains Mono, subset to Latin as WOFF2, with their OFL licences |
-| `mockups/` | static HTML pages for each screen, built with the real stylesheet; open `mockups/index.html` |
 
 ## Rules
 
@@ -38,16 +37,6 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
   a plain outline with a hollow ring, `--minted` a dashed outline with a half-filled ring, `--exposed` a solid ink
   badge with a filled disc.
 
-## Screens in mockups/
-
-`request.html` (phone one column, desktop two columns with the decision column in view), `setup.html`,
-`identity.html`, `keys.html`, `new-key.html` (a request for a key that doesn't exist yet, with a service guide) and
-`loan.html` (a loan the agent reported as not working, and the invitation to try again).
-
-Service guides are static data shipped with Keyholder; nothing is fetched. A guide gives the narrowest scopes for
-the access asked for, shows the agent's "access wanted" beside them as its claim, flags anything asked beyond the
-narrowest fit, and offers an issuer ahead of pasting a static value.
-
 ## Fonts
 
 Inter (weight 400 to 700, and its optical size axis) and JetBrains Mono (weight 400 to 700) come from the
@@ -65,8 +54,3 @@ fonttools varLib.instancer 'JetBrainsMono[wght].ttf' wght=400:700 -o jetbrains.t
 pyftsubset jetbrains.ttf --unicodes="$U" --layout-features='kern,ccmp,mark,mkmk' \
   --flavor=woff2 --output-file=JetBrainsMono.woff2
 ```
-
-## Mock-up content
-
-Names, keys, times and commands in `mockups/` are sample content. The token-auth accessor in the setup page is
-made up.

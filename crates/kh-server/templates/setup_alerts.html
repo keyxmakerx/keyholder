@@ -6,43 +6,35 @@
   <div class="kh-stack-l">
     <div class="kh-stack">
       <p class="kh-eyebrow">Step 3 of 5</p>
-      <h1>Set up an alert channel</h1>
-      <p>Keyholder tells you when something needs you or goes wrong. Add at least one channel and send a test.</p>
+      <h1>Where should Keyholder reach you?</h1>
+      <p>It tells you when an AI asks for something, or when something is wrong. Add at least one channel and send a test.</p>
     </div>
     {% if let Some(m) = message %}<p class="kh-status" role="status">{{ m }}</p>{% endif %}
     {% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
     {% if !channels.is_empty() %}
-    <div class="kh-table-wrap">
-      <table class="kh-table">
-        <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Where</th><th scope="col">Test</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
-        <tbody>
+    <div class="kh-rows" id="channels">
+      <ul>
         {% for ch in channels %}
-          <tr{% if ch.status == "failed" || ch.status == "unreadable" %} class="kh-needs"{% endif %}>
-            <th scope="row">{{ ch.name }}</th>
-            <td>{{ ch.kind }}</td>
-            <td class="kh-mono">{{ ch.url }}</td>
-            <td>{% if ch.status == "ok" %}<span class="kh-status">Arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">Failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span class="kh-muted">Not sent</span>{% endif %}</td>
-            <td>
-              <div class="kh-row">
-                <form method="post" action="/setup/alerts/test">
-                  <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
-                  <button type="submit" class="kh-btn kh-btn--small">Send a test</button>
-                </form>
-                <form method="post" action="/setup/alerts/remove">
-                  <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
-                  <button type="submit" class="kh-btn kh-btn--small kh-btn--quiet">Remove</button>
-                </form>
-              </div>
-            </td>
-          </tr>
+        <li class="kh-rows__side{% if ch.status == "failed" || ch.status == "unreadable" %} kh-needs{% endif %}">
+          <div class="kh-rows__name"><b>{{ ch.name }}</b><span>{{ ch.kind }}, <span class="kh-mono">{{ ch.url }}</span></span>{% if ch.status == "ok" %}<span class="kh-status">The test arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">The test failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span>Not tested yet</span>{% endif %}</div>
+          <div class="kh-rows__do">
+            <form method="post" action="/setup/alerts/test">
+              <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+              <button type="submit" class="kh-btn kh-btn--small">Send a test<span class="kh-visually-hidden"> to {{ ch.name }}</span></button>
+            </form>
+            <form method="post" action="/setup/alerts/remove">
+              <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+              <button type="submit" class="kh-btn kh-btn--small">Remove<span class="kh-visually-hidden"> {{ ch.name }}</span></button>
+            </form>
+          </div>
+        </li>
         {% endfor %}
-        </tbody>
-      </table>
+      </ul>
     </div>
     {% endif %}
     <form method="post" action="/setup/alerts/add" class="kh-panel kh-stack">
       <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-      <h2 class="kh-h3">Add a channel</h2>
+      <h2>Add a channel</h2>
       <fieldset>
         <legend>Kind</legend>
         <div class="kh-choices">

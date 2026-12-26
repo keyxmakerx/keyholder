@@ -5,11 +5,18 @@
   <p class="kh-muted">Signed in as {{ name }}.</p>
 </div>
 
+<div class="kh-flag" role="alert" id="error" hidden></div>
+<section id="terms" class="kh-signed" aria-labelledby="terms-h" hidden>
+  <h2 id="terms-h">Your passkey signs these exact terms</h2>
+  <p class="kh-small kh-muted">Keyholder checks them again before it makes the change.</p>
+  <dl class="kh-facts" id="terms-list"></dl>
+</section>
+
+<div class="kh-settings">
+<div class="kh-stack-l">
 <section class="kh-stack" aria-labelledby="pk-h">
-  <div class="kh-panel__head">
-    <h2 id="pk-h">Your passkeys</h2>
-    <span class="kh-small kh-muted">Adding or removing a passkey needs a fresh tap. Removing one logs out every other browser.</span>
-  </div>
+  <h2 id="pk-h">Your passkeys</h2>
+  <p class="kh-muted">Adding or removing one needs a fresh tap. Removing one logs out every other browser.</p>
   {% if require_uv %}
   <p class="kh-small kh-muted">Every tap needs a PIN or fingerprint.</p>
   {% else %}
@@ -23,7 +30,7 @@
   {% endif %}
   {% if !still_out.is_empty() %}
   <div class="kh-panel kh-panel--needs kh-stack" id="removed-lent">
-    <h3 class="kh-h3">Lent with a passkey that you removed</h3>
+    <h3>Lent with a passkey that you removed</h3>
     <p>These are still out. If someone else may have had that passkey, take back what you didn't approve yourself.</p>
     <ul class="kh-tags">
       {% for o in still_out.keys %}
@@ -99,21 +106,15 @@
     </ul>
   </div>
   {% endif %}
-  <div class="kh-table-wrap">
-    <table class="kh-table" id="passkeys">
-      <thead><tr><th scope="col">Name</th><th scope="col">Added</th><th scope="col">Last used</th><th scope="col">PIN at setup</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
-      <tbody>
+  <div class="kh-rows" id="passkeys">
+    <ul>
       {% for k in passkeys %}
-        <tr data-passkey="{{ k.id }}">
-          <th scope="row">{{ k.nickname }}</th>
-          <td class="kh-date">{{ k.created_at }}</td>
-          <td class="kh-date">{% if let Some(t) = k.last_used_at %}{{ t }}{% else %}never{% endif %}</td>
-          <td>{% if k.registered_with_uv %}yes{% else %}no{% endif %}</td>
-          <td>{% if passkeys.len() > 1 %}<button type="button" class="kh-btn kh-btn--small kh-btn--quiet remove-passkey" data-id="{{ k.id }}">Remove</button>{% endif %}</td>
-        </tr>
+      <li class="kh-rows__side" data-passkey="{{ k.id }}">
+        <div class="kh-rows__name"><b>{{ k.nickname }}</b><span>{{ k.line }}</span></div>
+        {% if passkeys.len() > 1 %}<div class="kh-rows__do"><button type="button" class="kh-btn kh-btn--small remove-passkey" data-id="{{ k.id }}">Remove<span class="kh-visually-hidden"> {{ k.nickname }}</span></button></div>{% endif %}
+      </li>
       {% endfor %}
-      </tbody>
-    </table>
+    </ul>
   </div>
   <form id="add-passkey" class="kh-row">
     <div class="kh-field">
@@ -126,6 +127,13 @@
   </form>
 </section>
 
+<section class="kh-stack" aria-labelledby="rc-h">
+  <h2 id="rc-h">If you lose every passkey</h2>
+  <p>The recovery code lets you back in. A new one replaces the one on your sheet.</p>
+  <div class="kh-row"><button type="button" class="kh-btn" id="rotate-recovery">Make a new recovery code</button></div>
+  <pre id="new-recovery-code" class="kh-secret" hidden></pre>
+</section>
+
 <section class="kh-stack" aria-labelledby="se-h" id="sessions">
   <h2 id="se-h">Where you are logged in</h2>
   <p>{% if sessions > 1 %}On {{ sessions }} browsers, counting this one.{% else %}Only on this browser.{% endif %} Logging out everywhere includes this browser, and drops any approval or new passkey that is half done.</p>
@@ -134,45 +142,36 @@
     <button type="submit" class="kh-btn">Log out everywhere</button>
   </form>
 </section>
-
+</div>
+<div class="kh-stack-l">
 <section class="kh-stack" aria-labelledby="al-h" id="alerts">
-  <div class="kh-panel__head">
-    <h2 id="al-h">Alert channels</h2>
-    <span class="kh-small kh-muted">Every alert goes to every channel.</span>
-  </div>
+  <h2 id="al-h">Where alerts go</h2>
+  <p class="kh-muted">Every alert goes to every channel.</p>
   {% if channels.is_empty() %}
   <div class="kh-flag"><p>There is no channel, so no alert can reach you.</p></div>
   {% else %}
-  <div class="kh-table-wrap">
-    <table class="kh-table" id="channels">
-      <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Where</th><th scope="col">Last message</th><th scope="col"><span class="kh-visually-hidden">Actions</span></th></tr></thead>
-      <tbody>
+  <div class="kh-rows" id="channels">
+    <ul>
       {% for ch in channels %}
-        <tr{% if ch.status == "failed" || ch.status == "unreadable" %} class="kh-needs"{% endif %}>
-          <th scope="row">{{ ch.name }}</th>
-          <td>{{ ch.kind }}</td>
-          <td class="kh-mono">{{ ch.url }}</td>
-          <td>{% if ch.status == "ok" %}<span class="kh-status">Arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">Failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span class="kh-muted">Not sent</span>{% endif %}</td>
-          <td>
-            {% if owner %}
-            <div class="kh-row">
-              <form method="post" action="/settings/alerts/test">
-                <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
-                <button type="submit" class="kh-btn kh-btn--small">Send a test<span class="kh-visually-hidden"> to {{ ch.name }}</span></button>
-              </form>
-              <button type="button" class="kh-btn kh-btn--small kh-btn--quiet remove-channel" data-id="{{ ch.id }}">Remove<span class="kh-visually-hidden"> {{ ch.name }}</span></button>
-            </div>
-            {% endif %}
-          </td>
-        </tr>
+      <li class="kh-rows__side{% if ch.status == "failed" || ch.status == "unreadable" %} kh-needs{% endif %}">
+        <div class="kh-rows__name"><b>{{ ch.name }}</b><span>{{ ch.kind }}, <span class="kh-mono">{{ ch.url }}</span></span>{% if ch.status == "ok" %}<span class="kh-status">The last message arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">The last message failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span>Nothing sent yet</span>{% endif %}</div>
+        {% if owner %}
+        <div class="kh-rows__do">
+          <form method="post" action="/settings/alerts/test">
+            <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
+            <button type="submit" class="kh-btn kh-btn--small">Send a test<span class="kh-visually-hidden"> to {{ ch.name }}</span></button>
+          </form>
+          <button type="button" class="kh-btn kh-btn--small remove-channel" data-id="{{ ch.id }}">Remove<span class="kh-visually-hidden"> {{ ch.name }}</span></button>
+        </div>
+        {% endif %}
+      </li>
       {% endfor %}
-      </tbody>
-    </table>
+    </ul>
   </div>
   {% endif %}
   {% if owner && can_add_channel %}
   <form id="add-channel" class="kh-panel kh-stack" autocomplete="off">
-    <h3 class="kh-h3">Add a channel</h3>
+    <h3>Add a channel</h3>
     <fieldset>
       <legend>Kind</legend>
       <div class="kh-choices">
@@ -196,22 +195,10 @@
   {% endif %}
 </section>
 
-<section class="kh-stack" aria-labelledby="rc-h">
-  <h2 id="rc-h">Recovery code</h2>
-  <p>Make a new recovery code. The old one stops working.</p>
-  <div class="kh-row"><button type="button" class="kh-btn" id="rotate-recovery">Make a new recovery code</button></div>
-  <pre id="new-recovery-code" class="kh-secret" hidden></pre>
-</section>
-
 <section class="kh-stack" aria-labelledby="oc-h" id="outside-copy">
   <h2 id="oc-h">Outside copy of the event log</h2>
   <p>{{ outside }}</p>
 </section>
-
-<section id="terms" class="kh-panel kh-panel--needs kh-stack" aria-labelledby="terms-h" hidden>
-  <h2 id="terms-h" class="kh-h3">You are approving</h2>
-  <p class="kh-small kh-muted">Your passkey signs exactly these terms. Keyholder checks them again before it makes the change.</p>
-  <dl class="kh-facts" id="terms-list"></dl>
-</section>
-<div class="kh-flag" role="alert" id="error" hidden></div>
+</div>
+</div>
 {% endblock %}

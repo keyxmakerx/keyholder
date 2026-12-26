@@ -19,13 +19,17 @@
 {% if !seen.is_empty() %}
 <section class="kh-stack" aria-labelledby="seen-h" id="seen">
   <h2 id="seen-h">Seen</h2>
-  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="seen-h">
-    <table class="kh-table">
-      <thead><tr><th scope="col">What</th><th scope="col">How often</th><th scope="col">Last time</th></tr></thead>
-      <tbody>
-        {% for f in seen %}<tr><th scope="row"><a href="/findings/{{ f.id }}">{{ f.who }} {{ f.what }}</a></th><td class="kh-num">{{ f.times }}</td><td>{{ f.when }}</td></tr>{% endfor %}
-      </tbody>
-    </table>
+  <div class="kh-rows kh-rows--trust">
+    <div class="kh-rows__head" aria-hidden="true"><span>What</span><span>Last time</span><span>How often</span></div>
+    <ul>
+      {% for f in seen %}
+      <li>
+        <div><a href="/findings/{{ f.id }}"><b>{{ f.who }} {{ f.what }}</b></a></div>
+        <div><span class="kh-rows__l">Last time</span> {{ f.when }}</div>
+        <div><span class="kh-rows__l">How often</span> {% if f.times == 1 %}once{% else %}{{ f.times }} times{% endif %}</div>
+      </li>
+      {% endfor %}
+    </ul>
   </div>
 </section>
 {% endif %}
@@ -37,23 +41,18 @@
   <p class="kh-muted">Nothing. If a finding is just how one of your AIs works, open it and say so there.</p>
   {% else %}
   <p>You don't hear about these.</p>
-  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="expected-h">
-    <table class="kh-table">
-      <thead><tr><th scope="col">What</th><th scope="col">With</th><th scope="col">Until</th><th scope="col"><span class="kh-visually-hidden">Action</span></th></tr></thead>
-      <tbody>
-        {% for e in expected %}
-        <tr>
-          <th scope="row">{{ e.who }} {{ e.what }}</th><td><code>{{ e.program }}</code></td><td class="kh-date">{{ e.until }}</td>
-          <td>
-            <form method="post" action="/findings/expected/{{ e.id }}/end">
-              <input type="hidden" name="_csrf" value="{{ c.csrf }}">
-              <button class="kh-btn kh-btn--small" type="submit">Tell me again<span class="kh-visually-hidden"> when {{ e.who }} {{ e.what }}</span></button>
-            </form>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  <div class="kh-rows">
+    <ul>
+      {% for e in expected %}
+      <li class="kh-rows__side">
+        <div class="kh-rows__name"><b>{{ e.who }} {{ e.what }}</b><span>With <code>{{ e.program }}</code>, until {{ e.until }}</span></div>
+        <form method="post" action="/findings/expected/{{ e.id }}/end">
+          <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+          <button class="kh-btn kh-btn--small" type="submit">Tell me again<span class="kh-visually-hidden"> when {{ e.who }} {{ e.what }}</span></button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
   </div>
   {% endif %}
 </section>

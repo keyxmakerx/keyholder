@@ -82,6 +82,7 @@ window.KH = (() => {
     p.textContent = explain(err);
     el.replaceChildren(p);
     el.hidden = false;
+    el.scrollIntoView({ block: "nearest" });
   }
 
   function clearError() {
