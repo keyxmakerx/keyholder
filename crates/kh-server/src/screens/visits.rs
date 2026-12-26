@@ -204,6 +204,7 @@ fn rule_words(rule: &str) -> String {
         "helper_restarted" => "the root helper there restarted",
         "keyholder_unreachable" => "the machine couldn't reach Keyholder for 5 minutes",
         "not_open" => "it couldn't be opened",
+        "machine" => "something went wrong on the machine. Its journal says what: journalctl -u kh-hostd",
         "rules_changed" => "your rules changed",
         "account_not_allowed" => "your rules don't let it in there",
         "time_too_long" => "your rules allow a shorter time",

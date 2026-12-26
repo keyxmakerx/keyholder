@@ -2504,6 +2504,7 @@ async fn a_changed_keys_new_value_goes_to_every_machine_with_one_signature() {
     let body = w.page(&page_at).await;
     at(&body, "delivered just now");
     at(&body, "approved, waiting for the machine");
+    at(&body, "id=\"asking\"");
     assert!(!body.contains("approve-again") && !body.contains("ask-again"));
     at(&w.page(&card).await, "No AI asked for this one");
     at(

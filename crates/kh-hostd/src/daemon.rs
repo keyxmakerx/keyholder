@@ -124,7 +124,8 @@ impl Place {
         Folders {
             records: self.state.join("folders"),
             places: self.places.clone(),
-            cgroups: "/sys/fs/cgroup".into(),
+            // Without cgroup v2 the helper doesn't start.
+            cgroups: crate::procs::cgroups().unwrap_or_else(|_| "/sys/fs/cgroup".into()),
         }
     }
 

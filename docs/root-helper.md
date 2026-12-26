@@ -97,7 +97,9 @@ kh folder done g_…
 works in it, and one in a sandbox or container of its own, even if that never used the folder. So the AI itself should
 start outside the folder and run its commands there as above. If you start it inside the folder, it ends with the loan.
 If the AI has so much running or open that the look for those programs takes more than 5 seconds, all of its programs on
-the machine are ended.
+the machine are ended. The same goes if the helper can't pause the AI's programs for the look, because one of them shares
+a cgroup with other programs, as when it was started from a cron job. `kh folder done` says so before it does it, and
+`sudo kh-hostd doctor` says so while such a program runs.
 
 **Before you approve, know this:**
 

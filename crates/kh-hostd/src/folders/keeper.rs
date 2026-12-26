@@ -5,6 +5,7 @@
 //! keep another open past its time. What must survive a crash is on the disk: each loan's
 //! file, the time it ends, and an end that Keyholder hasn't heard of.
 
+use super::holders::Uids;
 use super::survey::{Refusal, check_file_system, check_not_run, reachable, survey, unit_places};
 use super::walk::{Names, Pin, Seen, boot_id, open_inside, open_real};
 use super::{Folders, Loan, OpenError, Undo};
@@ -416,6 +417,22 @@ impl Keeper {
             return true;
         }
         false
+    }
+
+    /// Whether an account has this loan now.
+    #[must_use]
+    pub fn has(&self, account: &str, id: FolderLoanId) -> bool {
+        let views = unlocked(&self.views);
+        views.get(&id).is_some_and(|v| {
+            v.until.is_some() && !v.over && v.doc.as_ref().is_some_and(|d| d.account == account)
+        })
+    }
+
+    /// Whether every program of the account would end with a folder. When that can't be said, it counts as no: it is only
+    /// for telling the account beforehand.
+    #[must_use]
+    pub fn ends_all(&self, account: &str, uid: u32) -> bool {
+        Uids::of(account, uid).is_ok_and(|u| self.folders.freezer().ends_all(&u).unwrap_or(false))
     }
 
     /// Whether an account may still have access through a loan, and if so, whether something keeps it from ending.

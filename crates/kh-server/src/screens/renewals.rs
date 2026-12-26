@@ -56,7 +56,7 @@ struct Place {
     /// The card of the new delivery, once it was answered, and of the old one before.
     href: String,
     ready: Option<Ready>,
-    /// The machine hasn't answered yet.
+    /// The machine hasn't answered yet, or hasn't written it since the approval.
     asking: bool,
     /// The old value stands, and nothing newer is on its way.
     can_ask: bool,
@@ -147,7 +147,11 @@ async fn place(app: &AppState, old: &DeliveryRow, now: i64) -> AppResult<Place> 
         machine: old.machine.clone(),
         service: shown(&was.rule.service),
         key: shown(&was.rule.key_name),
-        asking: new.is_none() && expects,
+        asking: match &new {
+            // Approved, and not written yet.
+            Some(n) => coming && n.state == "approved",
+            None => expects,
+        },
         can_ask: old.stands() && !coming && (new.is_some() || !expects),
         state: match &new {
             Some(n) => how(n, now),

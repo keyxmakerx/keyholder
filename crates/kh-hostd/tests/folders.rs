@@ -768,6 +768,25 @@ fn a_look_that_takes_too_long_ends_all_of_the_account() {
     others.wait().unwrap();
 }
 
+/// Known beforehand, so that `kh folder done` and `doctor` can say it.
+#[test]
+fn a_program_among_others_makes_all_of_them_end() {
+    if !root() {
+        return;
+    }
+    let w = World::new();
+    let (freezer, uids) = (w.folders.freezer(), Uids::of("agent", w.ai).unwrap());
+    let mut alone = w.start("true");
+    assert!(!freezer.ends_all(&uids).unwrap());
+    let mut among = Command::new("sleep").arg("60").uid(w.ai).spawn().unwrap();
+    assert!(freezer.ends_all(&uids).unwrap());
+    for c in [&mut alone, &mut among] {
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+    assert!(!freezer.ends_all(&uids).unwrap());
+}
+
 /// Programs that never keep their number, as tests/hop.c starts them, and what they say.
 fn hop(dir: &Path, args: &[&str]) -> (Child, Receiver<String>) {
     // Built before where there is no compiler: see scripts/test-root.sh.
