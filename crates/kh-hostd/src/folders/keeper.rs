@@ -930,13 +930,13 @@ impl Keeper {
         let told: Option<FolderReport> = self.folders.read(id, "ended")?;
         let undo = h.load(&self.folders, id)?;
         let mut settle = || {
-            // From here on it only takes time, and nobody has to wait for it.
-            if let Some(v) = unlocked(&self.views).get_mut(&id) {
-                v.over = true;
-            }
             // The reason must outlast this helper, or the next one would open the folder again.
             if !self.folders.beside(id, "stop").exists() {
                 self.folders.write(id, "stop", &why)?;
+            }
+            // From here on it only takes time, and nobody has to wait for it.
+            if let Some(v) = unlocked(&self.views).get_mut(&id) {
+                v.over = true;
             }
             self.watch.settle(id)
         };
