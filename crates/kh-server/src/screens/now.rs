@@ -14,6 +14,7 @@ use super::deliveries::{self, Standing};
 use super::folders::{self, Lent};
 use super::query::{self, LoanRow, RequestRow};
 use super::removed::From;
+use super::renewals;
 use super::root_query;
 use super::visits::{self, Open};
 use super::{Tier, chrome, fmt, halt_note, lending, person_or_redirect};
@@ -29,6 +30,8 @@ use crate::web::{AppState, Chrome, page, see_other};
 pub struct Ask {
     pub href: String,
     pub who: String,
+    /// What stands between who and what.
+    pub verb: &'static str,
     pub what: String,
     pub line: String,
 }
@@ -55,6 +58,7 @@ impl Ask {
         Self {
             href: format!("/requests/{}", r.id),
             who: r.identity.clone(),
+            verb: "asks for",
             what,
             line: bits.join(" · "),
         }
@@ -68,6 +72,7 @@ pub async fn waiting(pool: &sqlx::SqlitePool, now: i64) -> AppResult<Vec<Ask>> {
     let asked = folders::pending(pool).await?;
     let visits = visits::pending(pool).await?;
     let deliveries = deliveries::pending(pool).await?;
+    let renewed = renewals::waiting(pool).await?;
     let mut all: Vec<(i64, Ask)> = keys
         .iter()
         .map(|r| (r.created_ms, Ask::new(r, now)))
@@ -87,6 +92,7 @@ pub async fn waiting(pool: &sqlx::SqlitePool, now: i64) -> AppResult<Vec<Ask>> {
                 .iter()
                 .map(|r| (r.created_at, Ask::for_delivery(r, now))),
         )
+        .chain(renewed)
         .collect();
     all.sort_by_key(|(at, _)| *at);
     Ok(all.into_iter().map(|(_, a)| a).collect())
@@ -116,6 +122,9 @@ async fn touched(pool: &sqlx::SqlitePool, limit: i64, offset: i32) -> AppResult<
     });
     let delivered = deliveries::written(pool).await?.into_iter();
     let delivered = delivered.filter_map(|r| {
+        if r.renews.is_some() {
+            return None;
+        }
         let line = format!("{} had {} delivered on {}", r.identity, r.what(), r.machine);
         Some((r.written_at?, line, r.reason))
     });
@@ -353,7 +362,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         .map(|r| Lent::new(r, now))
         .collect();
     let visits = Open::all(pool, now, |_| true).await?;
-    let deliveries = Standing::all(pool, now, |_| true).await?;
+    let deliveries = Standing::all(pool, (now, app.cfg.utc_offset_minutes), |_| true).await?;
     let others = folders.len() + visits.len() + deliveries.len();
     let hero_s = hero_line(&me.display_name, &loans, others, now);
     let back = query::ended_loans(pool, now - 86_400_000)

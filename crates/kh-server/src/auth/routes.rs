@@ -559,7 +559,7 @@ async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Res
         can_add_channel: app.alert_key.is_some(),
         owner: me.role == "owner",
         name: me.display_name,
-        still_out: StillOut::load(app.store.pool(), person).await?,
+        still_out: StillOut::load(app.store.pool(), person, app.cfg.utc_offset_minutes).await?,
         before_recovery: before_recovery(&app, person, &passkeys).await?,
         sessions: session::count_for_person(app.store.pool(), person).await?,
         passkeys,

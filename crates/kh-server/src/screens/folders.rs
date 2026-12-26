@@ -154,6 +154,7 @@ impl Ask {
             href: format!("/folders/{}", r.id),
             who: r.identity.clone(),
             what: r.shown(),
+            verb: "asks for",
             line: format!(
                 "a folder on {} · {} · waiting {}",
                 r.machine,

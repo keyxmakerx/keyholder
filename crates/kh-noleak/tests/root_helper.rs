@@ -395,6 +395,37 @@ async fn deliver(
     );
 }
 
+/// The owner changes the key, and the machine gets the new value in the old one's place, without the AI.
+async fn deliver_again(w: &mut World, agent: &Agent, key: &str, file: &Path, value: &str) {
+    let old = delivery_is(w, "written").await;
+    let (_, r) = w
+        .owner
+        .step_up("key.replace_value", Some(key), json!({}), Some(value))
+        .await
+        .unwrap();
+    let next = r.ok_json().unwrap()["next"].as_str().unwrap().to_owned();
+    let new = delivery_is(w, "pending").await;
+    let page = w.owner.browser.get(&next).await.unwrap().body;
+    assert!(page.contains(&format!("data-deliveries=\"{new}\"")));
+    assert_ne!(fs::read_to_string(file).unwrap(), value);
+    let input = json!({ "deliveries": [new] });
+    let (_, r) = w
+        .owner
+        .step_up("delivery.renew", Some(key), input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    for _ in 0..1200 {
+        if delivery_is(w, "written").await == new && delivery_is(w, "removed").await == old {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), value);
+    let o = agent.deliver(&["list"]).await.unwrap();
+    assert_eq!(end(&o).1["deliveries"][0]["id"], json!(new));
+}
+
 /// The owner sees what changed in the folder, and lets recording go on after a loss, each with one signature.
 async fn owner_looks(w: &mut World, place: &Place, in_file: &str) {
     let id = folder_is(w, "ended").await;
@@ -678,6 +709,8 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     );
 
     deliver(&mut w, &mut h, &agent, &place, &db, value.value()).await;
+    let changed = h.plant("the new value of a delivered key", Shape::Secret);
+    deliver_again(&mut w, &agent, &key, &db, changed.value()).await;
 
     owner_looks(&mut w, &place, in_file.value()).await;
 
@@ -687,8 +720,18 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     let o = agent.sudo(&["job", "who=me"]).await.unwrap();
     assert_eq!(end(&o).0, Some(120), "{o:?}");
 
-    // And the value goes with the rule.
-    delivery_is(&w, "removed").await;
+    // And the value goes with the rule. Keyholder hears of it.
+    for _ in 0..1200 {
+        let left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM deliveries WHERE state <> 'removed'")
+                .fetch_one(w.store.pool())
+                .await
+                .unwrap();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(!db.exists());
     h.observe_dir("what the helper keeps of deliveries", &place.deliveries())
         .unwrap();

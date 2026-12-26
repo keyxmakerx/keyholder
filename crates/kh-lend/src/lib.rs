@@ -45,7 +45,7 @@ pub use backend::{
 pub use broker::BrokerAsk;
 pub use delivery::{
     DeliveryAsk, DeliveryOrder, DeliveryRefusal, DeliveryReport, DeliveryView, Standing,
-    StandingState,
+    StandingState, outdated_deliveries,
 };
 pub use error::{Halt, LendError};
 pub use folder::{

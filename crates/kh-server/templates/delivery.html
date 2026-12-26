@@ -4,7 +4,7 @@
 {% include "halt.html" %}
 <section class="kh-req-top" aria-labelledby="delivery-h">
   <p class="kh-eyebrow">{{ eyebrow }}</p>
-  <h1 id="delivery-h">{{ who }} asks to have {{ what }} delivered on {{ machine }}</h1>
+  <h1 id="delivery-h">{% if reason.is_some() %}{{ who }} asks to have {{ what }} delivered on {{ machine }}{% else %}The new value of {{ what }} on {{ machine }}{% endif %}</h1>
   <p class="kh-muted kh-small">{{ asked }}</p>
 </section>
 
@@ -12,6 +12,7 @@
 <div class="kh-panel" id="outcome">
   <p>{{ o }}</p>
   {% if let Some(l) = read %}<div class="kh-flag" id="read-by-other"><p>{{ l }}</p></div>{% endif %}
+  {% if let Some(h) = renew %}<p id="old-value">The service still has the value from before you changed the key. <a href="{{ h }}">Deliver the new value</a></p>{% endif %}
   {% for l in after %}<p>{{ l }}</p>{% endfor %}
   {% if take_back %}
   <form method="post" action="/deliveries/{{ id }}/take-back">
@@ -46,10 +47,14 @@
   {% for w in warnings %}<div class="kh-flag" role="listitem"><p>{{ w }}</p></div>{% endfor %}
 </div>
 {% endif %}
+{% if let Some(r) = reason %}
 <section class="kh-claim" aria-labelledby="claim-h">
   <h2 id="claim-h" class="kh-claim__label">The AI's reason. This is its claim; Keyholder has not checked it.</h2>
-  <blockquote>{{ reason }}</blockquote>
+  <blockquote>{{ r }}</blockquote>
 </section>
+{% else %}
+<p class="kh-panel">You changed the key and wanted its new value delivered here. No AI asked for this one.</p>
+{% endif %}
 </div>
 
 <div class="kh-req-side">

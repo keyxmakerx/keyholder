@@ -1,9 +1,9 @@
 //! The step-ups for root, folders, visits and deliveries on a machine. A machine's helper checks each of these signatures itself, so they are for owners
 //! only, always need the passkey's PIN or fingerprint, and name nothing in their terms that a helper can't know.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use kh_core::id::{DeliveryId, FolderLoanId, HostId, RootRunId, SshVisitId};
+use kh_core::id::{DeliveryId, FolderLoanId, HostId, KeyId, RootRunId, SshVisitId};
 use kh_lend::LendError;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -534,6 +534,86 @@ impl StepUpAction for DeliveryApprove {
                 .await
                 .map_err(root_error)?;
             Ok(json!({ "request": id.to_string(), "state": "approved" }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _: Option<zeroize::Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            lending(ctx)?.root_decided();
+            Ok(reply)
+        })
+    }
+}
+
+/// Deliver a key's new value wherever the old one stands, with one signature for all of it.
+#[derive(Debug)]
+pub struct DeliveryRenew;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewBody {
+    deliveries: BTreeSet<String>,
+}
+
+fn renewed(ctx: &StepUpCtx) -> AppResult<(KeyId, BTreeSet<DeliveryId>)> {
+    let key = ctx.subject.as_deref().and_then(|s| KeyId::parse(s).ok());
+    let b: RenewBody = serde_json::from_value(ctx.input.clone())
+        .map_err(|_| AppError::bad("Which deliveries?"))?;
+    let ids = b.deliveries.iter().map(|id| delivery_id(Some(id)));
+    Ok((
+        key.ok_or(AppError::NotFound)?,
+        ids.collect::<AppResult<_>>()?,
+    ))
+}
+
+impl StepUpAction for DeliveryRenew {
+    fn name(&self) -> &'static str {
+        kh_core::root::delivery::DELIVERY_RENEW_ACTION
+    }
+
+    fn for_root(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        Ok((subject, input))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            let (key, ids) = renewed(ctx)?;
+            let all = lending(ctx)?
+                .delivery_renewable(conn, key, &ids)
+                .await
+                .map_err(root_error)?;
+            let texts: Vec<String> = all.iter().map(|(_, d)| d.text()).collect();
+            let list = kh_core::root::delivery::renewal_list(texts.iter().map(String::as_str));
+            Ok(vec![("key", key.to_string()), ("deliveries", list)])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let (key, ids) = renewed(ctx)?;
+            lending(ctx)?
+                .delivery_renew_in(tx, key, &ids, ctx.person, proof_id)
+                .await
+                .map_err(root_error)?;
+            Ok(json!({ "key": key.to_string(), "state": "approved" }))
         })
     }
 

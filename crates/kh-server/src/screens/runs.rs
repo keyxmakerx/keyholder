@@ -39,6 +39,7 @@ impl Ask {
             href: format!("/runs/{}", r.id),
             who: r.identity.clone(),
             what: what(r),
+            verb: "asks for",
             line: format!(
                 "as root on {} · waiting {}",
                 r.machine,

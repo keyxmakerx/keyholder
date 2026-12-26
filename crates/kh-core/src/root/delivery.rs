@@ -11,11 +11,16 @@ use super::shown::check_line;
 use crate::id::{DeliveryId, HostId, IdentityId, KeyId};
 use crate::text::{TextField, validate};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The step-up that approves a delivery.
 pub const DELIVERY_APPROVE_ACTION: &str = "delivery.approve";
+/// The step-up that approves the deliveries of a key's new value, all at once.
+pub const DELIVERY_RENEW_ACTION: &str = "delivery.renew";
+/// The most deliveries that one signature can approve.
+pub const MAX_RENEWED: usize = 64;
 /// The version of the document's form.
 pub const DELIVERY_VERSION: u32 = 1;
 /// The most bytes a delivery document may have.
@@ -295,6 +300,34 @@ pub struct DeliveryDoc {
     pub seal_to: String,
 }
 
+/// What the owner signs for several documents at once: the SHA-256 of each, in hex, sorted and with a space between.
+///
+/// Each machine looks for its own document's in there, so none learns what goes to the others.
+#[must_use]
+pub fn renewal_list<'a>(documents: impl IntoIterator<Item = &'a str>) -> String {
+    let all: BTreeSet<String> = documents.into_iter().map(document_hash).collect();
+    all.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a list that the owner signed has this document in it. The list must be exactly what [`renewal_list`] writes.
+#[must_use]
+pub fn is_renewed(list: &str, document: &str) -> bool {
+    let all: Vec<&str> = list.split(' ').collect();
+    all.len() <= MAX_RENEWED
+        && all.iter().all(|h| is_hex32(h))
+        && all.is_sorted_by(|a, b| a < b)
+        && all.contains(&document_hash(document).as_str())
+}
+
+fn document_hash(text: &str) -> String {
+    use fmt::Write as _;
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(text.as_bytes()) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 /// Something the approval card must say. The card shows them in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DeliveryWarning {
@@ -437,6 +470,33 @@ mod tests {
 
     fn key(n: u8) -> KeyId {
         KeyId::from_parts(1, [n; 10]).unwrap()
+    }
+
+    #[test]
+    fn one_signature_covers_only_the_documents_in_its_list() {
+        let list = renewal_list(["b", "a", "b"]);
+        assert_eq!(list, renewal_list(["a", "b"]));
+        assert_eq!(list.len(), 129);
+        assert!(is_renewed(&list, "a") && is_renewed(&list, "b") && !is_renewed(&list, "c"));
+        let (first, second) = list.split_once(' ').unwrap();
+        for wrong in [
+            format!("{second} {first}"),
+            format!("{first} {first}"),
+            format!("{first}  {second}"),
+            format!("{list} "),
+            list.to_uppercase(),
+            String::new(),
+            first[..63].to_owned(),
+        ] {
+            assert!(
+                !is_renewed(&wrong, "a") && !is_renewed(&wrong, "b"),
+                "{wrong}"
+            );
+        }
+        let texts: Vec<String> = (0..=MAX_RENEWED).map(|n| n.to_string()).collect();
+        let list = |n: usize| renewal_list(texts[..n].iter().map(String::as_str));
+        assert!(is_renewed(&list(MAX_RENEWED), "0"));
+        assert!(!is_renewed(&list(MAX_RENEWED + 1), "0"));
     }
 
     fn credential() -> Value {

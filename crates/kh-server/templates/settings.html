@@ -78,12 +78,13 @@
       </li>
       {% endfor %}
       {% for d in still_out.deliveries %}
-      <li class="kh-keytag" data-delivery="{{ d.id }}">
+      <li class="kh-keytag{% if d.needs %} kh-panel--needs{% endif %}" data-delivery="{{ d.id }}">
         <div class="kh-keytag__body">
           <a class="kh-keytag__key" href="/deliveries/{{ d.id }}">{{ d.what }}</a>
-          <span class="kh-keytag__who">On {{ d.machine }}, asked for by {{ d.who }}</span>
+          <span class="kh-keytag__who">On {{ d.machine }}, asked for by {% if d.why.is_some() %}{{ d.who }}{% else %}you, after you changed the key{% endif %}</span>
           <span class="kh-keytag__who">{{ d.state }}</span>
-          <span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ d.why }}”</span>
+          {% if let Some(n) = d.note %}{% if d.needs %}<span class="kh-flag">{{ n }}</span>{% else %}<span class="kh-keytag__who">{{ n }}</span>{% endif %}{% endif %}
+          {% if let Some(w) = d.why %}<span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ w }}”</span>{% endif %}
         </div>
         {% if d.take_back %}
         <div class="kh-keytag__foot">

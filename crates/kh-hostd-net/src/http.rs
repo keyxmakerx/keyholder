@@ -393,8 +393,12 @@ impl Keyholder {
             Call::DeliveryAsk {
                 delivery: doc,
                 reason,
+                renews,
             } => {
-                let body = json!({ "delivery": doc, "reason": reason });
+                let body = match renews {
+                    Some(old) => json!({ "delivery": doc, "renews": old }),
+                    None => json!({ "delivery": doc, "reason": reason }),
+                };
                 answer(self.post("deliveries", &body)).map(delivery)
             }
             Call::DeliveryRefused {
@@ -403,10 +407,14 @@ impl Keyholder {
                 delivery: name,
                 reason,
                 rule,
+                renews,
             } => {
-                let body = json!({
-                    "id": id, "account": account, "delivery": name, "reason": reason, "rule": rule,
-                });
+                let mut body =
+                    json!({ "id": id, "account": account, "delivery": name, "rule": rule });
+                match renews {
+                    Some(old) => body["renews"] = json!(old),
+                    None => body["reason"] = json!(reason),
+                }
                 answer(self.post("deliveries/refusals", &body)).map(delivery)
             }
             Call::DeliveryWait { id } => answer(

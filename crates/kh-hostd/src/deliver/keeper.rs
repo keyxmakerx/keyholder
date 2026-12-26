@@ -36,6 +36,8 @@ const CHECK_EVERY: u64 = 30;
 const UNCLEAR: u64 = 5 * 60;
 /// How long to wait before a removal that failed is tried again.
 const AGAIN: u64 = 30;
+/// How many deliveries may be on their way again at once. Each has a call to Keyholder waiting.
+const MOST_RENEWING: usize = 32;
 /// The least time between two reports of the same reader.
 const READ_AGAIN: u64 = 60 * 60;
 
@@ -46,6 +48,9 @@ struct Kept {
     /// The document's exact text.
     delivery: String,
     approval: Approval,
+    /// What the owner signed for this one and others, if it was delivered again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    list: Option<String>,
     /// What was written. If nothing is said of it, a crash came in between.
     placed: Option<Placed>,
     /// The owner was told that nobody knows where the value is, and has to look.
@@ -90,6 +95,27 @@ struct State {
     /// When each reader was told of last.
     read: BTreeMap<(DeliveryId, u32), u64>,
     unsent: VecDeque<Call>,
+    /// The ones that a newer value is on its way for.
+    renewing: BTreeSet<DeliveryId>,
+}
+
+/// Held while a newer value for this delivery is on its way.
+#[derive(Debug)]
+pub struct Renewing<'a>(&'a Deliveries, DeliveryId);
+
+impl Drop for Renewing<'_> {
+    fn drop(&mut self) {
+        unlocked(&self.0.state).renewing.remove(&self.1);
+    }
+}
+
+/// The owner's signature on a delivery.
+#[derive(Debug, Clone)]
+pub struct Tap {
+    /// The signature.
+    pub approval: Approval,
+    /// What it covers, if that is this one and others, delivered again.
+    pub list: Option<String>,
 }
 
 /// All deliveries to this machine's services.
@@ -545,13 +571,13 @@ impl Deliveries {
         trust: &TrustFile,
         lent: &[String],
         doc: DeliveryDoc,
-        approval: Approval,
+        tap: Tap,
         key: OneTimeKey,
         fetch: &mut dyn FnMut() -> Result<Vec<u8>, Refusal>,
     ) -> Result<Delivered, Refusal> {
         let _turn = unlocked(&self.turn);
         let (id, name, rule) = (doc.id, doc.delivery.clone(), doc.rule.clone());
-        let r = self.try_deliver(trust, lent, doc, approval, key, fetch);
+        let r = self.try_deliver(trust, lent, doc, tap, key, fetch);
         match r {
             Ok(restarted) => {
                 unlocked(&self.state)
@@ -583,12 +609,15 @@ impl Deliveries {
         trust: &TrustFile,
         lent: &[String],
         doc: DeliveryDoc,
-        approval: Approval,
+        tap: Tap,
         key: OneTimeKey,
         fetch: &mut dyn FnMut() -> Result<Vec<u8>, Refusal>,
     ) -> Result<bool, Refusal> {
         trust
-            .with(|t| t.check_delivery(&doc, &approval))
+            .with(|t| match &tap.list {
+                None => t.check_delivery(&doc, &tap.approval),
+                Some(list) => t.check_renewed(&doc, &tap.approval, list),
+            })
             .map_err(unclear)?
             .map_err(|e| Refusal::new("approval_not_valid", e.to_string()))?;
         let systemd = self.systemd()?;
@@ -645,7 +674,8 @@ impl Deliveries {
             |e: io::Error| Refusal::new("cannot_write", format!("the value can't be written: {e}"));
         let mut kept = Kept {
             delivery: text.clone(),
-            approval,
+            approval: tap.approval,
+            list: tap.list,
             placed: None,
             lost: false,
         };
@@ -926,8 +956,19 @@ impl Deliveries {
         }
     }
 
-    /// Waits up to 25 seconds for what Keyholder wants gone. Returns whether it answered.
-    pub fn follow(&self, net: &dyn Net) -> bool {
+    /// Marks a delivery that stands as being delivered again. `None` if it is already, or doesn't stand, or if so many are
+    /// that no more calls to Keyholder should wait.
+    pub fn renewing(&self, id: DeliveryId) -> Option<(Renewing<'_>, DeliveryDoc)> {
+        let mut s = unlocked(&self.state);
+        let doc = s.stands.get(&id).filter(|s| s.stop.is_none())?.doc.clone();
+        let free = s.renewing.len() < MOST_RENEWING && s.renewing.insert(id);
+        drop(s);
+        free.then(|| (Renewing(self, id), doc))
+    }
+
+    /// Waits up to 25 seconds for what Keyholder wants gone. Returns the ones that the owner wants delivered again, or `None`
+    /// if it didn't answer.
+    pub fn follow(&self, net: &dyn Net) -> Option<Vec<DeliveryId>> {
         // What is written while this waits isn't in the answer.
         let before: Vec<DeliveryId> = unlocked(&self.state).stands.keys().copied().collect();
         let work = match net.call(Call::DeliveryWork) {
@@ -936,18 +977,21 @@ impl Deliveries {
                 before
                     .iter()
                     .for_each(|id| self.stop(*id, "machine_removed"));
-                return false;
+                return None;
             }
-            _ => return false,
+            _ => return None,
         };
-        for id in &before {
-            let keep = work.iter().any(|t| t.id == *id && t.order == "keep");
+        let is = |id: DeliveryId, order| work.iter().any(|t| t.id == id && t.order == order);
+        let (again, others): (Vec<DeliveryId>, Vec<DeliveryId>) =
+            before.into_iter().partition(|id| is(*id, "renew"));
+        for id in others {
+            let keep = is(id, "keep");
             // One that Keyholder doesn't name is over as well.
             if !keep {
-                self.stop(*id, "taken_back");
+                self.stop(id, "taken_back");
             }
         }
-        for t in work {
+        for t in &work {
             // It takes this one for delivered, and nothing is known of it here.
             let known = unlocked(&self.state).stands.contains_key(&t.id)
                 || self.file(t.id, "ended").exists();
@@ -964,7 +1008,7 @@ impl Deliveries {
                 );
             }
         }
-        true
+        Some(again)
     }
 
     /// Tells Keyholder what it doesn't know. This has to happen about once a second too.

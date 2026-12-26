@@ -437,7 +437,8 @@ pub async fn show(
         alarms: newest.alarms.into_iter().collect(),
         leave_out: newest.leave_out.into_iter().collect(),
         visits: Open::all(pool, now, |r| r.host_id == id).await?,
-        deliveries: Standing::all(pool, now, |r| r.host_id == id).await?,
+        deliveries: Standing::all(pool, (now, app.cfg.utc_offset_minutes), |r| r.host_id == id)
+            .await?,
         asked_line: runs::asked_line(asked.len()),
         asked: asked.into_iter().map(|(_, a)| a).collect(),
     })
