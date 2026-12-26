@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-stack">
+  <h1>Findings</h1>
+  <p class="kh-muted">Keyholder looks at everything your AIs do on your machines, and points out what is worth a look. It only tells you. It stops nothing, and what isn't listed here isn't proven to be fine.</p>
+</div>
+
+{% if first || !new.is_empty() %}
+<section class="kh-stack" aria-labelledby="new-h" id="new">
+  <h2 id="new-h">Not seen yet</h2>
+  {% if new.is_empty() %}
+  <p class="kh-muted">Nothing.</p>
+  {% else %}
+  {% for f in new %}{% include "finding_line.html" %}{% endfor %}
+  {% endif %}
+</section>
+{% endif %}
+
+{% if !seen.is_empty() %}
+<section class="kh-stack" aria-labelledby="seen-h" id="seen">
+  <h2 id="seen-h">Seen</h2>
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="seen-h">
+    <table class="kh-table">
+      <thead><tr><th scope="col">What</th><th scope="col">How often</th><th scope="col">Last time</th></tr></thead>
+      <tbody>
+        {% for f in seen %}<tr><th scope="row"><a href="/findings/{{ f.id }}">{{ f.who }} {{ f.what }}</a></th><td class="kh-num">{{ f.times }}</td><td>{{ f.when }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% if let Some(o) = older %}<p><a href="{{ o }}" id="older">Older</a></p>{% endif %}
+
+<section class="kh-stack" aria-labelledby="expected-h" id="expected">
+  <h2 id="expected-h">What you said is normal</h2>
+  {% if expected.is_empty() %}
+  <p class="kh-muted">Nothing. If a finding is just how one of your AIs works, open it and say so there.</p>
+  {% else %}
+  <p>You don't hear about these.</p>
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="expected-h">
+    <table class="kh-table">
+      <thead><tr><th scope="col">What</th><th scope="col">With</th><th scope="col">Until</th><th scope="col"><span class="kh-visually-hidden">Action</span></th></tr></thead>
+      <tbody>
+        {% for e in expected %}
+        <tr>
+          <th scope="row">{{ e.who }} {{ e.what }}</th><td><code>{{ e.program }}</code></td><td class="kh-date">{{ e.until }}</td>
+          <td>
+            <form method="post" action="/findings/expected/{{ e.id }}/end">
+              <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+              <button class="kh-btn kh-btn--small" type="submit">Tell me again<span class="kh-visually-hidden"> when {{ e.who }} {{ e.what }}</span></button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if !ais.is_empty() %}
+<section class="kh-stack" aria-labelledby="copy-h" id="copies">
+  <h2 id="copy-h">What an AI service would get to see</h2>
+  <p>Nothing leaves Keyholder now. A later step can let an AI service of your choice review what your AIs do. It would get a copy in which names, addresses and values are replaced. You can look at that copy for the last day:</p>
+  <ul>{% for a in ais %}<li><a href="/identities/{{ a.0 }}/copy">{{ a.1 }}</a></li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}

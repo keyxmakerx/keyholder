@@ -72,6 +72,8 @@
   <span class="kh-btn">Answer</span>
 </a>
 {% endfor %}
+{% for f in findings %}{% include "finding_line.html" %}{% endfor %}
+{% if unseen > findings.len() as i64 %}<p><a href="/findings" id="more-findings">All {{ unseen }} findings that you haven't seen</a></p>{% endif %}
 
 <div class="kh-split">
   <div class="kh-stack-l">

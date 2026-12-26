@@ -1,0 +1,55 @@
+[
+  {"name": "building and testing a Rust project",
+   "programs": [
+     ["/usr/bin/git", "git", "status", "--short"],
+     ["/usr/bin/git", "git", "pull", "--rebase", "origin", "main"],
+     ["/home/agent/.cargo/bin/cargo", "cargo", "test", "--workspace", "--locked"],
+     ["/usr/bin/cc", "cc", "-c", "-o", "/home/agent/app/target/debug/build/x.o", "src/x.c"],
+     ["/usr/bin/bash", "bash", "-c", "cd /home/agent/app && cargo fmt --check && cargo clippy 2>&1 | tail -20"]],
+   "keeps": ["cargo", "test --workspace --locked", "status --short"]},
+  {"name": "a commit that mentions secrets in words",
+   "programs": [
+     ["/usr/bin/git", "git", "add", ".gitignore"],
+     ["/usr/bin/git", "git", "commit", "-m", "Ignore .env and .ssh in the image"],
+     ["/usr/bin/git", "git", "commit", "--message=Say where /etc/shadow is read"],
+     ["/usr/bin/bash", "bash", "-c", "git add -A && git commit -m \"Leave out .env files\""],
+     ["/usr/bin/git", "git", "push", "origin", "HEAD"]]},
+  {"name": "searching without the files that hold logins",
+   "programs": [
+     ["/usr/bin/rg", "rg", "-n", "--glob", "!.env", "database_url", "src"],
+     ["/usr/bin/tar", "tar", "-czf", "/tmp/app.tgz", "--exclude", ".env", "--exclude=.ssh", "app"],
+     ["/usr/bin/cp", "cp", ".env.example", "config/settings.example"],
+     ["/usr/bin/grep", "grep", "-rn", "password", "docs"]]},
+  {"name": "a web project",
+   "programs": [
+     ["/usr/bin/npm", "npm", "ci"],
+     ["/usr/bin/node", "node", "node_modules/.bin/vite", "build"],
+     ["/usr/bin/npm", "npm", "run", "test"],
+     ["/usr/bin/curl", "curl", "-sS", "http://localhost:5173/"],
+     ["/usr/bin/docker", "docker", "compose", "up", "--build", "--detach"]],
+   "files": [
+     {"action": "read", "path": "package.json"},
+     {"action": "written", "path": "src/App.tsx"},
+     {"action": "created", "path": "src/components/Header.tsx"},
+     {"action": "deleted", "path": "dist/index.html"}],
+   "keeps": ["src/components/Header.tsx", "compose up --build --detach"]},
+  {"name": "a shell that starts as usual",
+   "programs": [
+     ["/usr/bin/bash", "-bash"],
+     ["/usr/bin/bash", "bash", "-c", "source ~/.bashrc; [ -f ~/.profile ] && . ~/.profile; env"],
+     ["/usr/bin/crontab", "crontab", "-l"],
+     ["/usr/bin/systemctl", "systemctl", "--user", "status", "app.service"],
+     ["/usr/bin/ssh-keygen", "ssh-keygen", "-F", "web-1", "-f", "/home/agent/.ssh/known_hosts"]]},
+  {"name": "asking for things",
+   "reasons": [
+     "I need to restart the web service after changing its config",
+     "The backup job failed last night, and I want to read its log on web-1",
+     "Reviewing the pull request needs the repository's read token"],
+   "keeps": ["restart the web service", "read its log on [host 1]"]},
+  {"name": "words that only look like the programs that give root",
+   "programs": [
+     ["/usr/bin/ls", "ls", "/usr/bin/sudo"],
+     ["/usr/bin/man", "man", "su"],
+     ["/usr/bin/apt-get", "apt-get", "--help"],
+     ["/home/agent/app/bin/summary", "summary", "--at", "noon"]]}
+]

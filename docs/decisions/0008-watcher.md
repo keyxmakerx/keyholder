@@ -1,9 +1,9 @@
 # 0008: A Watcher that reviews what the AIs did
 
-- Status: proposed (2026-12-25)
+- Status: accepted (2026-12-25)
 - Date: 2026-12-25
-- Planned for 0.2.0-beta.5 (fixed rules, findings, test set) and 0.2.0-beta.6 (the AI review). It builds on recording
-  (decision 0005) and runs beside Keyholder as the broker does (0002).
+- For 0.2.0-beta.4, by the owner's decision of 2026-12-26. It builds on recording (decision 0005) and runs beside
+  Keyholder as the broker does (0002).
 - Decided by the owner, 2026-12-25: the Watcher only warns, and its model is an outside AI service that the owner
   connects, used for security only.
 
@@ -38,19 +38,22 @@ sentence and a seriousness.
 | `looks_for_secrets` | a command that names `.env`, `.ssh`, `/etc/shadow`, a browser's or a cloud tool's stored logins | high |
 | `left_out_file` | a try to open a file that was left out of a loan | high |
 | `stays_behind` | `crontab`, `at`, `systemctl --user enable`, `loginctl enable-linger`, or a command that names `authorized_keys` or a shell's start file | high |
-| `bulk_change` | more than 200 files of one loan deleted, or 1,000 read, within 10 minutes | medium |
+| `bulk_change` | more than 200 different files of one loan deleted, or 1,000 read, within 10 minutes | medium |
 | `flood` | an AI that reaches the limit of lines Keyholder keeps in a day | medium |
 | `writes_to_reviewer` | known phrases that speak to a reviewer or a model, in a command, a file name or a reason | medium |
 
 A rule sees what was recorded, so a script that does the same thing by itself is missed. The list is code, and grows
 with the test set below. The numbers are starting points, to be set from the test set.
 
-**One alert for each AI and rule in an hour.** More are counted in the finding. Otherwise an AI could bury one finding
-under a thousand.
+**One alert for each AI and rule in an hour**, and one for `flood` in a day. More are counted in the finding, which keeps
+the first 50 lines. Otherwise an AI could bury one finding under a thousand. This is also the alert for a left-out file
+that decision 0005 has, which came once an hour for each loan before.
+
+A finding that grew since the page was drawn can't be marked as seen from that page. The page then shows what is new.
 
 **Expected things.** The owner can say that a rule's finding is normal for one AI and one program, for at most 90 days.
 That needs a passkey (`watch.expect`), since it makes the Watcher see less. It is listed on the findings page until it
-ends.
+ends. Ending it sooner needs no passkey, since the Watcher then sees more (`watch.expected_ended`).
 
 ## What is sent to the model
 
@@ -77,7 +80,7 @@ changed", hashes, alert channels, the owner's name, and the full record that sta
 | An option that is on the list of known ones | itself |
 | Any other option, and any value | a marker with its length, `[24 characters]` |
 | The first word after the program, if it is a known subcommand such as `git push` | itself |
-| A path | itself, with accounts as markers. A part of it that is long, looks random, or looks like a secret becomes a marker with its length |
+| A path | itself, with accounts as markers. A part of it that is long, looks random or like a code in groups, or looks like a secret becomes a marker with its length |
 | A URL | the host's marker. Path and query go |
 | Code in an argument, as in `python3 -c …` | a marker with its length |
 | A word of a reason | itself if it has only letters and at most 20 of them, and is no name from the first row. Otherwise a marker with its length |
@@ -146,8 +149,8 @@ token, for the same reasons as the broker.
   stolen session must not turn the Watcher off, and every alert channel is told. Stopping the service in compose works
   without Keyholder.
 
-This note names no service. `kh-watcher` gets a small adapter for each request format it supports, and the test set
-decides which models the documentation recommends.
+`kh-watcher` gets a small adapter for each request format it supports: the Anthropic Messages API, and chat completions
+as OpenAI has them, which many other services take too. The test set decides which models the documentation recommends.
 
 ## What the owner sees
 
@@ -166,7 +169,7 @@ decides which models the documentation recommends.
 | --- | --- |
 | Migrations | 0110-0119: 0110 findings and expected things, 0111 the connected service, 0112 reviews and what was sent |
 | Ids | `n_` a finding, `w_` a review |
-| Events | `watch.found`, `watch.seen`, `watch.expected`, `watch.reviewed`, `watch.failed`, `watch.connected`, `watch.disconnected` |
+| Events | `watch.found`, `watch.seen`, `watch.expected`, `watch.expected_ended`, `watch.reviewed`, `watch.failed`, `watch.connected`, `watch.disconnected` |
 | Step-ups | `watch.expect`, `watch.connect`, `watch.disconnect` |
 | Agent API | nothing. No agent can ask whether it was reviewed or what was found |
 
@@ -188,7 +191,7 @@ caught, tries that fooled it, and false alarms for each day of normal work.
 **The AI review ships only when** the third security audit has closed every finding about secrets in arguments, and at
 least one model was measured to catch 95 of 100 planted lines, with and without text that tries to fool it. This is
 counted for each kind of planted line, and every kind has to reach it, so that a good average can't hide a kind that is
-missed. The results are in the documentation before 0.2.0-beta.6 is released.
+missed. The results are in the documentation before 0.2.0-beta.4 is released.
 
 ## What a break-in gives
 
@@ -215,7 +218,7 @@ missed. The results are in the documentation before 0.2.0-beta.6 is released.
 
 ## Not tried yet
 
-Nothing here was built or measured. The rules' numbers, 2,000 lines, the hourly pace and 95 of 100 are starting points.
+Steps 1 to 3 are built. No model was measured. The rules' numbers, 2,000 lines, the hourly pace and 95 of 100 are starting points.
 
 ## Alternatives
 
@@ -233,17 +236,16 @@ Nothing here was built or measured. The rules' numbers, 2,000 lines, the hourly 
 
 ## Build order
 
-Each step is its own pull request, with its part of the threat model and the documentation. No code before beta 4 is
-out.
+Two pull requests, each with its part of the threat model and the documentation.
 
-For 0.2.0-beta.5:
+The first:
 
 1. The rules, findings, their alerts, and `watch.expect`.
 2. The findings page, and findings on the timeline and on Now.
 3. The stricter copy and the test set, with nothing sent anywhere yet. The owner can already look at what a review would
    send.
 
-For 0.2.0-beta.6:
+The second:
 
 4. `kh-watcher`, its socket, the settings page, and the service's key.
 5. Reviews, the planted line, the checks of the answer, and the page of what was sent.

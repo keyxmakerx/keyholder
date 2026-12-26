@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-stack">
+  <p class="kh-eyebrow"><a href="/findings">Findings</a></p>
+  <h1>{% if let Some(a) = ai %}<a href="{{ a }}">{{ who }}</a>{% else %}{{ who }}{% endif %} {{ what }}</h1>
+  <p>{{ about }}</p>
+</div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
+{% if grew %}<div class="kh-flag" role="status" id="grew"><p>It happened again while you looked. Here is all of it.</p></div>{% endif %}
+
+<section class="kh-panel" aria-labelledby="facts-h">
+  <h2 id="facts-h" class="kh-h">What happened</h2>
+  <dl class="kh-facts kh-small">
+    <div><dt>How serious</dt><dd>{% if high && seen.is_none() %}<span class="kh-tag kh-tag--needs">{{ level }}</span>{% else %}{{ level }}{% endif %}</dd></div>
+    <div><dt>First</dt><dd>{{ first }}</dd></div>
+    <div><dt>Last</dt><dd>{{ last }}</dd></div>
+    <div><dt>How often</dt><dd>{{ times }}</dd></div>
+    <div><dt>Found by</dt><dd>a fixed rule</dd></div>
+    {% if let Some(t) = seen %}<div><dt>Seen</dt><dd>{{ t }}</dd></div>{% endif %}
+  </dl>
+</section>
+
+<section class="kh-stack" aria-labelledby="lines-h" id="lines">
+  <h2 id="lines-h">The record</h2>
+  {% if lines.is_empty() %}
+  <p class="kh-muted">Keyholder keeps no single line for this finding. Lines older than 90 days are removed.{% if let Some(a) = ai %} <a href="{{ a }}/timeline">See everything {{ who }} did</a>.{% endif %}</p>
+  {% else %}
+  <p class="kh-muted kh-small">Written by the AI, so don't take it as said by Keyholder.{% if more %} Not every time is listed.{% endif %}{% if let Some(a) = ai %} <a href="{{ a }}/timeline">See everything {{ who }} did</a>.{% endif %}</p>
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="lines-h">
+    <table class="kh-table kh-table--log">
+      <thead><tr><th scope="col">Time</th><th scope="col">What</th></tr></thead>
+      <tbody>
+        {% for l in lines %}
+        <tr>
+          <td>{{ l.when }}</td>
+          <td>{% if let Some(h) = l.link %}<a href="{{ h }}">{{ l.what }}</a>{% else %}{{ l.what }}{% endif %}<br><code>{{ l.text }}</code>{% if !l.notes.is_empty() %}<br><small class="kh-muted">{{ l.notes }}</small>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if seen.is_none() %}
+<section class="kh-stack" aria-labelledby="do-h" id="do">
+  <h2 id="do-h">What now</h2>
+  <p>If you don't know why it did that, look at what it has now{% if let Some(a) = ai %} on <a href="{{ a }}">its page</a>{% endif %} and take it back, or press “Shut it all down”.</p>
+  <form method="post" action="/findings/{{ id }}/seen" class="kh-row">
+    <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+    <input type="hidden" name="times" value="{{ times }}">
+    <button type="submit" class="kh-btn kh-btn--solid">I have seen this</button>
+    <span class="kh-small kh-muted">Takes it off Now. It stays in this list.</span>
+  </form>
+</section>
+{% endif %}
+
+{% if !programs.is_empty() %}
+<section class="kh-panel kh-stack" aria-labelledby="expect-h">
+  <h2 id="expect-h" class="kh-h">Is this normal for {{ who }}?</h2>
+  <p>Then you can stop hearing about it for a while, for this AI and one program only. Keyholder goes on recording it.</p>
+  <form id="expect" class="kh-form-grid" data-finding="{{ id }}">
+    <div class="kh-field">
+      <label for="e-program">With</label>
+      <select id="e-program">{% for p in programs %}<option value="{{ p.1 }}">{{ p.0 }}</option>{% endfor %}</select>
+    </div>
+    <div class="kh-field">
+      <label for="e-days">For how long</label>
+      <select id="e-days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+    </div>
+    <div class="kh-row"><button type="submit" class="kh-btn" id="expect-btn">It is normal, with passkey</button></div>
+  </form>
+  <section id="terms" aria-labelledby="terms-h" hidden>
+    <h3 id="terms-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
+    <dl class="kh-facts kh-small" id="terms-list"></dl>
+  </section>
+</section>
+{% endif %}
+{% endblock %}

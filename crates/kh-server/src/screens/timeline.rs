@@ -16,7 +16,7 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 
-use super::{chrome, deliveries, fmt, folders, person_or_redirect, query, visits};
+use super::{chrome, deliveries, findings, fmt, folders, person_or_redirect, query, visits};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
 use crate::web::{AppState, Chrome, page};
@@ -36,6 +36,7 @@ const KINDS: &[(&str, &str)] = &[
     ("program", "Programs it started"),
     ("file", "Files in lent folders"),
     ("gap", "Gaps in the recording"),
+    ("finding", "Findings"),
 ];
 
 /// One entry.
@@ -586,6 +587,25 @@ async fn gaps(
     Ok(())
 }
 
+/// What the watcher found. A finding can be about several machines, so it comes up only if none is picked.
+async fn found(pool: &SqlitePool, w: &Want<'_>, out: &mut Vec<Entry>) -> AppResult<()> {
+    if w.host.is_some() {
+        return Ok(());
+    }
+    let rows = findings::of(pool, w.identity, (w.from, w.until), SOME).await?;
+    out.extend(rows.into_iter().map(|(at, id, what)| Entry {
+        at,
+        kind: "finding",
+        machine: None,
+        link: Some(format!("/findings/{id}")),
+        what,
+        text: None,
+        notes: Vec::new(),
+        key: id,
+    }));
+    Ok(())
+}
+
 /// The machines where the identity has an account now, or did something: id and name.
 async fn machines(pool: &SqlitePool, identity: &str) -> AppResult<BTreeMap<String, String>> {
     let mut found: BTreeMap<String, String> = sqlx::query_as(
@@ -763,6 +783,9 @@ pub async fn show(
     }
     if is("gap") {
         gaps(pool, &want, &hosts, &mut all).await?;
+    }
+    if is("finding") {
+        found(pool, &want, &mut all).await?;
     }
     all.sort_unstable_by(|a, b| (b.at, &b.key).cmp(&(a.at, &a.key)));
     if let Some((at, key)) = before {

@@ -11,6 +11,7 @@ use kh_core::model::ExposureTier;
 use serde_json::json;
 
 use super::deliveries::{self, Standing};
+use super::findings::{self, FindingLine};
 use super::folders::{self, Lent};
 use super::query::{self, LoanRow, RequestRow};
 use super::removed::From;
@@ -303,6 +304,9 @@ struct NowPage {
     /// AI identities that can't call Keyholder until they get a new token: page and name.
     tokenless: Vec<(String, String)>,
     asks: Vec<Ask>,
+    /// What the watcher found and nobody has seen yet, and how many there are in all.
+    findings: Vec<FindingLine>,
+    unseen: i64,
     out: Vec<Out>,
     folders: Vec<Lent>,
     visits: Vec<Open>,
@@ -371,6 +375,7 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
         .map(|l| Back::new(l, now, offset))
         .collect();
     let feed = touched(pool, 12, offset).await?;
+    let (findings, unseen) = findings::unseen(pool, now).await?;
     page(&NowPage {
         c: chrome(&app, "Now", "home", &s).await?,
         vault: app
@@ -392,6 +397,8 @@ pub async fn home(State(app): State<AppState>, s: Session) -> AppResult<Response
             .collect(),
         unseal: unseal_view(&app).await,
         asks,
+        findings,
+        unseen,
         out,
         folders,
         visits,
@@ -513,6 +520,8 @@ mod tests {
             tokenless: Vec::new(),
             unseal: None,
             asks: Vec::new(),
+            findings: Vec::new(),
+            unseen: 0,
             out: Vec::new(),
             folders: Vec::new(),
             visits: Vec::new(),

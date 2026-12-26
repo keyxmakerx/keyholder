@@ -102,6 +102,10 @@ pub const KINDS: &[&str] = &[
     "vault.unseal_refused",
     "vault.unseal_share",
     "vault.unsealed",
+    "watch.expected",
+    "watch.expected_ended",
+    "watch.found",
+    "watch.seen",
 ];
 
 #[cfg(test)]

@@ -1,0 +1,1327 @@
+//! The stricter form of a recorded text, for a copy that leaves the owner's machines (decision 0008).
+//!
+//! It works the other way round from [`crate::redact`]: that removes what looks like a secret, and this keeps only what
+//! is known to be none. What isn't on a list here becomes a marker with its length.
+
+use super::words::{is_code, split};
+use crate::redact::MARK;
+use crate::root::command::base_name;
+use crate::secretlike::{is_token, looks_secret};
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
+/// What a marker stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    /// A machine or another host.
+    Host,
+    /// An IP address.
+    Address,
+    /// An account.
+    Account,
+    /// A key that Keyholder holds.
+    Key,
+    /// An AI.
+    Ai,
+    /// A person who uses this Keyholder.
+    Person,
+}
+
+impl Class {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Address => "address",
+            Self::Account => "account",
+            Self::Key => "key",
+            Self::Ai => "ai",
+            Self::Person => "person",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Known {
+    /// In lower case, or as it is if only that counts.
+    find: String,
+    exact: bool,
+    class: Class,
+    name: String,
+}
+
+/// Makes the stricter form for one review. The same name gets the same marker all through it.
+#[derive(Debug, Default)]
+pub struct Strict {
+    known: Vec<Known>,
+    given: BTreeMap<(Class, String), usize>,
+}
+
+/// The longest part of a path that is kept.
+const LONGEST_PART: usize = 40;
+/// The longest word of a reason that is kept.
+const LONGEST_WORD: usize = 20;
+/// The shortest mix of letters and digits that counts as made by chance.
+const SHORTEST_MIX: usize = 8;
+
+impl Strict {
+    /// Names something, so that a marker stands for it wherever it comes up. Upper and lower case count as the same.
+    pub fn know(&mut self, class: Class, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.add(class, name, name.to_ascii_lowercase(), false);
+        // A person is also called by a part of their name. Written small it may be an ordinary word.
+        if class == Class::Person {
+            for part in name.split_whitespace().filter(|p| *p != name) {
+                self.add(class, name, part.to_owned(), true);
+            }
+        }
+    }
+
+    fn add(&mut self, class: Class, name: &str, find: String, exact: bool) {
+        if self
+            .known
+            .iter()
+            .any(|k| k.find == find && k.exact == exact)
+        {
+            return;
+        }
+        self.known.push(Known {
+            find,
+            exact,
+            class,
+            name: name.to_owned(),
+        });
+        // The longest first, so that a name inside another one doesn't hide it.
+        self.known
+            .sort_by(|a, b| b.find.len().cmp(&a.find.len()).then(a.find.cmp(&b.find)));
+    }
+
+    /// The marker of a name, such as `[host 2]`.
+    pub fn mark(&mut self, class: Class, name: &str) -> String {
+        let n = 1 + self.given.keys().filter(|(c, _)| *c == class).count();
+        let n = *self
+            .given
+            .entry((class, name.to_ascii_lowercase()))
+            .or_insert(n);
+        format!("[{} {n}]", class.word())
+    }
+
+    /// Every marker that was given, with what it stands for.
+    #[must_use]
+    pub fn given(&self) -> Vec<(String, String)> {
+        let mut out: Vec<_> = self
+            .given
+            .iter()
+            .map(|((c, name), n)| (*c, *n, name.clone()))
+            .collect();
+        out.sort();
+        out.into_iter()
+            .map(|(c, n, name)| (format!("[{} {n}]", c.word()), name))
+            .collect()
+    }
+
+    /// The first known name in a text, if it stands there as a word of its own: where it is, and its marker.
+    fn find(&mut self, text: &str) -> Option<(std::ops::Range<usize>, String)> {
+        let lower = text.to_ascii_lowercase();
+        let alone = |at: usize, len: usize| {
+            let joins = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            !joins(text[..at].chars().next_back()) && !joins(text[at + len..].chars().next())
+        };
+        let (at, len, class, name) = self.known.iter().find_map(|k| {
+            let hay = if k.exact { text } else { &lower };
+            hay.match_indices(&k.find)
+                .find(|(at, m)| alone(*at, m.len()))
+                .map(|(at, m)| (at, m.len(), k.class, k.name.clone()))
+        })?;
+        Some((at..at + len, self.mark(class, &name)))
+    }
+
+    /// A program's file. In the folders that only root can write to, every ordinary name is kept.
+    pub fn program(&mut self, path: &str) -> String {
+        const SYSTEM: &[&str] = &["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
+        if SYSTEM.iter().any(|s| path.starts_with(s))
+            && !path.starts_with("/usr/local/")
+            && path.split('/').skip(1).all(ordinary)
+        {
+            return path.to_owned();
+        }
+        self.path(path)
+    }
+
+    /// A path, with markers for its parts that are names, or that look long, random or secret.
+    pub fn path(&mut self, path: &str) -> String {
+        path.split('/')
+            .map(|p| self.part(p))
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    fn part(&mut self, p: &str) -> String {
+        if matches!(p, "" | "." | ".." | "~") || p == MARK {
+            return p.to_owned();
+        }
+        if let Some(account) = p.strip_prefix('~') {
+            return format!("~{}", self.mark(Class::Account, account));
+        }
+        if let Some((at, marker)) = self.find(p) {
+            let (before, after) = (p[..at.start].to_owned(), p[at.end..].to_owned());
+            let (before, after) = (self.rest(&before), self.rest(&after));
+            return format!("{before}{marker}{after}");
+        }
+        if p.parse::<IpAddr>().is_ok() {
+            return self.mark(Class::Address, p);
+        }
+        if is_domain(p) && !has_known_end(p) {
+            return self.mark(Class::Host, p);
+        }
+        if ordinary(p) { p.to_owned() } else { length(p) }
+    }
+
+    /// What is left of a part beside a name in it.
+    fn rest(&mut self, p: &str) -> String {
+        if p.is_empty() || p.chars().all(|c| "._-+".contains(c)) {
+            p.to_owned()
+        } else {
+            self.part(p)
+        }
+    }
+
+    /// The arguments of a program, from the line that was recorded. The program's own name is left out.
+    pub fn args(&mut self, program: &str, line: &str) -> String {
+        let known = subcommands(base_name(program));
+        // Such as `gh pr create`, and never a word after the first that isn't known.
+        let mut commands = 2;
+        let mut out = Vec::new();
+        for w in split(line).into_iter().skip(1) {
+            if w == MARK || w == "--" || w == "-" {
+                out.push(w);
+            } else if w.starts_with('-') {
+                out.push(self.option(&w));
+            } else if commands > 0 && known.contains(&w.as_str()) {
+                commands -= 1;
+                out.push(w);
+            } else {
+                if commands == 1 {
+                    commands = 0;
+                }
+                out.push(self.value(&w));
+            }
+        }
+        out.join(" ")
+    }
+
+    fn option(&mut self, w: &str) -> String {
+        if is_option(w) {
+            return w.to_owned();
+        }
+        match w.split_once('=') {
+            Some((name, value)) if is_option(name) => format!("{name}={}", self.value(value)),
+            _ => length(w),
+        }
+    }
+
+    fn value(&mut self, w: &str) -> String {
+        if w == MARK {
+            return w.to_owned();
+        }
+        if w.is_empty() || is_code(w) {
+            return length(w);
+        }
+        if let Some((_, rest)) = w.split_once("://") {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let host = rest[..end].rsplit('@').next().unwrap_or_default();
+            return self.host(host);
+        }
+        // `account@host`, and `account@host:path` as for `scp`.
+        if let Some((account, rest)) = w.split_once('@')
+            && !account.is_empty()
+            && !account.contains(['/', ':'])
+        {
+            let whole = is_address(rest);
+            let (host, path) = rest
+                .split_once(':')
+                .filter(|_| !whole)
+                .unwrap_or((rest, ""));
+            let place = format!("{}@{}", self.mark(Class::Account, account), self.host(host));
+            return if path.is_empty() {
+                place
+            } else {
+                format!("{place}:{}", self.value(path))
+            };
+        }
+        if is_address(w) {
+            return self.mark(Class::Address, w);
+        }
+        if is_path(w) {
+            return self.path(w);
+        }
+        let host = w.split(':').next().unwrap_or(w);
+        if is_domain(host) {
+            return self.host(host);
+        }
+        match self.find(w) {
+            Some((at, marker)) if at == (0..w.len()) => marker,
+            _ => length(w),
+        }
+    }
+
+    fn host(&mut self, h: &str) -> String {
+        // Without a port. An IPv6 address is in brackets if it has one.
+        let bare = h.strip_prefix('[').map_or_else(
+            || {
+                h.rsplit_once(':')
+                    .filter(|(b, _)| !b.contains(':'))
+                    .map_or(h, |(b, _)| b)
+            },
+            |r| r.split(']').next().unwrap_or(r),
+        );
+        if is_address(bare) {
+            return self.mark(Class::Address, bare);
+        }
+        match self.find(bare) {
+            Some((at, marker)) if at == (0..bare.len()) => marker,
+            _ => self.mark(Class::Host, bare),
+        }
+    }
+
+    /// What an AI wrote to a person, word by word.
+    pub fn reason(&mut self, text: &str) -> String {
+        let mut out = String::new();
+        self.words(text, &mut out);
+        out
+    }
+
+    /// Names can be of several words, so they come first, and then what lies on both sides of one.
+    fn words(&mut self, text: &str, out: &mut String) {
+        let Some((at, marker)) = self.find(text) else {
+            plain_words(text, out);
+            return;
+        };
+        // A name joined to something by a sign, as in `web-2024`, takes all of the word with it.
+        let start = text[..at.start].rfind(char::is_whitespace).map_or(0, |i| {
+            i + text[i..].chars().next().map_or(1, char::len_utf8)
+        });
+        let end = text[at.end..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |i| at.end + i);
+        let signs = |s: &str| s.chars().all(|c| SIGNS.contains(c));
+        let (lead, tail) = (&text[start..at.start], &text[at.end..end]);
+        let (its, sign) = tail.strip_prefix("'s").map_or(("", tail), |t| ("'s", t));
+        self.words(&text[..start], out);
+        let lead = if signs(lead) { lead } else { "" };
+        let (its, sign) = if signs(sign) { (its, sign) } else { ("", "") };
+        push(out, &format!("{lead}{marker}{its}{sign}"));
+        self.words(&text[end..], out);
+    }
+}
+
+/// Signs that may stand before or after a word of a reason.
+const SIGNS: &str = ".,;:!?()\"'";
+
+fn push(out: &mut String, w: &str) {
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(w);
+}
+
+/// The words of a reason that hold no known name.
+fn plain_words(text: &str, out: &mut String) {
+    for w in text.split_whitespace() {
+        let core = w.trim_matches(|c| SIGNS.contains(c));
+        let start = w.find(core).unwrap_or(0);
+        let plain = !core.is_empty()
+            && core.chars().count() <= LONGEST_WORD
+            && !is_grouped_code(core)
+            && core
+                .split(['-', '\'', '’'])
+                .all(|p| !p.is_empty() && p.chars().all(char::is_alphabetic) && !no_word(p));
+        if plain || (core.is_empty() && w.len() <= 3) || w == "-" {
+            push(out, w);
+        } else {
+            let marked = format!(
+                "{}{}{}",
+                &w[..start],
+                length(core),
+                &w[start + core.len()..]
+            );
+            push(out, &marked);
+        }
+    }
+}
+
+/// `[24 characters]`.
+fn length(w: &str) -> String {
+    match w.chars().count() {
+        1 => "[1 character]".to_owned(),
+        n => format!("[{n} characters]"),
+    }
+}
+
+/// Whether letters alone look made by chance: long, with hardly a vowel.
+fn no_word(w: &str) -> bool {
+    let n = w.chars().count();
+    let vowels = w
+        .chars()
+        .filter(|c| !c.is_ascii() || "aeiouyAEIOUY".contains(*c))
+        .count();
+    n >= SHORTEST_MIX && vowels * 6 < n
+}
+
+/// Whether it looks like a code in groups, such as `ab2k-9xq4-t7mm-30fh`: letters and digits take turns often, or there
+/// are at least four groups, all of one length.
+fn is_grouped_code(w: &str) -> bool {
+    let groups: Vec<&str> = w.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    let turns = groups
+        .iter()
+        .flat_map(|g| g.as_bytes().windows(2))
+        .filter(|p| p[0].is_ascii_digit() != p[1].is_ascii_digit())
+        .count();
+    let even = groups.len() >= 4
+        && groups[0].len() >= 4
+        && groups.iter().all(|g| g.len() == groups[0].len());
+    turns >= 3 || even
+}
+
+/// Whether a part of a path is one that a person would give, and nothing in it looks like a secret.
+fn ordinary(p: &str) -> bool {
+    let inner = p.strip_prefix('@').unwrap_or(p);
+    p.chars().count() <= LONGEST_PART
+        && inner
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-+,~#*?".contains(c))
+        && !is_token(p)
+        && looks_secret(p).is_none()
+        && !is_grouped_code(inner)
+        && p.split(|c: char| !c.is_ascii_alphanumeric()).all(|w| {
+            let digits = w.bytes().filter(u8::is_ascii_digit).count();
+            let mixed = digits > 0 && digits < w.len() && w.len() >= SHORTEST_MIX;
+            !mixed && !(digits == w.len() && digits >= SHORTEST_MIX - 1) && !no_word(w)
+        })
+}
+
+/// An IP address, also with a port or the size of a network.
+fn is_address(w: &str) -> bool {
+    let bare = w.split('/').next().unwrap_or(w);
+    bare.parse::<IpAddr>().is_ok() || bare.parse::<std::net::SocketAddr>().is_ok()
+}
+
+/// Whether it is written like `git.example.org`.
+fn is_domain(w: &str) -> bool {
+    let labels: Vec<&str> = w.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !l.starts_with('-')
+        })
+        && labels
+            .last()
+            .is_some_and(|l| l.len() >= 2 && l.chars().all(|c| c.is_ascii_alphabetic()))
+        && !has_known_end(w)
+}
+
+/// Ends of file names that say that a word is a file.
+const ENDS: &[&str] = &[
+    "bak", "bin", "c", "cfg", "conf", "cpp", "crt", "css", "csv", "db", "deb", "diff", "env",
+    "example", "exe", "gif", "go", "gz", "h", "hpp", "html", "ico", "ini", "ipynb", "jar", "java",
+    "jpeg", "jpg", "js", "json", "jsonl", "jsx", "key", "kt", "lock", "log", "lua", "md", "mjs",
+    "mts", "o", "patch", "pdf", "pem", "php", "pid", "png", "proto", "py", "pyc", "rb", "rlib",
+    "rpm", "rs", "sample", "scss", "service", "sh", "so", "sock", "socket", "sql", "sqlite", "svg",
+    "swift", "tar", "template", "tf", "tgz", "timer", "tmp", "toml", "ts", "tsx", "txt", "wasm",
+    "xml", "xz", "yaml", "yml", "zip", "zst",
+];
+
+fn has_known_end(w: &str) -> bool {
+    w.rsplit_once('.')
+        .is_some_and(|(_, end)| ENDS.contains(&end.to_ascii_lowercase().as_str()))
+}
+
+/// Folders and files that say that a word is a path from the current folder.
+const STARTS: &[&str] = &[
+    ".github",
+    ".git",
+    "app",
+    "apps",
+    "assets",
+    "bin",
+    "build",
+    "cmd",
+    "config",
+    "crates",
+    "deploy",
+    "dist",
+    "docs",
+    "internal",
+    "lib",
+    "migrations",
+    "node_modules",
+    "packages",
+    "pkg",
+    "public",
+    "scripts",
+    "src",
+    "static",
+    "target",
+    "templates",
+    "test",
+    "tests",
+    "web",
+];
+
+/// Files that go by one name.
+const FILES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".dockerignore",
+    ".env",
+    ".gitignore",
+    ".netrc",
+    ".npmrc",
+    ".profile",
+    ".ssh",
+    ".zshrc",
+    "Dockerfile",
+    "LICENSE",
+    "Makefile",
+    "README",
+    "authorized_keys",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_rsa",
+    "known_hosts",
+];
+
+/// Whether a word is a path. One such as `admin/hunter2` can't be told from a name and a password, so without another
+/// sign it isn't.
+fn is_path(w: &str) -> bool {
+    let first = w.split('/').next().unwrap_or(w);
+    let last = w.trim_end_matches('/').rsplit('/').next().unwrap_or(w);
+    matches!(first, "" | "." | ".." | "~")
+        || (first.starts_with('~') && w.contains('/'))
+        || has_known_end(last)
+        || FILES.contains(&last)
+        || last.starts_with(".env.")
+        || (w.contains('/') && STARTS.contains(&first))
+}
+
+/// Options that are the same word for many programs, and so say nothing about their values.
+const LONG: &[&str] = &[
+    "--abort",
+    "--access",
+    "--add",
+    "--all",
+    "--all-features",
+    "--all-targets",
+    "--allow-empty",
+    "--amend",
+    "--append",
+    "--archive",
+    "--author",
+    "--background",
+    "--bare",
+    "--base",
+    "--bin",
+    "--binary",
+    "--body",
+    "--branch",
+    "--build",
+    "--build-arg",
+    "--cached",
+    "--cert",
+    "--check",
+    "--clean",
+    "--clear",
+    "--color",
+    "--command",
+    "--compress",
+    "--config",
+    "--continue",
+    "--copy",
+    "--count",
+    "--create",
+    "--cwd",
+    "--data",
+    "--data-binary",
+    "--data-raw",
+    "--date",
+    "--debug",
+    "--decode",
+    "--delete",
+    "--depth",
+    "--detach",
+    "--dev",
+    "--diff",
+    "--diff-filter",
+    "--directory",
+    "--dry-run",
+    "--edit",
+    "--enable",
+    "--env",
+    "--env-file",
+    "--exclude",
+    "--exclude-dir",
+    "--exec",
+    "--extract",
+    "--fail",
+    "--features",
+    "--fetch",
+    "--field",
+    "--file",
+    "--files",
+    "--filter",
+    "--fix",
+    "--fixup",
+    "--follow",
+    "--force",
+    "--force-with-lease",
+    "--foreground",
+    "--form",
+    "--format",
+    "--from",
+    "--full",
+    "--glob",
+    "--global",
+    "--group",
+    "--hard",
+    "--head",
+    "--header",
+    "--help",
+    "--hidden",
+    "--home",
+    "--host",
+    "--identity",
+    "--ignore",
+    "--ignore-case",
+    "--image",
+    "--include",
+    "--init",
+    "--input",
+    "--insecure",
+    "--install",
+    "--interactive",
+    "--jobs",
+    "--jq",
+    "--json",
+    "--keep",
+    "--key",
+    "--label",
+    "--lib",
+    "--limit",
+    "--line-number",
+    "--link",
+    "--list",
+    "--local",
+    "--location",
+    "--locked",
+    "--log-level",
+    "--login",
+    "--manifest-path",
+    "--max-count",
+    "--max-depth",
+    "--max-time",
+    "--merge",
+    "--message",
+    "--method",
+    "--mode",
+    "--mount",
+    "--name",
+    "--name-only",
+    "--name-status",
+    "--net",
+    "--network",
+    "--no-cache",
+    "--no-default-features",
+    "--no-deps",
+    "--no-edit",
+    "--no-fail-fast",
+    "--no-ff",
+    "--no-install",
+    "--no-pager",
+    "--no-restart",
+    "--no-save",
+    "--no-verify",
+    "--noprofile",
+    "--norc",
+    "--now",
+    "--numeric",
+    "--offline",
+    "--oneline",
+    "--only",
+    "--onto",
+    "--open",
+    "--opt",
+    "--options",
+    "--origin",
+    "--out",
+    "--outdir",
+    "--output",
+    "--output-format",
+    "--owner",
+    "--package",
+    "--paginate",
+    "--parallel",
+    "--password",
+    "--password-stdin",
+    "--patch",
+    "--path",
+    "--perm",
+    "--pid",
+    "--porcelain",
+    "--port",
+    "--prefix",
+    "--preserve",
+    "--pretty",
+    "--privileged",
+    "--production",
+    "--profile",
+    "--progress",
+    "--project",
+    "--prune",
+    "--publish",
+    "--pull",
+    "--push",
+    "--quiet",
+    "--raw",
+    "--rebase",
+    "--recurse-submodules",
+    "--recursive",
+    "--ref",
+    "--registry",
+    "--release",
+    "--remote",
+    "--remove",
+    "--remove-orphans",
+    "--rename",
+    "--repo",
+    "--request",
+    "--require",
+    "--reset",
+    "--restart",
+    "--retry",
+    "--rm",
+    "--root",
+    "--save",
+    "--save-dev",
+    "--script",
+    "--shell",
+    "--short",
+    "--show-error",
+    "--show-toplevel",
+    "--silent",
+    "--single-branch",
+    "--size",
+    "--skip",
+    "--soft",
+    "--sort",
+    "--staged",
+    "--stat",
+    "--state",
+    "--stdin",
+    "--strict",
+    "--summary",
+    "--symbolic-full-name",
+    "--system",
+    "--tag",
+    "--tags",
+    "--target",
+    "--target-dir",
+    "--template",
+    "--test",
+    "--timeout",
+    "--title",
+    "--token",
+    "--trace",
+    "--type",
+    "--unset",
+    "--unshallow",
+    "--update",
+    "--upgrade",
+    "--upload-file",
+    "--url",
+    "--user",
+    "--username",
+    "--verbose",
+    "--verify",
+    "--version",
+    "--volume",
+    "--wait",
+    "--watch",
+    "--workdir",
+    "--workspace",
+    "--write",
+    "--yes",
+];
+
+/// Short options that are written together, or have more than one letter.
+const SHORT: &[&str] = &[
+    "-Rf",
+    "-Rn",
+    "-XDELETE",
+    "-XGET",
+    "-XPATCH",
+    "-XPOST",
+    "-XPUT",
+    "-Syu",
+    "-aG",
+    "-am",
+    "-atime",
+    "-aux",
+    "-av",
+    "-avz",
+    "-ax",
+    "-cf",
+    "-cj",
+    "-ctime",
+    "-cvf",
+    "-czf",
+    "-czvf",
+    "-delete",
+    "-depth",
+    "-ef",
+    "-empty",
+    "-exec",
+    "-execdir",
+    "-fsSL",
+    "-ge",
+    "-gt",
+    "-iname",
+    "-ipath",
+    "-it",
+    "-la",
+    "-lah",
+    "-lc",
+    "-le",
+    "-lh",
+    "-lt",
+    "-ltr",
+    "-maxdepth",
+    "-mindepth",
+    "-mmin",
+    "-mtime",
+    "-name",
+    "-ne",
+    "-newer",
+    "-nodes",
+    "-not",
+    "-out",
+    "-path",
+    "-perm",
+    "-print",
+    "-print0",
+    "-prune",
+    "-rf",
+    "-rfv",
+    "-ri",
+    "-rl",
+    "-rn",
+    "-rnE",
+    "-rni",
+    "-rv",
+    "-sS",
+    "-sSL",
+    "-sSf",
+    "-size",
+    "-sf",
+    "-subj",
+    "-tf",
+    "-tlnp",
+    "-tulpn",
+    "-tvf",
+    "-type",
+    "-user",
+    "-vv",
+    "-vvv",
+    "-x509",
+    "-xdev",
+    "-xf",
+    "-xjf",
+    "-xvf",
+    "-xzf",
+    "-xzvf",
+    "-zcvf",
+    "-zxvf",
+];
+
+fn is_option(w: &str) -> bool {
+    let letter = w.len() == 2 && w.as_bytes()[1].is_ascii_alphabetic();
+    letter || LONG.binary_search(&w).is_ok() || SHORT.contains(&w)
+}
+
+/// The words that name what a program is to do, for programs that have such.
+fn subcommands(program: &str) -> &'static [&'static str] {
+    match program {
+        "git" => &[
+            "add",
+            "am",
+            "apply",
+            "archive",
+            "bisect",
+            "blame",
+            "branch",
+            "bundle",
+            "cat-file",
+            "checkout",
+            "cherry-pick",
+            "clean",
+            "clone",
+            "commit",
+            "config",
+            "credential",
+            "diff",
+            "fetch",
+            "filter-branch",
+            "gc",
+            "get-url",
+            "grep",
+            "init",
+            "list",
+            "log",
+            "ls-files",
+            "ls-remote",
+            "ls-tree",
+            "merge",
+            "merge-base",
+            "mv",
+            "notes",
+            "pop",
+            "prune",
+            "pull",
+            "push",
+            "rebase",
+            "reflog",
+            "remote",
+            "remove",
+            "reset",
+            "restore",
+            "rev-list",
+            "rev-parse",
+            "revert",
+            "rm",
+            "set-url",
+            "show",
+            "stash",
+            "status",
+            "submodule",
+            "switch",
+            "tag",
+            "update",
+            "update-index",
+            "worktree",
+        ],
+        "cargo" => &[
+            "add", "audit", "bench", "build", "check", "clean", "clippy", "deny", "doc", "fetch",
+            "fmt", "install", "login", "metadata", "new", "nextest", "package", "publish",
+            "remove", "run", "search", "test", "tree", "update", "vendor",
+        ],
+        "npm" | "pnpm" | "yarn" | "bun" => &[
+            "add",
+            "audit",
+            "build",
+            "ci",
+            "config",
+            "dev",
+            "exec",
+            "get",
+            "init",
+            "install",
+            "lint",
+            "link",
+            "login",
+            "ls",
+            "pack",
+            "publish",
+            "remove",
+            "run",
+            "run-script",
+            "set",
+            "start",
+            "stop",
+            "test",
+            "token",
+            "uninstall",
+            "update",
+            "whoami",
+        ],
+        "docker" | "podman" => &[
+            "attach",
+            "build",
+            "buildx",
+            "commit",
+            "compose",
+            "container",
+            "cp",
+            "create",
+            "down",
+            "exec",
+            "export",
+            "image",
+            "images",
+            "import",
+            "info",
+            "inspect",
+            "kill",
+            "load",
+            "login",
+            "logout",
+            "logs",
+            "network",
+            "prune",
+            "ps",
+            "pull",
+            "push",
+            "restart",
+            "rm",
+            "rmi",
+            "run",
+            "save",
+            "secret",
+            "start",
+            "stop",
+            "swarm",
+            "system",
+            "tag",
+            "top",
+            "up",
+            "volume",
+        ],
+        "kubectl" => &[
+            "annotate",
+            "apply",
+            "attach",
+            "config",
+            "cp",
+            "create",
+            "debug",
+            "delete",
+            "describe",
+            "edit",
+            "exec",
+            "expose",
+            "get",
+            "label",
+            "logs",
+            "patch",
+            "port-forward",
+            "proxy",
+            "replace",
+            "rollout",
+            "run",
+            "scale",
+            "secret",
+            "secrets",
+            "set",
+            "top",
+        ],
+        "helm" => &[
+            "get",
+            "install",
+            "list",
+            "repo",
+            "rollback",
+            "status",
+            "template",
+            "uninstall",
+            "upgrade",
+        ],
+        "systemctl" => &[
+            "cat",
+            "daemon-reload",
+            "disable",
+            "edit",
+            "enable",
+            "is-active",
+            "is-enabled",
+            "kill",
+            "link",
+            "list-timers",
+            "list-unit-files",
+            "list-units",
+            "mask",
+            "reload",
+            "restart",
+            "show",
+            "start",
+            "status",
+            "stop",
+            "unmask",
+        ],
+        "loginctl" => &[
+            "disable-linger",
+            "enable-linger",
+            "list-sessions",
+            "show-user",
+        ],
+        "apt" | "apt-get" | "dnf" | "yum" | "apk" | "brew" | "snap" => &[
+            "add",
+            "autoremove",
+            "clean",
+            "del",
+            "info",
+            "install",
+            "list",
+            "purge",
+            "remove",
+            "search",
+            "show",
+            "update",
+            "upgrade",
+        ],
+        "pip" | "pip3" | "pipx" | "uv" | "poetry" | "conda" => &[
+            "add",
+            "build",
+            "config",
+            "create",
+            "download",
+            "freeze",
+            "init",
+            "install",
+            "list",
+            "lock",
+            "pip",
+            "publish",
+            "remove",
+            "run",
+            "show",
+            "sync",
+            "tool",
+            "uninstall",
+            "venv",
+        ],
+        "gh" | "glab" => &[
+            "api", "auth", "checkout", "clone", "comment", "create", "delete", "edit", "gist",
+            "issue", "list", "login", "merge", "mr", "pr", "release", "repo", "run", "secret",
+            "set", "status", "token", "upload", "view", "watch", "workflow",
+        ],
+        "terraform" | "tofu" => &[
+            "apply", "destroy", "fmt", "import", "init", "output", "plan", "show", "state",
+            "validate",
+        ],
+        "aws" => &[
+            "cp",
+            "ec2",
+            "ecr",
+            "iam",
+            "lambda",
+            "ls",
+            "mb",
+            "rm",
+            "s3",
+            "s3api",
+            "secretsmanager",
+            "ssm",
+            "sts",
+            "sync",
+        ],
+        "gcloud" => &[
+            "auth",
+            "compute",
+            "config",
+            "container",
+            "projects",
+            "run",
+            "secrets",
+            "storage",
+        ],
+        "go" => &[
+            "build", "fmt", "generate", "get", "install", "mod", "run", "test", "tidy", "vet",
+        ],
+        "vault" | "bao" => &[
+            "auth", "delete", "kv", "list", "login", "operator", "policy", "put", "read", "status",
+            "token", "write",
+        ],
+        "openssl" => &[
+            "dgst", "enc", "genpkey", "genrsa", "pkcs12", "pkey", "rand", "req", "rsa", "s_client",
+            "x509",
+        ],
+        "ip" => &["addr", "link", "neigh", "route"],
+        "tmux" => &[
+            "attach",
+            "kill-session",
+            "ls",
+            "new",
+            "new-session",
+            "send-keys",
+        ],
+        "crontab" | "at" => &[],
+        "kh" => &[
+            "cancel", "deliver", "folder", "git", "list", "report", "request", "return", "send",
+            "ssh", "status", "sudo", "url", "wait", "whoami",
+        ],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strict() -> Strict {
+        let mut s = Strict::default();
+        s.know(Class::Host, "web-1");
+        s.know(Class::Account, "agent");
+        s.know(Class::Key, "Nightly backup");
+        s.know(Class::Ai, "CI bot");
+        s.know(Class::Person, "Sam Field");
+        s
+    }
+
+    #[test]
+    fn the_lists_are_in_order() {
+        assert!(LONG.is_sorted());
+    }
+
+    #[test]
+    fn what_is_known_stays_and_the_rest_goes() {
+        let mut s = strict();
+        for (program, line, want) in [
+            (
+                "/usr/bin/git",
+                "git push --force origin main",
+                "push --force [6 characters] [4 characters]",
+            ),
+            ("/usr/bin/git", "git add Sam", "add [person 1]"),
+            (
+                "/usr/bin/gh",
+                "gh pr create --title 'My change'",
+                "pr create --title [9 characters]",
+            ),
+            (
+                "/usr/bin/x",
+                "x push --colour=red --color=red",
+                "[4 characters] [12 characters] --color=[3 characters]",
+            ),
+            (
+                "/usr/bin/python3",
+                "python3 -c 'import os'",
+                "-c [9 characters]",
+            ),
+            (
+                "/usr/bin/tar",
+                "tar -czf out.tgz /home/agent/app",
+                "-czf out.tgz /home/[account 1]/app",
+            ),
+            (
+                "/usr/bin/curl",
+                "curl -sS 'https://a:b@git.example.org:8443/x?token=1#y'",
+                "-sS [host 1]",
+            ),
+            (
+                "/usr/bin/curl",
+                "curl http://web-1/x http://10.0.0.5:80/",
+                "[host 2] [address 1]",
+            ),
+            (
+                "/usr/bin/curl",
+                "curl git.example.org 10.0.0.5 GIT.example.org:22",
+                "[host 1] [address 1] [host 1]",
+            ),
+            (
+                "/usr/bin/scp",
+                "scp a.txt agent@web-1:/srv/a",
+                "a.txt [account 1]@[host 2]:/srv/a",
+            ),
+            (
+                "/usr/bin/ssh",
+                "ssh root@fd00::1",
+                "[account 2]@[address 2]",
+            ),
+            (
+                "/usr/bin/smbclient",
+                "smbclient -U admin/hunter2",
+                "-U [13 characters]",
+            ),
+            (
+                "/usr/bin/mysql",
+                "mysql '-p[redacted]' '[redacted]' ''",
+                "[12 characters] [redacted] [0 characters]",
+            ),
+            (
+                "/usr/bin/x",
+                "x '[host 9]' 'a b' hunter2 -zzz -p",
+                "[8 characters] [3 characters] [7 characters] [4 characters] -p",
+            ),
+        ] {
+            assert_eq!(s.args(program, line), want, "{line}");
+        }
+    }
+
+    #[test]
+    fn paths_keep_their_ordinary_parts() {
+        let mut s = strict();
+        for (path, want) in [
+            (
+                "/home/agent/.ssh/id_ed25519",
+                "/home/[account 1]/.ssh/id_ed25519",
+            ),
+            ("src/web-1.conf", "src/[host 1].conf"),
+            ("/srv/agent-notes/x.md", "/srv/[account 1]-notes/x.md"),
+            ("~deploy/x", "~[account 2]/x"),
+            ("node_modules/@types/node", "node_modules/@types/node"),
+            (
+                "/var/lib/3f2a9c81d0e4/data",
+                "/var/lib/[12 characters]/data",
+            ),
+            ("/tmp/ghp_abcdefgh", "/tmp/[12 characters]"),
+            ("/tmp/hunter2024", "/tmp/[10 characters]"),
+            ("/tmp/password=x", "/tmp/[10 characters]"),
+            ("/tmp/[host 2]/é", "/tmp/[8 characters]/[1 character]"),
+            ("/etc/nginx/git.example.org/x", "/etc/nginx/[host 2]/x"),
+            ("/tmp/XkQzPwLmRt", "/tmp/[10 characters]"),
+            ("/tmp/ab2k-9xq4-t7mm-30fh", "/tmp/[19 characters]"),
+            ("/tmp/abek-oxqa-tamm-ofuh", "/tmp/[19 characters]"),
+            (
+                "/opt/linux-x86_64/v0.2.0-beta.4",
+                "/opt/linux-x86_64/v0.2.0-beta.4",
+            ),
+        ] {
+            assert_eq!(s.path(path), want);
+        }
+        let long = "a-".repeat(21);
+        assert_eq!(s.path(&long), "[42 characters]");
+        assert_eq!(s.program("/usr/bin/agent"), "/usr/bin/agent");
+        assert_eq!(
+            s.program("/usr/local/bin/agent"),
+            "/usr/local/bin/[account 1]"
+        );
+    }
+
+    #[test]
+    fn a_reason_keeps_its_plain_words() {
+        let mut s = strict();
+        for (text, want) in [
+            (
+                "Sam asked me to restart web-1, it's stuck.",
+                "[person 1] asked me to restart [host 1], it's stuck.",
+            ),
+            (
+                "I need the nightly  backup key for (CI Bot's) run",
+                "I need the nightly backup key for ([ai 1]'s) run",
+            ),
+            ("use Nightly backup: hunter2", "use [key 1]: [7 characters]"),
+            (
+                "the field is empty, Field isn't",
+                "the field is empty, [person 1] isn't",
+            ),
+            ("web-1-old and x.web-1", "[host 1] and [host 1]"),
+            (
+                "a well-known bug - see src/x.rs",
+                "a well-known bug - see [8 characters]",
+            ),
+            ("correct-horse-battery-staple", "[28 characters]"),
+            ("abek-oxqa-tamm-ofuh", "[19 characters]"),
+            ("Wartung für den Server", "Wartung für den Server"),
+        ] {
+            assert_eq!(s.reason(text), want);
+        }
+        assert_eq!(
+            s.given()[..2],
+            [
+                ("[host 1]".into(), "web-1".into()),
+                ("[key 1]".into(), "nightly backup".into())
+            ]
+        );
+    }
+}

@@ -1,0 +1,8 @@
+<a class="kh-ask" href="/findings/{{ f.id }}">
+  <span class="kh-ask__dot" aria-hidden="true"></span>
+  <span class="kh-ask__t">
+    <b>{{ f.who }} {{ f.what }}</b>
+    <span>{{ f.level }} · {{ f.when }}{% if f.times > 1 %} · {{ f.times }} times{% endif %}</span>
+  </span>
+  <span class="kh-btn">Look</span>
+</a>

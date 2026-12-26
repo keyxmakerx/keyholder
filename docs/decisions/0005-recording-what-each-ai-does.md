@@ -106,9 +106,9 @@ stops, as below, until that loan is over.
 An AI that tries to open a file that the loan left out is worth knowing about. So a refused try to open a file in a lent
 folder is recorded like a use of it, with `refused` saying which it was: `left_out` for a file or folder that the loan
 leaves out, or for anything in one, and `no_access` for every other. The timeline shows both. For `left_out` Keyholder
-also writes `activity.left_out_tried` and alerts the owner, **at most once an hour for each loan**, since a search
-through the whole folder with `grep -r` does the same without meaning anything. The event and the alert don't name the
-file.
+also writes `activity.left_out_tried`, at most once an hour for each loan, and alerts the owner, **at most once an hour for
+each AI**, since a search through the whole folder with `grep -r` does the same without meaning anything. The event and
+the alert don't name the file. The alert is the one of a finding (decision 0008).
 
 A rule limited to the folder isn't enough. If a closed folder lies on the way, the kernel stops there, and no such rule
 matches. So these rules name no folder: they catch every refused open of the account, anywhere, and the helper keeps

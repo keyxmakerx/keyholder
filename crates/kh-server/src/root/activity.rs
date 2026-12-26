@@ -106,8 +106,6 @@ pub(super) fn tell_stopped(app: &AppState) {
 pub(super) enum Taken {
     /// It is stored, now or since before.
     Yes {
-        /// Whether the owner should hear that a left-out file was tried.
-        left_out: bool,
         /// Whether the owner should hear that an AI floods the machine's audit log.
         flooded: bool,
     },
@@ -162,10 +160,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         .fetch_optional(tx.conn())
         .await?;
         if known.is_some_and(|k| k == sha256) {
-            return Ok(Taken::Yes {
-                left_out: false,
-                flooded: false,
-            });
+            return Ok(Taken::Yes { flooded: false });
         }
         let told: Option<Option<i64>> =
             sqlx::query_scalar("SELECT refused_alerted_at FROM host_recording WHERE host_id = ?")
@@ -204,7 +199,8 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     }
     let floods = b.floods.iter().map(|f| (f.loan.to_string(), f.tries));
     let from = (id.as_str(), b.number);
-    let left_out = tell_of(&mut tx, from, "activity.left_out_tried", tried, now).await?;
+    // The watcher tells the owner of these.
+    tell_of(&mut tx, from, "activity.left_out_tried", tried, now).await?;
     let flooded = tell_of(&mut tx, from, "activity.flooded", floods.collect(), now).await?;
     let mut b = b.clone();
     fit_the_day(&mut tx, &id, &mut b, now).await?;
@@ -272,7 +268,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     ))
     .await?;
     tx.commit().await?;
-    Ok(Taken::Yes { left_out, flooded })
+    Ok(Taken::Yes { flooded })
 }
 
 /// Writes an event of this kind for each of these loans, with how often it was tried, at most one an hour. Returns whether
@@ -309,17 +305,6 @@ async fn tell_of(
         }
     }
     Ok(tell)
-}
-
-/// Tells the owner that an AI tried to open what a loan left out.
-pub(super) fn tell_left_out(app: &AppState) {
-    alert(
-        app,
-        "Keyholder: an AI tried to open a file that was left out",
-        "In a folder that you lent, an AI tried to open a file that was left out because it looks like a secret. It didn't \
-         get it. A search through the whole folder does that too, so it doesn't have to mean anything. Open the AI's page \
-         under Identities and then what it did, to see which file and which program.",
-    );
 }
 
 /// Tells the owner that an AI makes so many refused tries that others' records may be lost.
@@ -380,6 +365,47 @@ async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> A
     });
     (b.more, b.more_files) = (more, more_files);
     Ok(())
+}
+
+/// Whose accounts and lent folders have no more room after this summary, and when that was.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn filled_the_day(
+    pool: &sqlx::SqlitePool,
+    host: &str,
+    batch: i64,
+) -> AppResult<Vec<(Option<String>, i64)>> {
+    let mut out: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT new.identity_id, max(new.at) FROM activity_programs new
+          WHERE new.host_id = ?1 AND new.batch = ?2
+          GROUP BY new.account
+         HAVING (SELECT count(*) FROM activity_programs p
+                  WHERE p.host_id = ?1 AND p.account = new.account AND p.until > max(new.until) - ?3) >= ?4",
+    )
+    .bind(host)
+    .bind(batch)
+    .bind(DAY_MS)
+    .bind(MOST_A_DAY)
+    .fetch_all(pool)
+    .await?;
+    let folders: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT new.identity_id, max(new.at) FROM activity_files new
+          WHERE new.host_id = ?1 AND new.batch = ?2
+          GROUP BY new.loan_id
+         HAVING (SELECT count(*) FROM activity_files f
+                  WHERE f.host_id = ?1 AND f.loan_id = new.loan_id AND f.until > max(new.until) - ?3)
+                >= CASE WHEN max(new.action = 'read') THEN ?4 / 2 ELSE ?4 END",
+    )
+    .bind(host)
+    .bind(batch)
+    .bind(DAY_MS)
+    .bind(MOST_A_DAY)
+    .fetch_all(pool)
+    .await?;
+    out.extend(folders);
+    Ok(out)
 }
 
 /// Stores what was done with files in lent folders.
@@ -459,6 +485,7 @@ pub(super) async fn prune(store: &Store) -> AppResult<()> {
     }
     let mut tx = store.begin_write().await?;
     for sql in [
+        "DELETE FROM watch_lines WHERE until <= ?",
         "DELETE FROM activity_programs WHERE until <= ?",
         "DELETE FROM activity_files WHERE until <= ?",
     ] {
