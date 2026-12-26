@@ -6,4 +6,4 @@ cd "$(dirname "$0")/.."
 # Built as the ordinary user, so only the test program itself runs as root.
 bin=$(cargo test --locked -p kh-hostd --test deliver --no-run --message-format=json |
 	jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable')
-sudo env KH_TEST_ROOT=1 KH_TEST_SYSTEMD=1 "$bin" --exact the_machines_own_systemd_is_understood --nocapture
+sudo env KH_TEST_ROOT=1 KH_TEST_SYSTEMD=1 "$bin" the_machines_own_systemd --nocapture --test-threads=1

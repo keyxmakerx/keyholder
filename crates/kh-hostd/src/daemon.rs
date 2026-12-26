@@ -1,6 +1,8 @@
 //! The service itself: starts clean, listens for agents, and looks after things now and then.
 
 use crate::account;
+use crate::deliver::Systemd;
+use crate::deliver::keeper::{Deliveries, REST};
 use crate::folders::Folders;
 use crate::folders::keeper::Keeper;
 use crate::netproc::{NetProcess, Source};
@@ -54,6 +56,8 @@ pub struct Place {
     pub net_program: PathBuf,
     /// Its uid and gid, or `None` to run it as the caller, which only a test without root does.
     pub net_ids: Option<(u32, u32)>,
+    /// How services are looked at and get their values, or `None` where there is no systemd.
+    pub systemd: Option<Systemd>,
     /// Whether Keyholder may be on this very machine. Only in a test.
     pub beside_keyholder: bool,
 }
@@ -75,6 +79,7 @@ impl Place {
             net_program: program.with_file_name("kh-hostd-net"),
             program,
             net_ids: Some(ids),
+            systemd: Systemd::installed().ok(),
             beside_keyholder: false,
         })
     }
@@ -138,6 +143,21 @@ impl Place {
         self.state.join("visits")
     }
 
+    /// Where the deliveries' files are.
+    #[must_use]
+    pub fn deliveries(&self) -> PathBuf {
+        self.state.join("deliveries")
+    }
+
+    /// The delivered values, to look after.
+    ///
+    /// # Errors
+    ///
+    /// The records can't be read.
+    pub fn take_deliveries(&self, files: Arc<Files>) -> io::Result<Deliveries> {
+        Deliveries::start(self.deliveries(), self.systemd.clone(), files, boot_secs)
+    }
+
     /// The record of what is done with the files in them.
     #[must_use]
     pub fn files(&self) -> Arc<Files> {
@@ -193,6 +213,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         runner.cgroups.clone(),
         boot_secs,
     )?);
+    let deliveries = Arc::new(place.take_deliveries(files.clone())?);
     let records = place.records()?;
     records.recover()?;
     DirBuilder::new()
@@ -215,6 +236,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         recording: recorder.clone(),
         runner,
         keeper: Arc::new(keeper),
+        deliveries,
         running: Mutex::new(()),
         busy: Mutex::new(BTreeMap::new()),
     });
@@ -226,6 +248,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         }
     })?;
     look_after(&visits, &service)?;
+    look_after_deliveries(&service)?;
     let ticker = service.clone();
     std::thread::Builder::new().spawn(move || {
         loop {
@@ -273,6 +296,27 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
             eprintln!("kh-hostd: a request could not be taken: {e}");
         }
     }
+    Ok(())
+}
+
+/// Looks after the delivered values, with a thread for each part so that none holds up another.
+fn look_after_deliveries(service: &Arc<Service<NetProcess>>) -> io::Result<()> {
+    let every = |part: fn(&Service<NetProcess>)| {
+        let service = service.clone();
+        std::thread::Builder::new().spawn(move || {
+            loop {
+                part(&service);
+                std::thread::sleep(REST);
+            }
+        })
+    };
+    every(Service::keep_deliveries)?;
+    every(|s| s.deliveries.tell(&s.net))?;
+    every(|s| {
+        if !(matches!(s.trust.exists(), Ok(true)) && s.deliveries.follow(&s.net)) {
+            std::thread::sleep(ASK_AGAIN);
+        }
+    })?;
     Ok(())
 }
 

@@ -65,7 +65,8 @@ crate.
 - Covered: `kh-hostd` and `kh-hostd-net` (`tests/root_helper.rs`, run as root by `scripts/test-root.sh`): the real
   programs add a machine, get a passkey approval and run a command that prints a marker. The marker is in one file that
   only root can read, and never in what `kh sudo` prints, the agent API, Keyholder's `/data` or the machine's own log of
-  runs. The machine's token is not in Keyholder's `/data` either.
+  runs. A delivery goes the whole way too, from the vault to a file for a service: the marker is in that file only, and
+  never in what `kh deliver` prints, in `/data` or in the helper's records. The machine's token is not in Keyholder's `/data` either.
 - Covered: `kh-server` alert channels (`tests/server.rs`): webhook and ntfy URLs are sealed in `/data`, and never
   appear in a channel's display hint, its `Debug` form, events or send errors. The browser test also scans the
   data directory for the webhook URL.

@@ -9,12 +9,13 @@ mod common;
 
 use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir};
 use kh_core::activity::{self, FileAction, Recording, Refused, Touched};
-use kh_core::id::{FolderLoanId, IdentityId};
+use kh_core::id::{DeliveryId, FolderLoanId, IdentityId};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
 use kh_hostd::folders::keeper::Watch;
 use kh_hostd::folders::walk::open_real;
 use kh_hostd::recording::files::Files;
 use kh_hostd::recording::kernel::{Control, Heard, Listener};
+use kh_hostd::recording::reads::Watched;
 use kh_hostd::recording::{Places, Ready, Recorder, Stop, last_found, x32};
 use kh_hostd::run::Runner;
 use kh_hostd::trust::{Trust, TrustFile};
@@ -496,6 +497,54 @@ fn a_test_program_that_hangs(r: &Arc<Recorder>, trust: &TrustFile, runner: &Runn
     assert_eq!(left.filter(|e| e.path().is_dir()).count(), 0);
 }
 
+/// Someone who isn't the service reads a delivered value.
+fn a_delivered_value(r: &Recorder, files: &Files) {
+    let dir = safe_dir();
+    let path = dir.path().join("db").display().to_string();
+    let id = DeliveryId::from_parts(1, [7; 10]).unwrap();
+    let watched = Watched {
+        path: path.clone(),
+        readers: [0, 1].into(),
+    };
+    // The rule is there before the file.
+    files.watch_reads([(id, watched)].into());
+    fs::write(&path, "x").unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+    let read_as = |uid: u32| {
+        let mut c = Command::new("/bin/cat");
+        c.arg(&path).uid(uid).gid(uid).stdout(Stdio::null());
+        assert!(c.status().unwrap().success());
+    };
+    read_as(0);
+    read_as(1);
+    r.settle().unwrap();
+    assert_eq!(files.strangers(), []);
+    // By another name too, and in place of the old one as a new value comes.
+    fs::write(dir.path().join("new"), "y").unwrap();
+    fs::rename(dir.path().join("new"), &path).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+    read_as(AGENT.1);
+    read_as(AGENT.1);
+    let until = Instant::now() + Duration::from_secs(10);
+    let seen = loop {
+        let s = files.strangers();
+        if !s.is_empty() {
+            break s;
+        }
+        assert!(Instant::now() < until, "the read was never seen");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(seen, [(id, AGENT.1)]);
+    r.ready("nobody").unwrap();
+    files.watch_reads([].into());
+    r.settle().unwrap();
+    let _ = files.strangers();
+    read_as(AGENT.1);
+    r.settle().unwrap();
+    assert_eq!(files.strangers(), []);
+    r.ready("nobody").unwrap();
+}
+
 #[test]
 fn what_the_account_does_is_recorded_or_nothing_may_start() {
     if !root() {
@@ -583,6 +632,7 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     a_flood(&r, &files);
     in_a_lent_folder(&r, &files, &places.log);
     refused_tries(&r, &files);
+    a_delivered_value(&r, &files);
 
     a_test_program_that_hangs(&r, &trust, &runner);
 

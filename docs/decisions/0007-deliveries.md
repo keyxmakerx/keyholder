@@ -28,7 +28,7 @@ can't. The AI can ask for it, the owner approves it with a passkey, and the root
 ## Asking
 
 ```sh
-kh deliver db-password --to site.service
+kh deliver db-password --why "The site needs the new database password"
 kh deliver list
 ```
 
@@ -85,7 +85,8 @@ The helper restarts the service only when the rule says so. Otherwise it says th
 ## Refused, whatever the list says
 
 The helper checks these when the request is made, again right before it writes, and every 30 seconds while the
-delivery stands. If one becomes true later, the value is removed and the owner is alerted.
+delivery stands. If one becomes true later, the value is removed and the owner is alerted. Only while it can't tell, such
+as when the owner has changed the unit and not yet reloaded systemd, it waits up to 5 minutes first.
 
 - The service runs as the AI's account, one of its subuid ranges, or with a group that an AI's account is in. The same
   goes for its processes, if it runs now: a unit can say one user and its program become another.
@@ -159,14 +160,15 @@ itself, as it could without deliveries. The audit match alerts on such a read. I
 controls the server could silence it, but not the copy of the vault's audit log that is kept on another host.
 
 The broker gets the machine's token, so Keyholder can't say where that goes. The machine keeps the broker's address, which
-the owner accepts at the console together with the first rule that delivers something. What Keyholder answers is only a
+the owner accepts at the console together with the first rule that delivers something, or with
+`sudo kh-hostd trust broker` after it moved. What Keyholder answers is only a
 hint: if it names another address, the delivery is refused and that is logged. The address is `https` only, its
 certificate has to come from the authority that the machine pinned for Keyholder, and redirects aren't followed.
 
 ## While it stands
 
 - The helper puts an audit rule on the stored file, and on the `file` target, for reads by anyone but root and the
-  service's user. Such a read alerts the owner and shows on the reader's timeline.
+  service's user. Such a read alerts the owner, at most once an hour for each user.
 - The delivery shows on the machine's page and on Now, with **Take back**.
 - **Rotating the key** in Keyholder lists the deliveries of the old value. Each is delivered again when the owner
   approves it, in one passkey step for all of them. The old value is removed.
@@ -180,7 +182,10 @@ when that matters.
 
 Deliveries stand until they are taken back: a service needs its secret for as long as it runs. They don't end with
 recording, because the AI gains nothing from a stored value it can't read. A read that recording would have seen is
-the one thing missed meanwhile, so the page shows that recording was off.
+the one thing missed meanwhile, so the page shows that recording was off. They also stand while Keyholder can't be reached or
+the helper doesn't run, since the service may have to start again meanwhile.
+
+Without Keyholder, `sudo kh-hostd delivery end <id>|all` at the machine removes them.
 
 ## Keyholder's side
 

@@ -2,7 +2,7 @@
 //!
 //! A message over the limit for its direction ends the connection before it is read.
 
-use crate::id::{FolderLoanId, RootRunId};
+use crate::id::{DeliveryId, FolderLoanId, RootRunId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,6 +64,31 @@ pub enum What {
         /// The loan.
         id: FolderLoanId,
     },
+    /// The value of a key for a service.
+    Delivery {
+        /// The name of the owner's rule.
+        name: String,
+    },
+    /// What this account may ask to have delivered, and what is.
+    DeliveryList,
+}
+
+/// Something that the caller may ask to have delivered. It never says anything of the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivered {
+    /// The name of the owner's rule.
+    pub name: String,
+    /// The delivery, if its value is there now.
+    pub id: Option<DeliveryId>,
+    /// What the key is called.
+    pub key_name: String,
+    /// The service.
+    pub service: String,
+    /// Where the service finds the value.
+    pub place: String,
+    /// Whether the service restarts when the value arrives.
+    pub restart: bool,
 }
 
 /// A folder that is lent to the caller.
@@ -100,6 +125,11 @@ pub enum Say {
         /// The request.
         id: FolderLoanId,
     },
+    /// The same for a delivery.
+    DeliveryWaiting {
+        /// The request.
+        id: DeliveryId,
+    },
     /// Approved, checked again, and about to start.
     Starting,
     /// The end: the folder is open.
@@ -111,6 +141,16 @@ pub enum Say {
     Folders {
         /// All of them.
         folders: Vec<LentFolder>,
+    },
+    /// The end: the value is where the service finds it.
+    Delivered {
+        /// What and where.
+        delivery: Box<Delivered>,
+    },
+    /// The end: what the caller may ask to have delivered.
+    Deliveries {
+        /// All of it.
+        deliveries: Vec<Delivered>,
     },
     /// The end: the folder is given back.
     GivenBack,
@@ -151,7 +191,11 @@ impl Say {
     pub const fn is_end(&self) -> bool {
         !matches!(
             self,
-            Self::Received | Self::Waiting { .. } | Self::FolderWaiting { .. } | Self::Starting
+            Self::Received
+                | Self::Waiting { .. }
+                | Self::FolderWaiting { .. }
+                | Self::DeliveryWaiting { .. }
+                | Self::Starting
         )
     }
 }

@@ -4,9 +4,11 @@
 //! owner's signature and the policy are checked with what was pinned at this machine's console, before Keyholder is
 //! asked to record the start. Keyholder's own checks are a second lock.
 
+mod deliver;
 mod folders;
 
 use crate::account::{self, AccountError};
+use crate::deliver::keeper::Deliveries;
 use crate::folders::keeper::{Around, Keeper};
 use crate::paths::{Who, could_change_args};
 use crate::procs;
@@ -77,6 +79,8 @@ pub struct Service<N> {
     pub runner: Runner,
     /// The lent folders.
     pub keeper: Arc<Keeper>,
+    /// The delivered values.
+    pub deliveries: Arc<Deliveries>,
     /// Held from the last check to the delivered result: one run at a time.
     pub running: Mutex<()>,
     /// How many requests each account has under way.
@@ -316,11 +320,12 @@ pub fn refresh(
     records: &Records,
     recording: Option<Recording>,
     lost_at: Option<u64>,
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     let Reply::Policy {
         policy,
         passkeys,
         trusts,
+        broker,
     } = net.call(Call::Policy)
     else {
         return Err(ErrorKind::NotConnected.into());
@@ -340,7 +345,7 @@ pub fn refresh(
         t.accepted_serial()
     })?;
     net.call(status(accepted_serial, records, recording, lost_at));
-    Ok(())
+    Ok(broker)
 }
 
 /// How things stand here.
@@ -364,7 +369,7 @@ impl<N: Net> Service<N> {
     /// # Errors
     ///
     /// As [`refresh`].
-    pub fn refresh(&self) -> io::Result<()> {
+    pub fn refresh(&self) -> io::Result<Option<String>> {
         let lost_at = self.recording.lost().ok().flatten();
         refresh(
             &self.net,
@@ -481,7 +486,7 @@ impl<N: Net> Service<N> {
                 eprintln!("kh-hostd: {what}: {e}");
             }
         };
-        told("the policy could not be fetched", self.refresh());
+        told("the policy could not be fetched", self.refresh().map(drop));
         let sent = self.send_activity();
         let done = !matches!(sent, Ok(false));
         told("what was recorded could not be sent", sent.map(|_| ()));
@@ -563,6 +568,11 @@ impl<N: Net> Service<N> {
         let ask: Ask = receive(s, MAX_ASK_BYTES)
             .map_err(|_| refused("bad_form", "the request is not in the expected form"))?;
         self.say(s, &Say::Received)?;
+        match &ask.what {
+            What::DeliveryList => return self.delivery_list(&account),
+            What::Delivery { name } => return self.delivery(s, &account, &caller, name, &ask),
+            _ => {}
+        }
         if !matches!(ask.what, What::Task { .. } | What::OneOff { .. }) {
             return self.folder(s, &account, &caller, ask);
         }

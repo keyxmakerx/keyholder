@@ -171,6 +171,7 @@ impl World {
             program: at("none"),
             net_program: at("none"),
             net_ids: None,
+            systemd: None,
             beside_keyholder: true,
         }
     }

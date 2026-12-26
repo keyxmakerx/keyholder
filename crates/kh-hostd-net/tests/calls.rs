@@ -105,6 +105,7 @@ async fn a_machine_enrols_and_takes_its_policy_over_tls() {
         policy,
         passkeys,
         trusts,
+        broker,
     } = call(&net, Call::Policy).await
     else {
         panic!("no policy");
@@ -113,6 +114,7 @@ async fn a_machine_enrols_and_takes_its_policy_over_tls() {
     assert!(trust.take_policy(&p.proof, p.section.as_deref()).unwrap());
     assert!(trust.pending().unwrap().accounts.contains_key("agent"));
     assert!(!trust.keep_passkeys(&passkeys) && trusts.is_empty());
+    assert_eq!(broker, None);
     let status = Call::Status {
         accepted_serial: 0,
         low_disk: false,

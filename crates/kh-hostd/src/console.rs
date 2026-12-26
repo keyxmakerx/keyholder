@@ -4,7 +4,7 @@
 
 use crate::account;
 use crate::daemon::Place;
-use crate::deliver::{Ai, Around, Systemd, check_reader};
+use crate::deliver::{self, Ai, Around, check_reader, every_ai, no_systemd};
 use crate::folders::survey::Refusal;
 use crate::folders::walk::{Pin, Seen, open_real};
 use crate::folders::{check_kernel, check_ranges};
@@ -18,10 +18,10 @@ use crate::run::Runner;
 use crate::service::{Net, refresh};
 use crate::ssh;
 use crate::ssh::server::Server;
-use crate::trust::Trust;
+use crate::trust::{Trust, plain_https};
 use crate::wire::{Call, Connect, Reply};
 use kh_core::activity::NO_TEXT;
-use kh_core::id::FolderLoanId;
+use kh_core::id::{DeliveryId, FolderLoanId};
 use kh_core::root::Section;
 use kh_core::root::delivery::{DeliveryRule, Reader, Target};
 use kh_core::root::policy::Grant;
@@ -108,16 +108,6 @@ fn look_at_folders(t: &Trust, section: &Section) -> io::Result<Look> {
     Ok(look)
 }
 
-/// The accounts of every AI that these rules name or that was added here.
-fn every_ai(t: &Trust, section: &Section) -> Result<Vec<Ai>, Refusal> {
-    let names: BTreeSet<&String> = section.accounts.keys().chain(t.accounts().keys()).collect();
-    let mut all = Vec::new();
-    for a in names {
-        all.extend(Ai::of(a)?);
-    }
-    Ok(all)
-}
-
 /// Looks whether each delivery of these rules could be made on this machine now. Returns why not, by name.
 fn look_at_deliveries(place: &Place, ais: &[Ai], section: &Section) -> Vec<(String, Refusal)> {
     let lent = || -> io::Result<Vec<String>> {
@@ -129,12 +119,15 @@ fn look_at_deliveries(place: &Place, ais: &[Ai], section: &Section) -> Vec<(Stri
     };
     let lent = lent().map_err(|e| Refusal::new("cannot_look", format!("the lent folders: {e}")));
     let look = |name: &str, rule: &DeliveryRule| {
+        let systemd = place.systemd.as_ref().ok_or_else(no_systemd)?;
+        let ours = deliver::keeper::ours(&place.deliveries(), systemd, name)
+            .map_err(|e| Refusal::new("cannot_look", format!("the deliveries: {e}")))?;
         let a = Around {
             ais,
             lent: &lent.clone()?,
-            ours: &[],
+            ours: &ours,
         };
-        Systemd::installed()?.look(name, rule, a)
+        systemd.look(name, rule, a)
     };
     let all = section.deliveries.iter();
     all.filter_map(|(name, rule)| Some((name.clone(), look(name, rule).err()?)))
@@ -372,9 +365,72 @@ impl Console<'_> {
         Ok(())
     }
 
-    fn fetch(&mut self, place: &Place) -> io::Result<()> {
-        if refresh(&place.net(), &place.trust(), &place.records()?, None, None).is_err() {
-            self.say("Keyholder can't be reached. This is the newest that this machine has seen.")?;
+    /// Returns where Keyholder says that its broker is.
+    fn fetch(&mut self, place: &Place) -> io::Result<Option<String>> {
+        match refresh(&place.net(), &place.trust(), &place.records()?, None, None) {
+            Ok(broker) => Ok(broker),
+            Err(_) => {
+                self.say(
+                    "Keyholder can't be reached. This is the newest that this machine has seen.",
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Asks about the address that this machine will send its token to for a value, if it is a new one. Returns that
+    /// address once the owner agreed. A hacked Keyholder could name a place of its own, and this is where that shows.
+    fn look_at_broker(
+        &mut self,
+        t: &Trust,
+        hint: Option<String>,
+    ) -> Result<Option<String>, Stopped> {
+        let Some(new) = hint.filter(|h| plain_https(h).is_some()) else {
+            if t.broker().is_none() {
+                self.say(
+                    "\nKeyholder named no broker that this machine could fetch values from. Nothing can be delivered until \
+                     you have run: kh-hostd trust broker",
+                )?;
+            }
+            return Ok(None);
+        };
+        if t.broker() == Some(new.as_str()) {
+            return Ok(None);
+        }
+        if let Some(old) = t.broker() {
+            self.say(format!("\nUntil now the broker was at {old}."))?;
+        }
+        self.say(format!(
+            "\nKeyholder says that its broker is at {}. This machine would fetch values there, and send it its token.",
+            shown(&new)
+        ))?;
+        if !self.yes("Is that the address that you set up for Keyholder's broker?")? {
+            return stop("nothing was accepted");
+        }
+        Ok(Some(new))
+    }
+
+    /// Accepts where the broker is, the first time and after it has moved.
+    ///
+    /// # Errors
+    ///
+    /// The owner doesn't agree, or Keyholder can't say where it is.
+    pub fn trust_broker(&mut self, place: &Place) -> Done {
+        added(place)?;
+        let hint = self.fetch(place)?;
+        if hint.is_none() {
+            return stop("Keyholder named no broker. Nothing was changed");
+        }
+        let t = place.trust().with(|t| t.clone())?;
+        match self.look_at_broker(&t, hint)? {
+            Some(new) => {
+                place.trust().with(|t| t.pin_broker(new))?;
+                self.say("Done.")?;
+            }
+            None => self.say(match t.broker() {
+                Some(b) => format!("The broker is at {b}."),
+                None => "Nothing was changed.".to_owned(),
+            })?,
         }
         Ok(())
     }
@@ -420,7 +476,7 @@ impl Console<'_> {
     /// Nothing was accepted.
     pub fn policy_accept(&mut self, place: &Place) -> Done {
         added(place)?;
-        self.fetch(place)?;
+        let hint = self.fetch(place)?;
         let (mark, t) = place.trust().with(|t| (t.pending_mark(), t.clone()))?;
         let look = look_at_folders(&t, t.pending().unwrap_or(t.in_force()))?;
         let Some(new) = t.pending() else {
@@ -513,7 +569,9 @@ impl Console<'_> {
                 if rule.restart { " The service restarts." } else { "" }
             ))?;
         }
+        let mut broker = None;
         if !new.deliveries.is_empty() {
+            broker = self.look_at_broker(&t, hint)?;
             let ais = every_ai(&t, new).map_err(|e| Stopped(e.message))?;
             for (name, rule) in &new.deliveries {
                 // A file that an AI could read is wrong whatever becomes of the service. One that isn't set up yet is not.
@@ -539,7 +597,14 @@ impl Console<'_> {
         }
         place
             .trust()
-            .with(|t| t.accept_policy(&mark).map(|()| t.pin_folders(look.pins)))?
+            .with(|t| {
+                t.accept_policy(&mark).map(|()| {
+                    t.pin_folders(look.pins);
+                    if let Some(b) = broker {
+                        t.pin_broker(b);
+                    }
+                })
+            })?
             .map_err(|e| Stopped(e.to_string()))?;
         // So that the machine's page shows it. The service does the same within a minute.
         let _ = refresh(&place.net(), &place.trust(), &place.records()?, None, None);
@@ -662,6 +727,70 @@ impl Console<'_> {
             std::thread::sleep(Duration::from_secs(1));
         }
         stop("it isn't taken back wholly yet. The service goes on: see journalctl -u kh-hostd")
+    }
+
+    /// Shows the values that are delivered to services here.
+    ///
+    /// # Errors
+    ///
+    /// They can't be read.
+    pub fn delivery_list(&mut self, place: &Place) -> Done {
+        let all = deliver::keeper::all(&place.deliveries())?;
+        if all.is_empty() {
+            self.say("Nothing is delivered.")?;
+        }
+        for (id, d) in all {
+            let line = format!(
+                "{id}  {} to {}, asked for by {}",
+                shown(&d.rule.key_name),
+                shown(&d.rule.service),
+                shown(&d.account)
+            );
+            self.say(line)?;
+        }
+        Ok(())
+    }
+
+    /// Removes one delivered value, or all, without Keyholder.
+    ///
+    /// # Errors
+    ///
+    /// Something is left.
+    pub fn delivery_end(&mut self, place: &Place, which: &str) -> Done {
+        let at = place.deliveries();
+        let known = || -> io::Result<Vec<DeliveryId>> {
+            let all = deliver::keeper::all(&at)?;
+            Ok(all.into_iter().map(|(id, _)| id).collect())
+        };
+        let mut ids = known()?;
+        if which != "all" {
+            ids.retain(|id| id.to_string() == which);
+            if ids.is_empty() {
+                return stop(format!("{} is not delivered", shown(which)));
+            }
+        }
+        if ids.is_empty() {
+            self.say("Nothing is delivered.")?;
+            return Ok(());
+        }
+        let removed = "Removed. A service that runs still knows the value until it stops. If the value must not be used \
+                       any more, change it where it is from.";
+        // While the service runs, only it touches them.
+        if let Some(_lock) = place.folders().lock()? {
+            place.take_deliveries(place.files())?.remove_now(&ids)?;
+            return Ok(self.say(removed)?);
+        }
+        for id in &ids {
+            deliver::keeper::ask_to_remove(&at, *id)?;
+        }
+        for _ in 0..END_TIME.as_secs() {
+            let left = known()?;
+            if !ids.iter().any(|id| left.contains(id)) {
+                return Ok(self.say(removed)?);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        stop("it isn't removed wholly yet. The service goes on: see journalctl -u kh-hostd")
     }
 
     /// Takes back all access until the service runs again.
@@ -990,8 +1119,12 @@ impl Console<'_> {
             Err(e) => bad(self, e.to_string())?,
         }
         let records = place.records()?;
+        let mut hint = None;
         match refresh(&place.net(), &place.trust(), &records, None, None) {
-            Ok(()) => self.say("ok       Keyholder answers")?,
+            Ok(broker) => {
+                self.say("ok       Keyholder answers")?;
+                hint = Some(broker);
+            }
             Err(_) => bad(
                 self,
                 "Keyholder can't be reached. If its certificate has a new authority, run: kh-hostd trust ca".to_owned(),
@@ -1069,7 +1202,29 @@ impl Console<'_> {
                 shown(&d.account)
             ))?;
         }
+        for (id, d) in deliver::keeper::all(&place.deliveries())? {
+            self.say(format!(
+                "note     {} is delivered to {}: {id}",
+                shown(&d.rule.key_name),
+                shown(&d.rule.service)
+            ))?;
+        }
         if !t.in_force().deliveries.is_empty() {
+            let line = match (t.broker(), &hint) {
+                (None, _) => Some(
+                    "no value can be delivered until you accept the broker's address: kh-hostd trust broker"
+                        .to_owned(),
+                ),
+                (Some(old), Some(new)) if new.as_deref() != Some(old) => Some(format!(
+                    "no value can be delivered, because Keyholder says that its broker is at {}, and you accepted {old}. \
+                     If you moved it: kh-hostd trust broker",
+                    new.as_deref().map_or("no address".to_owned(), shown)
+                )),
+                _ => None,
+            };
+            if let Some(line) = line {
+                bad(self, line)?;
+            }
             match every_ai(&t, t.in_force()) {
                 Ok(ais) => {
                     for (name, e) in look_at_deliveries(place, &ais, t.in_force()) {

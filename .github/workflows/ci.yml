@@ -71,7 +71,7 @@ jobs:
       - run: scripts/test-ssh-systemd.sh
       # On GitHub's machines everyone may write there, so no service gets a value, as it should be.
       - run: sudo find /usr /etc /opt -xdev -type d -perm -o+w ! -perm -1000 -exec chmod -c o-w {} +
-      - name: What systemd says of a service, for deliveries
+      - name: What systemd says of a service, and a delivery to one
         run: scripts/test-deliver-systemd.sh
       - if: failure()
         run: sudo journalctl --no-pager -n 200 -u ssh.service

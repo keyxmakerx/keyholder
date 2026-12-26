@@ -21,6 +21,7 @@
 pub mod api;
 pub mod broker;
 pub mod config;
+pub mod deliver;
 pub mod duration;
 pub mod error;
 pub mod folder;

@@ -18,6 +18,7 @@ Run these as root, at this machine:
   kh-hostd policy show|accept|drop
   kh-hostd trust accept                 accept a new passkey
   kh-hostd trust ca [--ca <file>]       after Keyholder's certificate authority changed
+  kh-hostd trust broker                 after Keyholder's broker moved
   kh-hostd folder list
   kh-hostd folder end <id>|all          take back what is lent, also without Keyholder
   kh-hostd folder close                 the same until the service runs again; the service does it when it stops
@@ -28,6 +29,8 @@ Run these as root, at this machine:
   kh-hostd ssh list
   kh-hostd ssh end <id>|all             end a visit and all that runs in it, also without Keyholder
   kh-hostd ssh close                    the same for all; the service does it when it stops
+  kh-hostd delivery list
+  kh-hostd delivery end <id>|all        remove a value that was delivered to a service, also without Keyholder
   kh-hostd recording resume             after records were lost, and you have looked
   kh-hostd doctor
   kh-hostd serve                        the service itself";
@@ -66,6 +69,7 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["policy", "accept"] => c.policy_accept(&place)?,
         ["policy", "drop"] => c.policy_drop(&place)?,
         ["trust", "accept"] => c.trust_accept(&place)?,
+        ["trust", "broker"] => c.trust_broker(&place)?,
         ["trust", "ca"] => c.trust_ca(&place, None)?,
         ["trust", "ca", "--ca", ca] => c.trust_ca(&place, Some(Path::new(ca)))?,
         ["folder", "list"] => c.folder_list(&place)?,
@@ -78,6 +82,8 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["ssh", "close"] => c.ssh_close(&place)?,
         ["ssh", "release", account] => c.ssh_release(&place.ssh()?, Some(account))?,
         ["ssh", "remove"] => c.ssh_release(&place.ssh()?, None)?,
+        ["delivery", "list"] => c.delivery_list(&place)?,
+        ["delivery", "end", which] => c.delivery_end(&place, which)?,
         ["recording", "resume"] => c.recording_resume(&place)?,
         ["doctor"] => {
             if !c.doctor(&place)? {

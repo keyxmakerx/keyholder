@@ -220,7 +220,8 @@ Update it yourself, not through `kh sudo`.
 ## Remove
 
 If an AI could visit accounts here over SSH, run `sudo kh-hostd ssh remove` first and look at the keys that it shows.
-Then run `sudo ./install.sh --remove`, and remove the machine on Keyholder's page. The log and the output stay in
+Then run `sudo ./install.sh --remove`, and remove the machine on Keyholder's page. Values that were delivered to services
+go with it, so those services need them from somewhere else before they start again. The log and the output stay in
 `/var/lib/kh-hostd` until you delete that folder.
 
 ## When something goes wrong
@@ -234,10 +235,11 @@ You always keep your own sudo. The helper adds a way for the AI, and takes none 
 | one AI, everywhere | pause it in Keyholder |
 | everything on this machine | `sudo systemctl disable --now kh-hostd`. This also ends a command that runs now |
 | lent folders on this machine | `sudo kh-hostd folder end all` |
+| values delivered to services here | `sudo kh-hostd delivery end all`. A running service knows its value until it stops |
 | what this machine allows | `sudo kh-hostd policy drop` |
 | one account on this machine | `sudo kh-hostd account remove <name>` |
 
-The last four work without Keyholder.
+The last five work without Keyholder.
 
 ### You lost a passkey
 

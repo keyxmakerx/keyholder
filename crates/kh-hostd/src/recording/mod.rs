@@ -10,6 +10,7 @@ pub mod kernel;
 pub mod log;
 pub mod outbox;
 pub mod parse;
+pub mod reads;
 pub mod rules;
 pub mod x32;
 
@@ -26,7 +27,7 @@ use kh_core::activity::{Answer, Batch, Recording};
 use kh_core::id::{FolderLoanId, HostId};
 use log::{Line, now_ms};
 use outbox::Outbox;
-use parse::{Assembler, CONFIG_CHANGE, Event, KEY_FILE, KEY_TRY};
+use parse::{Assembler, CONFIG_CHANGE, Event, KEY_FILE, KEY_READ, KEY_TRY};
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -806,6 +807,11 @@ impl Recorder {
         Ok(())
     }
 
+    /// Puts the rules in place that are wanted now. What is wrong is noted as at any other check.
+    fn check_now(&self) {
+        let _ = self.look(None);
+    }
+
     fn look_soon(&self) {
         self.shared.told().changed = true;
         self.shared.news.notify_all();
@@ -840,6 +846,7 @@ impl Recorder {
         let bad = |e: io::Error| Stop::Rules(e.to_string());
         let listed = control.rules().map_err(bad)?;
         let mut wanted = self.files.rules(accounts, &listed)?;
+        wanted.extend(self.files.reads.rules());
         wanted.extend(accounts.iter().flat_map(|a| rules::wanted(a.uid, &a.uids)));
         if listed.iter().any(rules::Rule::blinds_tasks) {
             return Err(Stop::TasksBlind);
@@ -1006,6 +1013,10 @@ fn hear(mut from: Listener, shared: &Shared, log: &Mutex<Outbox>, files: &Files)
         if let Some(e) = event
             && !was_probe(&e, shared)
         {
+            if e.key.starts_with(KEY_READ) {
+                files.reads.heard(&e);
+                continue;
+            }
             let r = if e.key.starts_with(KEY_FILE) || e.key == KEY_TRY {
                 let deeds = files.heard(&e);
                 let flood = files.flooded(&e);

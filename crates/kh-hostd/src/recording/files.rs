@@ -10,6 +10,7 @@
 use super::Recorder;
 use super::log::now_ms;
 use super::parse::{Event, Item, KEY_FILE, KEY_TRY, Role, Use};
+use super::reads::{Reads, Watched};
 use super::rules::{Rule, for_folder, for_tries};
 use super::{Account, Stop};
 use crate::folders::keeper::Watch;
@@ -18,7 +19,7 @@ use crate::folders::{private, raise_limit};
 use crate::program::hex;
 use crate::records;
 use kh_core::activity::{Answer, FileAction, Refused};
-use kh_core::id::FolderLoanId;
+use kh_core::id::{DeliveryId, FolderLoanId};
 use kh_core::root::folder::{FolderDoc, is_secret_name, is_secret_text};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags, openat2, statx};
 use rustix::io::Errno;
@@ -1346,6 +1347,8 @@ pub struct Files {
     /// By the uid of the account that something is lent to.
     tries: Mutex<HashMap<u32, Tries>>,
     by: OnceLock<Weak<Recorder>>,
+    /// Who reads delivered values.
+    pub(super) reads: Reads,
 }
 
 impl Files {
@@ -1359,7 +1362,24 @@ impl Files {
             lent: Mutex::default(),
             tries: Mutex::default(),
             by: OnceLock::new(),
+            reads: Reads::default(),
         })
+    }
+
+    /// Watches these delivered values from now on, and no others. Returns once the kernel has the rules, or can't get them,
+    /// which stops the recording and is told there.
+    pub fn watch_reads(&self, all: BTreeMap<DeliveryId, Watched>) {
+        if self.reads.set(all)
+            && let Ok(r) = self.recorder()
+        {
+            r.check_now();
+        }
+    }
+
+    /// Who read a delivered value without being the one it is for, since this was asked last.
+    #[must_use]
+    pub fn strangers(&self) -> Vec<(DeliveryId, u32)> {
+        self.reads.take()
     }
 
     pub(super) fn belongs(&self, to: Weak<Recorder>) {
