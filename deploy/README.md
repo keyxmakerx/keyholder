@@ -275,7 +275,7 @@ from Anthropic's own package source and checks Anthropic's signing key, and then
 
 ```sh
 alias kw='docker compose -f deploy/compose.yaml -f deploy/claude-code/compose.yaml --profile app --profile watcher'
-CLAUDE_CODE_VERSION=2.1.352 kw build watcher
+CLAUDE_CODE_VERSION=2.1.352-1 kw build watcher
 kw run --rm -it --entrypoint claude watcher auth login
 kw up -d
 ```
