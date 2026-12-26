@@ -136,7 +136,9 @@ no password: it uses a key that it made itself, and this machine takes that key 
 OpenSSH 9.1 or newer here.
 
 1. Make an account for visits only, and add it with `sudo kh-hostd account add <account>`. **Outside a visit, everything
-   that runs under this account is ended**, so don't use the account that an AI lives in.
+   that runs under this account is ended**, so don't use the account that an AI lives in. On many systems `useradd` also
+   lets a new account use other uids in containers, and then no visit is opened. `sudo kh-hostd doctor` prints the command
+   that takes them away, as for [lending a folder](#lending-a-folder).
 2. On the AI's machine, let the AI run `kh ssh key`. It makes the key and shows its fingerprint.
 3. In this machine's rules in Keyholder, add the account and tick **May ask to log in over SSH**. The AI's key is filled
    in. Set the longest time, and the addresses it may come from if they don't change. Compare the fingerprint with what
@@ -153,8 +155,9 @@ kh ssh web -- 'df -h | head'      # again, in the same visit
 kh ssh done s_…
 ```
 
-`web` is the machine's name in Keyholder. If that name doesn't lead to it, add `--at` with its address the first time. The
-connection goes straight to this machine, so port 22, or the one you use, has to be open for the AI's machine.
+`web` is the machine's name in Keyholder. If that name doesn't lead to it, add `--at` with its address the first time,
+without a port. The connection goes straight to this machine, so port 22, or the one you use, has to be open for the AI's
+machine.
 
 A visit ends when its time is up, when the AI is done, or with **Take back** on the Now page. Then nobody gets in, and all
 programs of the account are ended. It also ends if you change the rules for it, if recording stops, or if this machine can't

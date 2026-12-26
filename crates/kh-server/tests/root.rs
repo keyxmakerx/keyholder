@@ -64,7 +64,7 @@ async fn world() -> World {
     });
     let base = Url::parse(&origin).unwrap();
     let code = kh_server::setup::issue_code(store.pool()).await.unwrap();
-    let (owner, ids) = Owner::set_up(base.clone(), &code, "Sam", &["CI bot"])
+    let (owner, ids) = Owner::set_up(base.clone(), &code, "Sam Owner", &["CI bot"])
         .await
         .unwrap();
     let agent = Agent::new(base.clone(), &ids[0].token).unwrap();
@@ -169,7 +169,8 @@ async fn a_run_is_signed_by_the_owner_and_checked_by_the_machine() {
     ]);
     let terms: Value = serde_json::from_str(proof["terms"].as_str().unwrap()).unwrap();
     assert!(terms.as_array().unwrap().contains(&want), "{terms}");
-    assert!(!v.to_string().contains("Sam"));
+    // With a space, which random text in base64 never has.
+    assert!(!v.to_string().contains("Sam Owner"));
     let theirs = other.section().await.unwrap();
     assert!(theirs.accounts.is_empty() && theirs.tasks.is_empty());
 
