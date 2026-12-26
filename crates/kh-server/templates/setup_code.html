@@ -3,12 +3,11 @@
 {% block page_mod %} kh-page--narrow{% endblock %}
 {% block content %}
 <div class="kh-stack">
-  <p class="kh-eyebrow">Before step 1</p>
   <h1>Set up Keyholder</h1>
-  <p>Get a one-time setup code by running this on the Keyholder host:</p>
+  <p>First, prove that this server is yours. Run this on the machine Keyholder runs on:</p>
 </div>
 <pre><code>docker exec -it keyholder keyholder setup-code</code></pre>
-<p class="kh-small kh-muted">The code works once and expires after 15 minutes. It is never written to the log.</p>
+<p class="kh-muted">It prints a code that works once and runs out after 15 minutes. It is never written to the log.</p>
 {% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
 <form method="post" action="/setup/code" class="kh-stack">
   <input type="hidden" name="_csrf" value="{{ c.csrf }}">

@@ -466,12 +466,45 @@ async fn step_up_finish(
     Ok(Json(reply).into_response())
 }
 
+/// A passkey in Settings.
+struct PasskeyRow {
+    id: String,
+    nickname: String,
+    /// When it was added and used last, and whether it was made without a PIN or fingerprint.
+    line: String,
+}
+
+impl PasskeyRow {
+    fn new(k: &StoredPasskey, offset: i32) -> Self {
+        let now = crate::screens::fmt::now_ms();
+        let ms = |t: &str| crate::util::parse_rfc3339(t).map(|t| t.unix_timestamp() * 1000);
+        let added = ms(&k.created_at).map_or_else(
+            || "Added".to_owned(),
+            |t| format!("Added {}", crate::screens::fmt::date(t, offset)),
+        );
+        let used = match k.last_used_at.as_deref().and_then(ms) {
+            Some(t) => format!("used {}", crate::screens::fmt::ago(t, now)),
+            None => "never used".to_owned(),
+        };
+        let no_uv = if k.registered_with_uv {
+            ""
+        } else {
+            ". Made without a PIN or fingerprint"
+        };
+        Self {
+            id: k.id.clone(),
+            nickname: k.nickname.clone(),
+            line: format!("{added}, {used}{no_uv}"),
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "settings.html")]
 struct SettingsPage {
     c: Chrome,
     name: String,
-    passkeys: Vec<StoredPasskey>,
+    passkeys: Vec<PasskeyRow>,
     require_uv: bool,
     /// The nicknames of passkeys that were there before this person last got back in through recovery.
     before_recovery: Vec<String>,
@@ -562,7 +595,10 @@ async fn settings_page(State(app): State<AppState>, s: Session) -> AppResult<Res
         still_out: StillOut::load(app.store.pool(), person, app.cfg.utc_offset_minutes).await?,
         before_recovery: before_recovery(&app, person, &passkeys).await?,
         sessions: session::count_for_person(app.store.pool(), person).await?,
-        passkeys,
+        passkeys: passkeys
+            .iter()
+            .map(|k| PasskeyRow::new(k, app.cfg.utc_offset_minutes))
+            .collect(),
         require_uv: settings::require_uv(app.store.pool()).await?,
         outside: outside_copy(&app).await?,
     })
