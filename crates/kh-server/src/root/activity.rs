@@ -1,14 +1,16 @@
 //! What machines say about their recording, and the summaries they send. Decision 0005.
 
-use kh_core::activity::{Batch, FileAction, Recording, Refused};
+use kh_core::activity::{Batch, FileAction, Ran, Recording, Refused, Touched};
 use kh_core::id::HostId;
 use kh_core::root::policy::Section;
+use kh_core::watch::rules;
 use kh_store::{Store, WriteTx};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::alert;
 use crate::events::{Actor, ev};
+use crate::watch;
 use crate::web::AppState;
 use crate::web::error::AppResult;
 
@@ -18,12 +20,15 @@ const KEEP_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 /// counted, so that no AI can fill the disk with what may not be deleted, or use up the room of another one. Reading a file
 /// leaves half of the room to what changes one.
 const MOST_A_DAY: i64 = 10_000;
-/// How many more a loan's left-out files may take, so that nothing else can crowd them out.
-const FOR_LEFT_OUT: i64 = 1000;
+/// How many more rows may be taken by what one of the watcher's rules matches, such as tries to open left-out files, so
+/// that nothing else can crowd it out. What comes after these too is still told, without its line.
+const FOR_RULES: i64 = 1000;
 /// The least time between two alerts of one kind about one loan.
 const LOAN_QUIET_MS: i64 = 60 * 60 * 1000;
 /// How many rows a whole machine may take in a day.
 const MOST_OF_A_MACHINE: i64 = 100_000;
+/// And how many more by what a rule matches.
+const FOR_RULES_OF_A_MACHINE: i64 = 10_000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The least time between two alerts of one kind about one machine.
 const QUIET_MS: i64 = 15 * 60 * 1000;
@@ -106,10 +111,10 @@ pub(super) fn tell_stopped(app: &AppState) {
 pub(super) enum Taken {
     /// It is stored, now or since before.
     Yes {
-        /// Whether the owner should hear that a left-out file was tried.
-        left_out: bool,
         /// Whether the owner should hear that an AI floods the machine's audit log.
         flooded: bool,
+        /// What the rules found in what there was no room for.
+        found: Vec<watch::Found>,
     },
     /// Its number doesn't follow, or belongs to another batch.
     No {
@@ -163,8 +168,8 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
         .await?;
         if known.is_some_and(|k| k == sha256) {
             return Ok(Taken::Yes {
-                left_out: false,
                 flooded: false,
+                found: Vec::new(),
             });
         }
         let told: Option<Option<i64>> =
@@ -204,10 +209,11 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     }
     let floods = b.floods.iter().map(|f| (f.loan.to_string(), f.tries));
     let from = (id.as_str(), b.number);
-    let left_out = tell_of(&mut tx, from, "activity.left_out_tried", tried, now).await?;
+    // The watcher tells the owner of these.
+    tell_of(&mut tx, from, "activity.left_out_tried", tried, now).await?;
     let flooded = tell_of(&mut tx, from, "activity.flooded", floods.collect(), now).await?;
     let mut b = b.clone();
-    fit_the_day(&mut tx, &id, &mut b, now).await?;
+    let out = fit_the_day(&mut tx, &id, &mut b, now).await?;
     let b = &b;
     let listed: u64 = b.ran.iter().map(|r| u64::from(r.times)).sum();
     let uses: u64 = b.files.iter().map(|f| u64::from(f.times)).sum();
@@ -231,6 +237,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     .execute(tx.conn())
     .await?;
     let whose = identities(&mut tx, &id).await?;
+    let found = watch::left_no_room(&mut tx, &id, &whose, &out, now).await?;
     for r in &b.ran {
         sqlx::query(
             "INSERT INTO activity_programs
@@ -272,7 +279,7 @@ pub(super) async fn take(store: &Store, host: HostId, b: &Batch, now: i64) -> Ap
     ))
     .await?;
     tx.commit().await?;
-    Ok(Taken::Yes { left_out, flooded })
+    Ok(Taken::Yes { flooded, found })
 }
 
 /// Writes an event of this kind for each of these loans, with how often it was tried, at most one an hour. Returns whether
@@ -311,17 +318,6 @@ async fn tell_of(
     Ok(tell)
 }
 
-/// Tells the owner that an AI tried to open what a loan left out.
-pub(super) fn tell_left_out(app: &AppState) {
-    alert(
-        app,
-        "Keyholder: an AI tried to open a file that was left out",
-        "In a folder that you lent, an AI tried to open a file that was left out because it looks like a secret. It didn't \
-         get it. A search through the whole folder does that too, so it doesn't have to mean anything. Open the AI's page \
-         under Identities and then what it did, to see which file and which program.",
-    );
-}
-
 /// Tells the owner that an AI makes so many refused tries that others' records may be lost.
 pub(super) fn tell_flooded(app: &AppState) {
     alert(
@@ -334,16 +330,35 @@ pub(super) fn tell_flooded(app: &AppState) {
     );
 }
 
+/// What a day has no more room for.
+#[derive(Debug, Default)]
+pub(crate) struct NoRoom {
+    pub(crate) ran: Vec<Ran>,
+    pub(crate) files: Vec<Touched>,
+    /// The account or the lent folder with the most rows, if the whole machine's day got full just now.
+    pub(crate) filled_by: Option<Whose>,
+    /// The lent folders whose reads didn't fit any more. Whatever took the room, nobody could tell afterwards that many
+    /// files were read.
+    pub(crate) reads_of: BTreeSet<String>,
+}
+
+/// Whose rows they are.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Whose {
+    Account(String),
+    Loan(String),
+}
+
 /// Takes out the rows for which there is no more room today, and counts them with those that the machine left out.
-async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> AppResult<()> {
-    let mut today: BTreeMap<(bool, String), i64> = BTreeMap::new();
-    for (is_file, sql) in [
+async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> AppResult<NoRoom> {
+    let mut today: BTreeMap<Whose, i64> = BTreeMap::new();
+    for (whose, sql) in [
         (
-            false,
+            Whose::Account as fn(String) -> Whose,
             "SELECT account, count(*) FROM activity_programs WHERE host_id = ? AND until > ? GROUP BY account",
         ),
         (
-            true,
+            Whose::Loan,
             "SELECT loan_id, count(*) FROM activity_files WHERE host_id = ? AND until > ? GROUP BY loan_id",
         ),
     ] {
@@ -352,34 +367,98 @@ async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> A
             .bind(now + KEEP_MS - DAY_MS)
             .fetch_all(tx.conn())
             .await?;
-        today.extend(rows.into_iter().map(|(whose, n)| ((is_file, whose), n)));
+        today.extend(rows.into_iter().map(|(name, n)| (whose(name), n)));
     }
-    let mut all: i64 = today.values().sum();
-    let mut fits = |whose: (bool, String), most: i64| {
+    let before: i64 = today.values().sum();
+    let mut all = before;
+    // Whether a row fits, and whether it is its own account or folder that has no room.
+    let mut fits = |whose: Whose, most: i64, matched: bool| {
         let n = today.entry(whose).or_default();
-        let ok = *n < most && all < MOST_OF_A_MACHINE;
+        let (more, more_of_all) = if matched {
+            (FOR_RULES, FOR_RULES_OF_A_MACHINE)
+        } else {
+            (0, 0)
+        };
+        let own = *n < most + more;
+        let ok = own && all < MOST_OF_A_MACHINE + more_of_all;
         *n += i64::from(ok);
         all += i64::from(ok);
-        ok
+        (ok, !own)
     };
-    let (mut more, mut more_files) = (b.more, b.more_files);
-    b.ran.retain(|r| {
-        let ok = fits((false, r.account.clone()), MOST_A_DAY);
-        more = more.saturating_add(if ok { 0 } else { u64::from(r.times) });
-        ok
-    });
-    b.files.retain(|f| {
+    let mut out = NoRoom::default();
+    for r in std::mem::take(&mut b.ran) {
+        let matched = !rules::of_program(&r.program, &r.line).is_empty();
+        if fits(Whose::Account(r.account.clone()), MOST_A_DAY, matched).0 {
+            b.ran.push(r);
+        } else {
+            b.more = b.more.saturating_add(u64::from(r.times));
+            out.ran.push(r);
+        }
+    }
+    for f in std::mem::take(&mut b.files) {
+        let matched = !rules::of_file(&f.path, f.to.as_deref(), f.refused).is_empty();
         let most = match f.action {
-            _ if f.refused == Some(Refused::LeftOut) => MOST_A_DAY + FOR_LEFT_OUT,
-            FileAction::Read => MOST_A_DAY / 2,
+            FileAction::Read if !matched => MOST_A_DAY / 2,
             _ => MOST_A_DAY,
         };
-        let ok = fits((true, f.loan.to_string()), most);
-        more_files = more_files.saturating_add(if ok { 0 } else { u64::from(f.times) });
-        ok
-    });
-    (b.more, b.more_files) = (more, more_files);
-    Ok(())
+        let (ok, full) = fits(Whose::Loan(f.loan.to_string()), most, matched);
+        if ok {
+            b.files.push(f);
+        } else {
+            if full && f.action == FileAction::Read {
+                out.reads_of.insert(f.loan.to_string());
+            }
+            b.more_files = b.more_files.saturating_add(u64::from(f.times));
+            out.files.push(f);
+        }
+    }
+    if before < MOST_OF_A_MACHINE && all >= MOST_OF_A_MACHINE {
+        out.filled_by = today.into_iter().max_by_key(|(_, n)| *n).map(|(w, _)| w);
+    }
+    Ok(out)
+}
+
+/// Whose accounts and lent folders have no more room since this summary, and when that was. Reads that find no room before
+/// that are in [`NoRoom`].
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn filled_the_day(
+    pool: &sqlx::SqlitePool,
+    host: &str,
+    batch: i64,
+) -> AppResult<Vec<(Option<String>, i64)>> {
+    let mut out: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT new.identity_id, max(new.at) FROM activity_programs new
+          WHERE new.host_id = ?1 AND new.batch = ?2
+          GROUP BY new.account
+         HAVING (SELECT count(*) FROM activity_programs p
+                  WHERE p.host_id = ?1 AND p.account = new.account AND p.until > max(new.until) - ?3)
+                BETWEEN ?4 AND ?4 - 1 + count(*)",
+    )
+    .bind(host)
+    .bind(batch)
+    .bind(DAY_MS)
+    .bind(MOST_A_DAY)
+    .fetch_all(pool)
+    .await?;
+    let folders: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT new.identity_id, max(new.at) FROM activity_files new
+          WHERE new.host_id = ?1 AND new.batch = ?2
+          GROUP BY new.loan_id
+         HAVING (SELECT count(*) FROM activity_files f
+                  WHERE f.host_id = ?1 AND f.loan_id = new.loan_id AND f.until > max(new.until) - ?3)
+                BETWEEN ?4 AND ?4 - 1 + count(*)",
+    )
+    .bind(host)
+    .bind(batch)
+    .bind(DAY_MS)
+    .bind(MOST_A_DAY)
+    .fetch_all(pool)
+    .await?;
+    out.extend(folders);
+    Ok(out)
 }
 
 /// Stores what was done with files in lent folders.
@@ -459,6 +538,7 @@ pub(super) async fn prune(store: &Store) -> AppResult<()> {
     }
     let mut tx = store.begin_write().await?;
     for sql in [
+        "DELETE FROM watch_lines WHERE until <= ?",
         "DELETE FROM activity_programs WHERE until <= ?",
         "DELETE FROM activity_files WHERE until <= ?",
     ] {

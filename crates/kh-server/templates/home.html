@@ -37,6 +37,14 @@
 {% for a in asks %}{% include "ask.html" %}{% endfor %}
 {% if waiting > asks.len() %}<p><a class="kh-btn" href="/requests">See all {{ waiting }} requests</a></p>{% endif %}
 
+{% if !findings.is_empty() %}
+<section class="kh-stack" aria-labelledby="findings-h" id="findings">
+  <h2 id="findings-h">Findings</h2>
+  {% for f in findings %}{% include "finding_line.html" %}{% endfor %}
+  {% if unseen > findings.len() as i64 %}<p><a class="kh-btn" href="/findings" id="more-findings">See all {{ unseen }} findings</a></p>{% endif %}
+</section>
+{% endif %}
+
 {% if !out.is_empty() %}
 <section class="kh-stack" aria-labelledby="out-h" id="out">
   <h2 id="out-h">Out now</h2>

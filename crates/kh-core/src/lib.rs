@@ -22,6 +22,7 @@ pub mod redact;
 pub mod root;
 pub mod secretlike;
 pub mod text;
+pub mod watch;
 
 pub use ceiling::{Ask, Asked, Ceiling, Hours, KeyFacts, Refusal, Scope, Verdict};
 pub use event::{Actor, Anchor, ChainError, ChainRecord, EventHash, EventKind, Head, Verifier};

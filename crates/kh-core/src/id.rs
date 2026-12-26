@@ -290,6 +290,16 @@ prefixed_id!(
     DeliveryId,
     "d_"
 );
+prefixed_id!(
+    /// Something that the watcher found (decision 0008).
+    FindingId,
+    "n_"
+);
+prefixed_id!(
+    /// One review of what an AI did (decision 0008).
+    ReviewId,
+    "w_"
+);
 
 #[cfg(test)]
 mod tests {
