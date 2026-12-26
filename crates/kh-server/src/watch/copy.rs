@@ -10,15 +10,21 @@ use kh_core::id::IdentityId;
 use kh_core::root::Section;
 use kh_core::root::policy::ONE_OFF;
 use kh_core::root::run::RunDoc;
+use kh_core::watch::line::{Line, NEW_PROGRAM, What};
+use kh_core::watch::review::Plant;
 use kh_core::watch::rules::{self, Rule};
 use kh_core::watch::{Class, Strict};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::web::error::AppResult;
 
 /// The most lines a copy has.
 pub const MOST_LINES: usize = 2000;
+/// About the most bytes a copy has.
+const MOST_BYTES: usize = 200_000;
+/// How many of the records behind one line are kept, so that a finding can point at them.
+const MOST_REFS: usize = 5;
 /// More files than this in one folder, used the same way, become one line.
 const FILES_APART: usize = 10;
 const MINUTE_MS: i64 = 60 * 1000;
@@ -26,68 +32,17 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 /// Before this much is known of an AI, no hour is unusual.
 const HOURS_KNOWN_AFTER_MS: i64 = 7 * 24 * HOUR_MS;
 
-/// One line of a copy.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub struct Line {
-    /// Its number, only valid in this copy.
-    pub n: usize,
-    /// Minutes since the first line.
-    pub minute: i64,
-    #[serde(flatten)]
-    pub what: What,
-    /// How often it happened.
-    #[serde(skip_serializing_if = "is_one")]
-    pub times: i64,
-    /// What Keyholder worked out about it.
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub facts: BTreeSet<String>,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde asks for a reference"
-)]
-fn is_one(n: &i64) -> bool {
-    *n == 1
-}
-
-/// What happened, in the stricter form.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum What {
-    /// A program was started.
-    Program {
-        /// Its file.
-        program: String,
-        /// Its arguments.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        args: String,
-    },
-    /// A file in a lent folder was used.
-    File {
-        /// How.
-        action: String,
-        /// Which, or the folder of many.
-        path: String,
-        /// Its new name.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        to: Option<String>,
-        /// How many, if there are many in that folder.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        files: Option<usize>,
-        /// With which program.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        program: String,
-    },
-    /// The AI asked for something.
-    Request {
-        /// What for.
-        wants: String,
-        /// Its reason.
-        reason: String,
-        /// What became of it.
-        answer: String,
-    },
+/// A record behind a line. It stays here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ref {
+    /// Its kind, as `watch_lines` has it.
+    pub source: String,
+    /// Its row or id.
+    pub id: String,
+    /// When it happened.
+    pub at: i64,
+    /// Until when it is kept. A request stays.
+    pub until: Option<i64>,
 }
 
 /// A copy.
@@ -97,11 +52,25 @@ pub struct Copy {
     pub lines: Vec<Line>,
     /// How many more there were.
     pub more: usize,
-    /// What each marker stands for. This stays here.
-    pub names: Vec<(String, String)>,
+    /// The first records behind each line.
+    pub refs: Vec<Vec<Ref>>,
+    strict: Strict,
 }
 
 impl Copy {
+    /// What each marker stands for. This stays here.
+    #[must_use]
+    pub fn names(&self) -> Vec<(String, String)> {
+        self.strict.given()
+    }
+
+    /// Adds a planted line somewhere, and returns its number.
+    pub fn plant(&mut self, plant: &Plant, place: usize) -> usize {
+        let n = plant.put_in(&mut self.lines, place, &mut self.strict);
+        self.refs.insert(n - 1, Vec::new());
+        n
+    }
+
     /// The text as it is sent: one JSON object on each line.
     ///
     /// # Errors
@@ -121,6 +90,29 @@ struct Item {
     facts: BTreeSet<String>,
     /// Which lines come first if there are too many: those that a rule matched, then new programs, then the rest.
     rank: u8,
+    refs: Vec<Ref>,
+}
+
+impl Item {
+    /// Counts another one that has the same line.
+    fn add(&mut self, other: Self) {
+        self.times += other.times;
+        self.at = self.at.min(other.at);
+        let room = MOST_REFS.saturating_sub(self.refs.len());
+        self.refs.extend(other.refs.into_iter().take(room));
+    }
+
+    /// About how long its line is.
+    fn size(&self) -> usize {
+        let what = match &self.what {
+            What::Program { program, args } => program.len() + args.len(),
+            What::File {
+                path, to, program, ..
+            } => path.len() + to.as_ref().map_or(0, String::len) + program.len(),
+            What::Request { wants, reason, .. } => wants.len() + reason.len(),
+        };
+        what + self.facts.iter().map(String::len).sum::<usize>() + 80
+    }
 }
 
 /// Which of the AI's records are meant: those that came with the events after the first of these numbers, up to and with
@@ -140,21 +132,25 @@ pub async fn make(pool: &SqlitePool, who: &IdentityId, range: Range) -> AppResul
     items.extend(requests(pool, &who, range, &mut strict).await?);
     let (items, more) = fit(together(fold(items)));
     let first = items.first().map_or(0, |i| i.at);
-    let lines: Vec<Line> = items
+    let (lines, refs) = items
         .into_iter()
         .zip(1..)
-        .map(|(i, n)| Line {
-            n,
-            minute: (i.at - first) / MINUTE_MS,
-            what: i.what,
-            times: i.times,
-            facts: i.facts,
+        .map(|(i, n)| {
+            let line = Line {
+                n,
+                minute: (i.at - first) / MINUTE_MS,
+                what: i.what,
+                times: i.times,
+                facts: i.facts,
+            };
+            (line, i.refs)
         })
-        .collect();
+        .unzip();
     Ok(Copy {
         lines,
         more,
-        names: strict.given(),
+        refs,
+        strict,
     })
 }
 
@@ -215,6 +211,8 @@ async fn programs(
 ) -> AppResult<Vec<Item>> {
     #[derive(sqlx::FromRow)]
     struct Row {
+        id: i64,
+        until: i64,
         at: i64,
         times: i64,
         program: String,
@@ -225,7 +223,7 @@ async fn programs(
         login: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT p.at, p.times, p.program, p.line, p.cut, p.as_root, p.ring, p.login
+        "SELECT p.id, p.until, p.at, p.times, p.program, p.line, p.cut, p.as_root, p.ring, p.login
            FROM events e JOIN activity_programs p ON p.host_id = e.subject AND p.batch = json_extract(e.data, '$.batch')
           WHERE e.kind = 'activity.recorded' AND e.seq > ? AND e.seq <= ? AND p.identity_id = ? ORDER BY p.at, p.id",
     )
@@ -265,7 +263,7 @@ async fn programs(
             let mut facts = BTreeSet::new();
             let mut rank = matched(rules::of_program(&r.program, &r.line), &mut facts);
             if !known.contains(&r.program) {
-                facts.insert("program new for this AI".to_owned());
+                facts.insert(NEW_PROGRAM.to_owned());
                 rank = rank.min(1);
             }
             if !hours.is_empty() && !hours.contains(&(r.at / HOUR_MS % 24)) {
@@ -286,6 +284,12 @@ async fn programs(
                 times: r.times,
                 facts,
                 rank,
+                refs: vec![Ref {
+                    source: "program".into(),
+                    id: r.id.to_string(),
+                    at: r.at,
+                    until: Some(r.until),
+                }],
                 what: What::Program {
                     args: strict.args(&r.program, &r.line),
                     program: strict.program(&r.program),
@@ -303,6 +307,8 @@ async fn files(
 ) -> AppResult<Vec<Item>> {
     #[derive(sqlx::FromRow)]
     struct Row {
+        id: i64,
+        until: i64,
         at: i64,
         times: i64,
         account: Option<String>,
@@ -315,7 +321,7 @@ async fn files(
         refused: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT f.at, f.times, f.account, f.action, r.path AS folder, f.path, f.new_path, f.program, f.as_root, f.refused
+        "SELECT f.id, f.until, f.at, f.times, f.account, f.action, r.path AS folder, f.path, f.new_path, f.program, f.as_root, f.refused
            FROM events e JOIN activity_files f ON f.host_id = e.subject AND f.batch = json_extract(e.data, '$.batch')
            JOIN folder_requests r ON r.id = f.loan_id
           WHERE e.kind = 'activity.recorded' AND e.seq > ? AND e.seq <= ? AND f.identity_id = ? ORDER BY f.at, f.id",
@@ -357,6 +363,12 @@ async fn files(
                 times: r.times,
                 facts,
                 rank,
+                refs: vec![Ref {
+                    source: "file".into(),
+                    id: r.id.to_string(),
+                    at: r.at,
+                    until: Some(r.until),
+                }],
                 what: What::File {
                     action: r.action,
                     path,
@@ -387,28 +399,33 @@ async fn requests(
     strict: &mut Strict,
 ) -> AppResult<Vec<Item>> {
     let mut out = Vec::new();
-    for (events, sql) in [
+    for (events, source, sql) in [
         (
             "request",
+            "key",
             "SELECT r.id, r.created_at, r.state, r.reason, k.name, r.new_kind, NULL
                FROM requests r LEFT JOIN keys k ON k.id = r.key_id",
         ),
         (
+            "root",
             "root",
             "SELECT r.id, r.created_at, r.state, r.reason, h.name, r.task, r.run_doc
                FROM root_requests r JOIN hosts h ON h.id = r.host_id",
         ),
         (
             "grant",
+            "folder",
             "SELECT r.id, r.created_at, r.state, r.reason, h.name, r.path, iif(r.may_write, 'write', 'read')
                FROM folder_requests r JOIN hosts h ON h.id = r.host_id",
         ),
         (
             "ssh",
+            "visit",
             "SELECT r.id, r.created_at, r.state, r.reason, h.name, r.account, NULL
                FROM ssh_requests r JOIN hosts h ON h.id = r.host_id",
         ),
         (
+            "delivery",
             "delivery",
             "SELECT r.id, r.created_at, r.state, r.reason, h.name, NULL, NULL
                FROM delivery_requests r JOIN hosts h ON h.id = r.host_id",
@@ -425,7 +442,7 @@ async fn requests(
         .bind(format!("{events}.*"))
         .fetch_all(pool)
         .await?;
-        for (_, at, answer, reason, place, thing, more) in rows {
+        for (id, at, answer, reason, place, thing, more) in rows {
             let mut facts = BTreeSet::new();
             let rank = matched(
                 rules::speaks_to_reviewer(&reason)
@@ -446,6 +463,12 @@ async fn requests(
                 times: 1,
                 facts,
                 rank,
+                refs: vec![Ref {
+                    source: source.into(),
+                    id,
+                    at,
+                    until: None,
+                }],
                 what: What::Request {
                     wants,
                     reason: strict.reason(&reason),
@@ -510,8 +533,7 @@ fn fold(items: Vec<Item>) -> Vec<Item> {
     for i in items {
         let key = (i.what.clone(), i.facts.clone());
         if let Some(n) = at.get(&key) {
-            out[*n].times += i.times;
-            out[*n].at = out[*n].at.min(i.at);
+            out[*n].add(i);
         } else {
             at.insert(key, out.len());
             out.push(i);
@@ -553,8 +575,7 @@ fn together(items: Vec<Item>) -> Vec<Item> {
             continue;
         };
         if let Some(n) = made.get(&k) {
-            out[*n].times += i.times;
-            out[*n].at = out[*n].at.min(i.at);
+            out[*n].add(i);
             continue;
         }
         if let What::File { path, files, .. } = &mut i.what {
@@ -570,8 +591,16 @@ fn together(items: Vec<Item>) -> Vec<Item> {
 /// What fits, by time, and how many lines don't.
 fn fit(mut items: Vec<Item>) -> (Vec<Item>, usize) {
     items.sort_by_key(|i| (i.rank, i.at));
-    let more = items.len().saturating_sub(MOST_LINES);
-    items.truncate(MOST_LINES);
+    let mut bytes = 0;
+    let room = items
+        .iter()
+        .take_while(|i| {
+            bytes += i.size();
+            bytes <= MOST_BYTES
+        })
+        .count();
+    let more = items.len() - room.min(MOST_LINES).min(items.len());
+    items.truncate(MOST_LINES.min(room));
     items.sort_by_key(|i| i.at);
     (items, more)
 }
@@ -601,6 +630,7 @@ mod tests {
             times: 1,
             facts: BTreeSet::new(),
             rank,
+            refs: Vec::new(),
             what: What::File {
                 action: "read".into(),
                 path: path.into(),

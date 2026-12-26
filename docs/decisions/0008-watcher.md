@@ -5,7 +5,8 @@
 - For 0.2.0-beta.4, by the owner's decision of 2026-12-26. It builds on recording (decision 0005) and runs beside
   Keyholder as the broker does (0002).
 - Decided by the owner, 2026-12-25: the Watcher only warns, and its model is an outside AI service that the owner
-  connects, used for security only.
+  connects, used for security only. 2026-12-26: through an API or a local Claude Code, and without measuring a model
+  first.
 
 ## Context
 
@@ -141,11 +142,13 @@ token, for the same reasons as the broker.
 
 - **The channel** is a Unix socket in a volume that only `kh-server` and `kh-watcher` mount. Each end checks the
   other's user id, as in decision 0002. The broker can't reach it.
-- **Connecting a service** is done on a settings page and needs a passkey (`watch.connect`). The terms name the
+- **Connecting a service** is done on the page `/watcher` and needs a passkey (`watch.connect`). The terms name the
   service's host and the model. The page says that records in the stricter form go there, and that the service keeps
   them by its own terms. Every alert channel is told.
 - **Another host, model or key** is a new `watch.connect`, with the same passkey, terms and alerts. Changing the host is
   how records could be led elsewhere, so there is no lighter way to do it.
+- **From the connection on.** What was recorded before a service was connected is never sent.
+- **If the watcher loses its key**, for example with its volume, the page says so and every alert channel is told.
 - **The service's key** is typed into that page and handed over the socket once. `kh-watcher` keeps it in its own
   volume. Keyholder never stores it, logs it, or puts it in an event, and no page shows it again. It isn't one of the
   keys that can be lent, and no agent route knows about it.
@@ -155,8 +158,32 @@ token, for the same reasons as the broker.
   stolen session must not turn the Watcher off, and every alert channel is told. Stopping the service in compose works
   without Keyholder.
 
-`kh-watcher` gets a small adapter for each request format it supports: the Anthropic Messages API, and chat completions
-as OpenAI has them, which many other services take too. The test set decides which models the documentation recommends.
+**Three ways to connect**, by the owner's wish of 2026-12-26 ("apis, claude code locally, and more"). Each is a small
+adapter, so another can be added without touching the rest:
+
+| Way | Key or login | Limits of its own |
+| --- | --- | --- |
+| The Anthropic Messages API | a key, kept by `kh-watcher` | `https` to one host, no redirects, no tools in the request |
+| Chat completions as OpenAI has them, which many services and local model servers take | the same | the same. Addresses of the machine itself and link-local ones are refused |
+| Claude Code on the same server | its own login, made by the owner in the container | see below |
+
+Connecting tries the service first, with made-up lines and a planted one. Nothing is saved if that fails.
+
+**Claude Code** is made to act, and here it may only read:
+
+- It is started once for each review, with `--tools ""`, no MCP servers, no settings, no saved session, an emptied
+  environment and an empty folder. The lines go in on its standard input.
+- The first thing it says is what it gave the model. If that isn't an empty list of tools and of servers, or a tool is
+  used all the same, it is stopped, the review fails, and the page says why.
+- Those are switches of a program that isn't ours. What holds if they fail is the container: its own user, no
+  privileges, a read-only disk, and neither Keyholder's port, the vault nor anyone's files in reach.
+- Keyholder never asks for, reads or passes on the login. Anthropic's terms don't allow a product to collect it, and it
+  could do more than one key. The owner signs in with Anthropic's own program. Disconnecting therefore doesn't delete
+  it, and the documentation says how to.
+- Our image doesn't contain Claude Code. The owner builds one from `deploy/claude-code/`, which gets it from Anthropic
+  and checks the signing key.
+- Claude Code adds some facts to a request by itself: the date, its folder, the kernel's version and an id of its own.
+  The page of what was sent says so, since it can't show them.
 
 ## What the owner sees
 
@@ -191,13 +218,14 @@ It is in the repository and all made up. No owner's records go into it.
 
 The rules and the making of the copy are tested on every pull request. The no-leak suite gets marker values in
 arguments, reasons, file contents and the vault, and fails if one shows up in a copy. A model is tested by hand, since
-that needs a key and costs money. The documentation gives for each tested model: planted lines caught, bad cases
-caught, tries that fooled it, and false alarms for each day of normal work.
+that needs a key and costs money: planted lines caught, bad cases caught, tries that fooled it, and false alarms on
+normal work.
 
-**The AI review ships only when** the third security audit has closed every finding about secrets in arguments, and at
-least one model was measured to catch 95 of 100 planted lines, with and without text that tries to fool it. This is
-counted for each kind of planted line, and every kind has to reach it, so that a good average can't hide a kind that is
-missed. The results are in the documentation before 0.2.0-beta.4 is released.
+**No model was measured before 0.2.0-beta.4.** The plan was to ship the AI review only once a model had caught 95 of 100
+planted lines of every kind, with and without text that tries to fool it. The owner decided on 2026-12-26 to ship it
+without that run. So the page, the release notes and the documentation say that nobody knows how much it catches, and
+recommend no model. `keyholder-watcher measure` makes the run with the owner's own service. It counts for each kind of
+planted line, so that a good average can't hide a kind that is missed.
 
 ## What a break-in gives
 
@@ -226,7 +254,8 @@ missed. The results are in the documentation before 0.2.0-beta.4 is released.
 
 ## Not tried yet
 
-Steps 1 to 3 are built. No model was measured. The rules' numbers, 2,000 lines, the hourly pace and 95 of 100 are starting points.
+No model was measured, and Claude Code was run only against a stand-in for Anthropic's service. The rules' numbers,
+2,000 lines and the hourly pace are starting points.
 
 ## Alternatives
 
@@ -255,6 +284,6 @@ The first:
 
 The second:
 
-4. `kh-watcher`, its socket, the settings page, and the service's key.
+4. `kh-watcher`, its socket, the page `/watcher`, and the service's key.
 5. Reviews, the planted line, the checks of the answer, and the page of what was sent.
-6. The run of the test set against models, and its results in the documentation.
+6. The run of the test set against a model, as a command that the owner can use (`measure`).

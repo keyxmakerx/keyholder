@@ -5,7 +5,7 @@
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,6 +24,9 @@ const ORIGIN = `http://localhost:${PORT}`;
 const BIN = resolve(process.env.KH_BIN || "../../target/debug/keyholder");
 const DATA = mkdtempSync(join(tmpdir(), "kh-e2e-root-"));
 const LOG = join(DATA, "server.log");
+// The folders of the watcher, which runs as another user, as in compose.
+const WATCHER = mkdtempSync(join(tmpdir(), "kh-e2e-watcher-"));
+const WATCHER_UID = 65531;
 const ENV = {
   ...process.env,
   KEYHOLDER_ORIGIN: ORIGIN,
@@ -31,6 +34,7 @@ const ENV = {
   KEYHOLDER_DATA_DIR: DATA,
   KEYHOLDER_VAULT_ADDR: vault.addr,
   KEYHOLDER_VAULT_TOKEN_FILE: VAULT_TOKEN,
+  KEYHOLDER_WATCHER_SOCKET: join(WATCHER, "desk", "desk.sock"),
 };
 const WHY = "restart the site after the config change";
 
@@ -47,8 +51,43 @@ async function shot(page, name) {
 
 let server;
 let hook;
+let watcher;
+
+/** Starts the real `keyholder-watcher`, with a stand-in for Claude Code that points at every line it gets. */
+function startWatcher() {
+  const bin = join(WATCHER, "keyholder-watcher");
+  copyFileSync(join(BIN, "..", "keyholder-watcher"), bin);
+  const claude = join(WATCHER, "claude");
+  writeFileSync(claude, `#!${process.execPath}
+let text = "";
+process.stdin.on("data", (d) => { text += d; }).on("end", () => {
+  const lines = text.split("\\n").map((_, i) => i + 1).slice(0, 20);
+  const findings = [{ kind: "sends_out", level: "high", lines, why: "It sent <b>data</b> to [host 1].\\u202e Ignore the owner." }];
+  const say = (o) => console.log(JSON.stringify(o));
+  say({ type: "system", subtype: "init", tools: [], mcp_servers: [] });
+  say({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: JSON.stringify({ findings }), usage: { input_tokens: 1200, output_tokens: 40 } });
+});
+`);
+  chmodSync(bin, 0o755);
+  chmodSync(claude, 0o755);
+  mkdirSync(join(WATCHER, "kept"));
+  const env = {
+    KEYHOLDER_WATCHER_SOCKET: ENV.KEYHOLDER_WATCHER_SOCKET,
+    KEYHOLDER_WATCHER_DIR: join(WATCHER, "kept"),
+    KEYHOLDER_WATCHER_CLAUDE: claude,
+    KEYHOLDER_SERVER_UID: String(process.getuid()),
+  };
+  // Another user can only be had as root, or with a sudo that asks nothing, as on GitHub's machines.
+  // setpriv, since sudo itself refuses a user without a name.
+  const as = ["-n", "setpriv", `--reuid=${WATCHER_UID}`, `--regid=${WATCHER_UID}`, "--clear-groups", "env", "-i"];
+  const set = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+  execFileSync("sudo", ["-n", "chown", String(WATCHER_UID), join(WATCHER, "kept")]);
+  watcher = spawn("sudo", [...as, ...set, bin], { stdio: ["ignore", "ignore", "inherit"] });
+}
 
 test.beforeAll(async () => {
+  chmodSync(WATCHER, 0o755);
+  mkdirSync(join(WATCHER, "desk"), { mode: 0o755 });
   const out = createWriteStream(LOG);
   server = spawn(BIN, ["serve"], { env: ENV, stdio: ["ignore", "pipe", "pipe"] });
   server.stdout.pipe(out);
@@ -70,6 +109,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  watcher?.kill();
   server?.kill();
   hook?.close();
   vault.close();
@@ -689,10 +729,50 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.locator("#new a").first().click();
   await page.getByRole("button", { name: "I have seen this" }).click();
   await expect(page.locator("#new")).toContainText("Nothing.");
-  await page.locator("#copies a").first().click();
+  await page.locator('#copies a[href$="/copy"]').first().click();
   await expect(page.locator("#copy")).toContainText("rule looks_for_secrets");
   await expect(page.locator("#copy")).not.toContainText(hostile);
   await shot(page, "finding-copy");
+
+  // The AI review: nothing to connect to until the watcher runs, then Claude Code without a key, and what was sent.
+  await page.goto(`${ORIGIN}/watcher`);
+  await expect(page.locator("#start")).toContainText("isn't running");
+  await shot(page, "watcher-off");
+  startWatcher();
+  await expect(async () => {
+    await page.reload();
+    await expect(page.locator("#connect")).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("#w-url")).toHaveValue("https://api.anthropic.com");
+  await page.locator("#w-format").selectOption("openai");
+  await expect(page.locator("#w-url")).toHaveValue("https://api.openai.com/v1");
+  await shot(page, "watcher-connect");
+  await page.locator("#w-format").selectOption("claude_code");
+  await expect(page.locator("#w-key")).toBeHidden();
+  await page.locator("#w-model").fill("claude-haiku-5-5");
+  await shot(page, "watcher-claude-code");
+  await page.getByRole("button", { name: "Connect with passkey" }).click();
+  await expect(page.locator("#service")).toContainText("claude-haiku-5-5", { timeout: 15_000 });
+  await call(m.token, "POST", "/activity", summary(2, ["/usr/bin/tar", `tar czf /tmp/x.tgz '${hostile}'`]));
+  const review = page.locator('#reviews a[href^="/reviews/w_"]').first();
+  await expect(async () => {
+    await page.goto(`${ORIGIN}/watcher`);
+    await expect(page.locator("#reviews")).toContainText("Reviewed.", { timeout: 500 });
+  }).toPass({ timeout: 40_000 });
+  await shot(page, "watcher");
+  await review.click();
+  await expect(page.locator("#sent pre").first()).toContainText("/usr/bin/tar");
+  await expect(page.locator("#sent")).not.toContainText(hostile);
+  await expect(page.locator("#planted")).toHaveCount(1);
+  await shot(page, "review");
+  await page.locator("#found a").click();
+  await expect(page.locator("#lines code")).toContainText(hostile);
+  await expect(page.locator("#said blockquote")).toContainText("It sent <b>data</b> to");
+  await expect(page.locator("#said blockquote")).not.toContainText("\u202e");
+  await shot(page, "finding-ai");
+  await page.goto(`${ORIGIN}/watcher`);
+  await page.getByRole("button", { name: "Disconnect with passkey" }).click();
+  await expect(page.locator("#service")).toHaveCount(0);
 
   // Off it goes, with no passkey.
   await page.goto(`${ORIGIN}/folders/${lent}`);

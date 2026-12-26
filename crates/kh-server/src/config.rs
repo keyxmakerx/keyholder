@@ -38,6 +38,17 @@ pub struct Config {
     pub clients_file: Option<PathBuf>,
     /// The HTTP broker, when `KEYHOLDER_BROKER_ORIGIN` is set.
     pub broker: Option<BrokerConfig>,
+    /// The AI review, when `KEYHOLDER_WATCHER_SOCKET` is set. Nothing is reviewed until an owner connects a service.
+    pub watcher: Option<WatcherConfig>,
+}
+
+/// How the server and `kh-watcher` find each other.
+#[derive(Clone, Debug)]
+pub struct WatcherConfig {
+    /// `KEYHOLDER_WATCHER_SOCKET`: the socket the server makes for it.
+    pub socket: PathBuf,
+    /// `KEYHOLDER_WATCHER_UID`: the user it runs as. Nobody else may use the socket.
+    pub uid: u32,
 }
 
 /// How the server and the broker find each other.
@@ -90,6 +101,7 @@ impl Config {
         cfg.audit_file = env_path("KEYHOLDER_VAULT_AUDIT_FILE");
         cfg.snapshots = snapshots_from_env(cfg.vault.as_ref(), secrets.as_deref())?;
         cfg.broker = broker_from_env(&cfg.origin)?;
+        cfg.watcher = watcher_from_env(cfg.broker.as_ref())?;
         cfg.clients_file = std::env::var("KEYHOLDER_CLIENTS_FILE")
             .ok()
             .filter(|s| !s.is_empty())
@@ -125,6 +137,7 @@ impl Config {
             trusted_proxies: Vec::new(),
             clients_file: None,
             broker: None,
+            watcher: None,
         })
     }
 
@@ -298,6 +311,23 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+}
+
+/// The watcher's settings: `KEYHOLDER_WATCHER_SOCKET` turns it on.
+fn watcher_from_env(broker: Option<&BrokerConfig>) -> anyhow::Result<Option<WatcherConfig>> {
+    let Some(socket) = env_path("KEYHOLDER_WATCHER_SOCKET") else {
+        return Ok(None);
+    };
+    let uid = match std::env::var("KEYHOLDER_WATCHER_UID") {
+        Ok(v) if !v.is_empty() => v
+            .parse()
+            .context("KEYHOLDER_WATCHER_UID must be a user id")?,
+        _ => 65531,
+    };
+    if uid == rustix::process::geteuid().as_raw() || broker.is_some_and(|b| b.uid == uid) {
+        bail!("kh-watcher must run as another user than Keyholder and its broker, not as {uid}");
+    }
+    Ok(Some(WatcherConfig { socket, uid }))
 }
 
 /// The broker's settings: `KEYHOLDER_BROKER_ORIGIN` turns it on.

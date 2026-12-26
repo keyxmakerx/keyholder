@@ -60,6 +60,9 @@ crate.
 - Covered: deliveries (`tests/delivery.rs`): a marker is delivered through the real broker and server, and with its loan
   open every operation in the contract and both of the broker's routes are tried with the AI's token. No answer, log line,
   row or file may hold the marker, and no answer to the AI may name the loan.
+- Covered: `kh-watcher` (`tests/watch.rs`): the real watcher and server, with a stand-in for the AI service. Markers stand
+  in what an AI ran, in its reasons, in the vault and in the service's own key. What the service gets, the pages, the
+  events, the log lines and `/data` are searched. The service's key is only in the watcher's own folder.
 - Covered: `kh-cli` (`tests/kh_cli.rs`): `kh` holds no value, only its own token, which its errors and the `Debug`
   output of its client do not show.
 - Covered: `kh-hostd` and `kh-hostd-net` (`tests/root_helper.rs`, run as root by `scripts/test-root.sh`): the real

@@ -684,10 +684,10 @@ const ENDS: &[&str] = &[
     "bak", "bin", "c", "cfg", "conf", "cpp", "crt", "css", "csv", "db", "deb", "diff", "env",
     "example", "exe", "gif", "go", "gz", "h", "hpp", "html", "ico", "ini", "ipynb", "jar", "java",
     "jpeg", "jpg", "js", "json", "jsonl", "jsx", "key", "kt", "lock", "log", "lua", "md", "mjs",
-    "mts", "o", "patch", "pdf", "pem", "php", "pid", "png", "proto", "py", "pyc", "rb", "rlib",
-    "rpm", "rs", "sample", "scss", "service", "sh", "so", "sock", "socket", "sql", "sqlite", "svg",
-    "swift", "tar", "template", "tf", "tgz", "timer", "tmp", "toml", "ts", "tsx", "txt", "wasm",
-    "xml", "xz", "yaml", "yml", "zip", "zst",
+    "mts", "o", "patch", "pcap", "pdf", "pem", "php", "pid", "png", "proto", "py", "pyc", "rb",
+    "rlib", "rpm", "rs", "sample", "scss", "service", "sh", "so", "sock", "socket", "sql",
+    "sqlite", "svg", "swift", "tar", "template", "tf", "tgz", "timer", "tmp", "toml", "ts", "tsx",
+    "txt", "wasm", "xml", "xz", "yaml", "yml", "zip", "zst",
 ];
 
 fn has_known_end(w: &str) -> bool {

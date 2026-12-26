@@ -1,0 +1,20 @@
+# Puts Claude Code into the watcher's container. Use it together with the main file:
+#   docker compose -f deploy/compose.yaml -f deploy/claude-code/compose.yaml --profile app --profile watcher up -d
+# See "The AI review" in deploy/README.md.
+
+services:
+  watcher:
+    image: keyholder-watcher-claude-code:local
+    build:
+      context: ./claude-code # paths here start at deploy/, where the main file is
+      args:
+        # The same image as in the main file. For a release, its digest.
+        KEYHOLDER: ${KEYHOLDER_IMAGE:-keyholder:local}
+    volumes:
+      # Claude Code's own login, which only you make and remove. No other service mounts it.
+      - kh-watcher-claude:/claude
+    tmpfs:
+      - /tmp:mode=1777,size=64m # an empty folder for each review
+
+volumes:
+  kh-watcher-claude:

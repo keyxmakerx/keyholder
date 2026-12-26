@@ -447,6 +447,62 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  if (page === "watcher") {
+    const form = $("connect");
+    if (form) {
+      const format = $("w-format");
+      const url = $("w-url");
+      const usual = [...format.options].map((o) => o.dataset.url);
+      // An address that the person gave stays. Claude Code has its own address and its own login.
+      const local = () => format.value === "claude_code";
+      const fields = () => {
+        $("w-claude-code").hidden = !local();
+        for (const id of ["w-url", "w-key"]) {
+          $(`${id}-field`).hidden = local();
+          $(id).disabled = local();
+        }
+      };
+      fields();
+      format.addEventListener("change", fields);
+      format.addEventListener("change", () => { if (url.value === "" || usual.includes(url.value)) url.value = usual[format.selectedIndex]; });
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        KH.clearError();
+        const btn = $("connect-btn");
+        busy(btn, true);
+        $("connect-wait").hidden = false;
+        try {
+          const input = {
+            format: format.value, url: url.value, model: $("w-model").value,
+            reviews_a_day: Number($("w-reviews").value), tokens_a_day: Number($("w-tokens").value),
+          };
+          const r = await stepUp("watch.connect", null, input, { value: local() ? undefined : $("w-key").value, box: "connect-terms", list: "connect-terms-list" });
+          $("w-key").value = "";
+          window.location.assign(r.next);
+        } catch (e) {
+          KH.showError(e);
+        } finally {
+          busy(btn, false);
+          $("connect-wait").hidden = true;
+        }
+      });
+    }
+    const off = $("disconnect-btn");
+    if (off) {
+      off.addEventListener("click", async () => {
+        KH.clearError();
+        busy(off, true);
+        try {
+          const r = await stepUp("watch.disconnect", null, {}, { box: "disconnect-terms", list: "disconnect-terms-list" });
+          window.location.assign(r.next);
+        } catch (e) {
+          KH.showError(e);
+          busy(off, false);
+        }
+      });
+    }
+  }
+
   if (page === "key-replace") {
     const form = $("replace");
     if (form) {

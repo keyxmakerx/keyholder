@@ -25,6 +25,7 @@ kh-seal = { version = "0.2.0-beta.3", path = "../kh-seal" }
 kh-server = { version = "0.2.0-beta.3", path = "../kh-server" }
 kh-store = { version = "0.2.0-beta.3", path = "../kh-store" }
 kh-vault = { version = "0.2.0-beta.3", path = "../kh-vault" }
+kh-watcher = { version = "0.2.0-beta.3", path = "../kh-watcher" }
 kh-testkit = { version = "0.2.0-beta.3", path = "../kh-testkit" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }

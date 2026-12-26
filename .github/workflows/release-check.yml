@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/release*.yml"
       - "deploy/Dockerfile"
+      - "deploy/claude-code/**"
       - "deploy/kh-hostd/**"
       - "scripts/release/**"
       - "scripts/test-install.sh"
@@ -55,8 +56,8 @@ jobs:
         run: |
           mkdir -p image/linux/amd64 image/linux/arm64
           # One build stands in for both architectures; this checks the Dockerfile, not arm64 code.
-          cp out/x86_64/keyholder{,-broker} image/linux/amd64/
-          cp out/x86_64/keyholder{,-broker} image/linux/arm64/
+          cp out/x86_64/keyholder{,-broker,-watcher} image/linux/amd64/
+          cp out/x86_64/keyholder{,-broker,-watcher} image/linux/arm64/
           cp assets/clients.json image/clients.json
           docker buildx build -f deploy/Dockerfile --platform linux/amd64 --load -t keyholder:check image
       - name: The image runs as non-root on a read-only filesystem
@@ -66,10 +67,13 @@ jobs:
           id=$(docker create keyholder:check)
           docker export "$id" | tar -tvf - > image-files.txt
           docker rm "$id" > /dev/null
-          for d in data snapshots run/keyholder-secrets run/keyholder-broker; do
+          for d in data snapshots run/keyholder-secrets run/keyholder-broker run/keyholder-watcher; do
             grep -Eq "^d[rwx-]{9} 65532/65532 .* $d/\$" image-files.txt \
               || { echo "::error::/$d in the image is not owned by 65532"; grep " $d/\$" image-files.txt; exit 1; }
           done
+          # The AI service's key goes here, and only the watcher may read it.
+          grep -Eq "^drwx------ 65531/65531 .* watcher/\$" image-files.txt \
+            || { echo "::error::/watcher in the image is not the watcher's alone"; grep " watcher/\$" image-files.txt; exit 1; }
           docker run --rm --read-only --cap-drop ALL --network none keyholder:check --version | grep -q '^keyholder '
       - name: The image starts and serves, reading clients.json and writing /data
         run: |
@@ -129,3 +133,34 @@ jobs:
           done
           ask | grep -Eq '"(lending_halted|unauthorized)"' || { docker logs kh-server; docker logs kh-broker; exit 1; }
           docker rm -f kh-server kh-broker && docker volume rm kh-check-broker
+      - name: The watcher in the same image reaches the server over their socket
+        run: |
+          # As in compose: two users and one volume. It asks for work at once, and says so if it can't.
+          docker run -d --name kh-server --read-only --cap-drop ALL \
+            -e KEYHOLDER_ORIGIN=http://localhost:8080 -e KEYHOLDER_WATCHER_SOCKET=/run/keyholder-watcher/desk.sock \
+            -e KEYHOLDER_VAULT_ADDR=http://127.0.0.1:9 -e KEYHOLDER_VAULT_TOKEN_FILE=/run/secrets/vault_token \
+            -v "$PWD/secrets/vault_token:/run/secrets/vault_token:ro" -v kh-check-watcher:/run/keyholder-watcher \
+            keyholder:check
+          for _ in $(seq 30); do
+            docker logs kh-server 2>&1 | grep -q 'listening for kh-watcher' && break
+            sleep 1
+          done
+          watcher() {
+            docker run -d --name kh-watcher --read-only --cap-drop ALL --user "$1" --tmpfs /tmp \
+              -v kh-check-watcher:/run/keyholder-watcher:ro \
+              --entrypoint /usr/local/bin/keyholder-watcher "$2"
+            sleep 5
+            docker logs kh-watcher 2>&1 | tee watcher.log
+            docker rm -f -v kh-watcher > /dev/null
+            grep -q started watcher.log
+          }
+          watcher 65531:65531 keyholder:check
+          if grep 'could not ask for work' watcher.log; then exit 1; fi
+          # Another user is turned away, so the check above says something.
+          watcher 65533:65533 keyholder:check || true
+          grep -q 'could not ask for work\|Permission denied' watcher.log
+          docker build --build-arg KEYHOLDER=keyholder:check -t kh-claude-code:check deploy/claude-code
+          docker run --rm --read-only --cap-drop ALL --tmpfs /tmp --entrypoint claude kh-claude-code:check --version
+          watcher 65531:65531 kh-claude-code:check
+          if grep 'could not ask for work' watcher.log; then exit 1; fi
+          docker rm -f kh-server

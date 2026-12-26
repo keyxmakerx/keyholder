@@ -1961,6 +1961,7 @@ dependencies = [
  "kh-store",
  "kh-testkit",
  "kh-vault",
+ "kh-watcher",
  "rcgen",
  "reqwest",
  "rustix",
@@ -2025,6 +2026,7 @@ dependencies = [
  "kh-store",
  "kh-testkit",
  "kh-vault",
+ "kh-watcher",
  "p256",
  "rand 0.9.5",
  "reqwest",
@@ -2077,11 +2079,13 @@ dependencies = [
  "kh-lend",
  "kh-proof",
  "p256",
+ "rcgen",
  "reqwest",
  "serde_cbor_2",
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-rustls",
  "url",
 ]
 
@@ -2103,6 +2107,27 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "kh-watcher"
+version = "0.2.0-beta.3"
+dependencies = [
+ "anyhow",
+ "kh-core",
+ "kh-testkit",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "url",
  "zeroize",
 ]

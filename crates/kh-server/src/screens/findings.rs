@@ -9,10 +9,12 @@ use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use kh_core::id::{FindingId, IdentityId};
 use kh_core::root::shown::shown;
+use kh_core::watch::review::Concern;
 use kh_core::watch::{Level, Rule};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
+use super::watcher::{self, Reviewed};
 use super::{chrome, fmt, person_or_redirect, query};
 use crate::auth::people;
 use crate::auth::routes::require_person;
@@ -39,10 +41,13 @@ struct Row {
     last_at: i64,
     times: i64,
     seen_at: Option<i64>,
+    by_ai: bool,
+    review_id: Option<String>,
+    said: Option<String>,
 }
 
 const SELECT: &str = "SELECT f.id, f.identity_id, i.name, f.kind, f.level, f.found_at, f.first_at, f.last_at, f.times,
-        f.seen_at
+        f.seen_at, f.found_by = 'ai' AS by_ai, f.review_id, f.said
    FROM watch_findings f LEFT JOIN identities i ON i.id = f.identity_id";
 
 /// One finding in a list.
@@ -74,12 +79,30 @@ fn words(kind: &str) -> &'static str {
     Rule::parse(kind).map_or("did something unusual", Rule::words)
 }
 
+impl Row {
+    fn words(&self) -> &'static str {
+        if self.by_ai {
+            Concern::parse(&self.kind).map_or("did something odd", Concern::words)
+        } else {
+            words(&self.kind)
+        }
+    }
+
+    fn about(&self) -> &'static str {
+        if self.by_ai {
+            "The AI review says so. It read a copy of the record in which names and values are replaced, and it can be wrong."
+        } else {
+            Rule::parse(&self.kind).map_or("", Rule::about)
+        }
+    }
+}
+
 impl FindingLine {
     fn new(r: &Row, now: i64) -> Self {
         Self {
             id: r.id.clone(),
             who: who(r.name.as_deref()),
-            what: words(&r.kind),
+            what: r.words(),
             level: level_word(&r.level),
             high: Level::parse(&r.level) == Some(Level::High),
             when: fmt::ago(r.last_at, now),
@@ -121,7 +144,12 @@ pub async fn of(
     Ok(rows
         .into_iter()
         .map(|r| {
-            let line = format!("Keyholder noticed: it {}", words(&r.kind));
+            let who = if r.by_ai {
+                "The AI review says"
+            } else {
+                "Keyholder noticed"
+            };
+            let line = format!("{who}: it {}", r.words());
             (r.found_at, r.id, line)
         })
         .collect())
@@ -137,6 +165,38 @@ struct Expected {
     until: String,
 }
 
+/// What one AI did in the last day, in numbers.
+#[derive(Debug, sqlx::FromRow)]
+struct Day {
+    id: String,
+    name: String,
+    programs: i64,
+    files: i64,
+    requests: i64,
+    findings: i64,
+}
+
+async fn day(pool: &SqlitePool, now: i64) -> AppResult<Vec<Day>> {
+    Ok(sqlx::query_as(
+        "SELECT i.id, i.name,
+                (SELECT coalesce(sum(p.times), 0) FROM activity_programs p WHERE p.identity_id = i.id AND p.at > ?1)
+                    AS programs,
+                (SELECT coalesce(sum(f.times), 0) FROM activity_files f JOIN folder_requests l ON l.id = f.loan_id
+                  WHERE l.identity_id = i.id AND f.at > ?1) AS files,
+                (SELECT count(*) FROM requests r WHERE r.identity_id = i.id AND r.created_at > ?1)
+              + (SELECT count(*) FROM root_requests r WHERE r.identity_id = i.id AND r.created_at > ?1)
+              + (SELECT count(*) FROM folder_requests r WHERE r.identity_id = i.id AND r.created_at > ?1)
+              + (SELECT count(*) FROM ssh_requests r WHERE r.identity_id = i.id AND r.created_at > ?1)
+              + (SELECT count(*) FROM delivery_requests r WHERE r.identity_id = i.id AND r.created_at > ?1) AS requests,
+                (SELECT count(*) FROM watch_findings w WHERE w.identity_id = i.id AND w.found_at > ?1) AS findings
+           FROM identities i WHERE i.id <> ?2 ORDER BY i.name",
+    )
+    .bind(now - DAY_MS)
+    .bind(kh_store::DELIVERIES_IDENTITY)
+    .fetch_all(pool)
+    .await?)
+}
+
 #[derive(Template)]
 #[template(path = "findings.html")]
 struct ListPage {
@@ -146,7 +206,9 @@ struct ListPage {
     older: Option<String>,
     first: bool,
     expected: Vec<Expected>,
-    ais: Vec<(String, String)>,
+    day: Vec<Day>,
+    /// How far the AI review is. Empty without one.
+    reviewed: Vec<Reviewed>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -207,10 +269,8 @@ pub async fn list(
                 until: fmt::date(until, app.cfg.utc_offset_minutes),
             })
             .collect(),
-        ais: sqlx::query_as("SELECT id, name FROM identities WHERE id <> ? ORDER BY name")
-            .bind(kh_store::DELIVERIES_IDENTITY)
-            .fetch_all(pool)
-            .await?,
+        day: day(pool, now).await?,
+        reviewed: watcher::reviewed(pool, app.cfg.utc_offset_minutes).await?,
     })
 }
 
@@ -241,6 +301,8 @@ struct ShowPage {
     times: i64,
     lines: Vec<Pointed>,
     more: bool,
+    /// The review that found it, and what the model wrote about it.
+    review: Option<(String, String)>,
     seen: Option<String>,
     /// It grew while the person looked at it.
     grew: bool,
@@ -281,17 +343,25 @@ pub async fn show(
     let owner = people::get(pool, &person)
         .await?
         .is_some_and(|p| p.role == "owner");
-    if r.identity_id.is_none() || !owner {
+    // A rule can be told what is normal. A model can't.
+    if r.identity_id.is_none() || !owner || r.by_ai {
         programs.clear();
     }
     let when = |at| format!("{} {}", fmt::date(at, offset), fmt::clock(at, offset));
     let who = who(r.name.as_deref());
+    let review = match &r.review_id {
+        Some(review) => {
+            let said = said(pool, review, r.said.as_deref().unwrap_or_default()).await?;
+            Some((review.clone(), said))
+        }
+        None => None,
+    };
     page(&ShowPage {
-        c: chrome(&app, format!("{who} {}", words(&r.kind)), "finding", &s).await?,
-        ai: r.identity_id.map(|i| format!("/identities/{i}")),
+        c: chrome(&app, format!("{who} {}", r.words()), "finding", &s).await?,
+        ai: r.identity_id.as_ref().map(|i| format!("/identities/{i}")),
         who,
-        what: words(&r.kind),
-        about: Rule::parse(&r.kind).map_or("", Rule::about),
+        what: r.words(),
+        about: r.about(),
         level: level_word(&r.level),
         high: Level::parse(&r.level) == Some(Level::High),
         first: when(r.first_at),
@@ -299,11 +369,27 @@ pub async fn show(
         times: r.times,
         more: usize::try_from(r.times).unwrap_or(0) > lines.len() && !lines.is_empty(),
         lines,
+        review,
         seen: r.seen_at.map(when),
         grew: g.grew == 1,
         programs: programs.into_iter().map(|p| (shown(&p), p)).collect(),
         id,
     })
+}
+
+/// What the model wrote, with the names behind the markers while they are kept.
+async fn said(pool: &SqlitePool, review: &str, text: &str) -> AppResult<String> {
+    let names: Option<String> = sqlx::query_scalar("SELECT names FROM watch_reviews WHERE id = ?")
+        .bind(review)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+    let text = watcher::names(names.as_deref())?
+        .into_iter()
+        .fold(text.to_owned(), |t, (marker, name)| {
+            t.replace(&marker, &name)
+        });
+    Ok(shown(&text))
 }
 
 /// The lines of a finding that are still there, by time, and the programs in them.
@@ -484,7 +570,7 @@ pub async fn copy(
         more: copy.more,
         text: copy.text()?,
         names: copy
-            .names
+            .names()
             .into_iter()
             .map(|(marker, name)| (marker, shown(&name)))
             .collect(),

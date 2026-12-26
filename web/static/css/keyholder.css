@@ -606,6 +606,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-inline input[type="time"] { width: 8em; }
 .kh-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--kh-s5); }
 .kh-field--wide { grid-column: span 2; }
+.kh-field--full { grid-column: 1 / -1; }
 @media (max-width: 620px) { .kh-field--wide { grid-column: auto; } }
 .kh-form-foot {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--kh-s3);

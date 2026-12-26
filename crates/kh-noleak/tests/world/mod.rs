@@ -90,6 +90,8 @@ pub struct World {
     /// What the broker has: its way to ask the server, and its way to read with a loan's token.
     pub desk: Desk,
     pub reader: LoanReader,
+    /// Where `kh-watcher` asks for work, as this user.
+    pub watcher: (PathBuf, u32),
     /// Keyholder's origin.
     pub server: String,
     /// The broker's host and port.
@@ -189,6 +191,11 @@ pub async fn world_behind(doors: Doors, service: Router) -> World {
         uid,
     };
     cfg.broker = Some(desk.clone());
+    let watcher = kh_server::config::WatcherConfig {
+        socket: secrets.path().join("watcher.sock"),
+        uid,
+    };
+    cfg.watcher = Some(watcher.clone());
     cfg.vault = Some(kh_vault::VaultConfig {
         addr: vault_url.clone(),
         ca_file: vault_ca.clone(),
@@ -214,6 +221,7 @@ pub async fn world_behind(doors: Doors, service: Router) -> World {
     let lending = kh_server::lending::start(lending).await.unwrap();
     let app = App::with_lending(cfg, store.clone(), Some(lending.clone()), seal).unwrap();
     kh_server::desk::start(app.clone(), &desk).unwrap();
+    kh_server::watch::desk::start(app.clone(), &watcher).unwrap();
     tokio::spawn(async move {
         let app = kh_server::web::router(app);
         axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await
@@ -254,6 +262,7 @@ pub async fn world_behind(doors: Doors, service: Router) -> World {
         lending,
         desk,
         reader,
+        watcher: (watcher.socket, uid),
         server: origin,
         broker: broker_host,
         service: service_host,
