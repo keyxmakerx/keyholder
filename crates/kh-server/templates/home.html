@@ -24,7 +24,7 @@
 {% endif %}
 {% include "halt.html" %}
 <section class="kh-stack" aria-labelledby="now-h">
-  <h1 id="now-h">{% if waiting == 1 %}1 waits for you{% else if waiting > 1 %}{{ waiting }} wait for you{% else if self.to_look() == 1 %}1 needs a look{% else if self.to_look() > 1 %}{{ self.to_look() }} need a look{% else if vault.is_some() || halt.is_some() %}Nothing can be lent now{% else %}Nothing waits for you{% endif %}</h1>
+  <h1 id="now-h">{% if waiting == 1 %}1 waits for you{% else if waiting > 1 %}{{ waiting }} wait for you{% else if self.to_look() == 1 %}1 needs a look{% else if self.to_look() > 1 %}{{ self.to_look() }} need a look{% else if vault.is_some() || halt.is_some() %}Nothing can be lent now{% else if self.to_fix() == 1 %}1 thing to fix{% else if self.to_fix() > 1 %}{{ self.to_fix() }} things to fix{% else %}Nothing waits for you{% endif %}</h1>
   <dl class="kh-counts" id="counts">
     <div{% if waiting > 0 %} class="kh-needs"{% endif %}><dt>Waiting</dt><dd>{{ waiting }}</dd></div>
     <div{% if !out.is_empty() %} class="kh-out"{% endif %}><dt>Out now</dt><dd>{{ out.len() }}</dd></div>
