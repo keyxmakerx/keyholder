@@ -1116,6 +1116,44 @@ async fn a_task_card_says_what_the_ai_chose_and_how_the_run_went() {
     let host = format!("/machines/{}", m.answer.host);
     at(&w.page(&host).await, "ran, exit code 3");
 
+    // The AI is asked what it was for. What it says is text, and its claim.
+    let run = format!("/runs/{id}");
+    let line = format!("/identities/{}/timeline", w.bot);
+    at(&card, "The AI hasn&#39;t said yet what it used this for.");
+    let status = w.agent.get("/api/v1/status").await.unwrap();
+    let status = status.ok_json().unwrap();
+    assert_eq!(status["say_what_for"][0]["id"], id);
+    assert_eq!(status["say_what_for"][0]["name"], "restart");
+    let used = format!("/api/v1/used/{id}");
+    let hostile = "<a href=https://x.test>Restarted</a> it";
+    let body = json!({ "points": [hostile, "Loaded the new config"] });
+    let r = w.agent.post(&used, &body).await.unwrap();
+    assert_eq!(r.ok_json().unwrap()["said"], true);
+    let r = w.agent.post(&used, &body).await.unwrap();
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert!(r.body.contains("already_said"), "{}", r.body);
+    for (path, status) in [
+        ("/api/v1/used/nothing", StatusCode::NOT_FOUND),
+        (
+            "/api/v1/used/x_01jfz3q8w2k7m4n6p8r0s2t4va",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(w.agent.post(path, &body).await.unwrap().status, status);
+    }
+    for page in [w.page(&run).await, w.page(&line).await] {
+        at(
+            &page,
+            "&#60;a href=https://x.test&#62;Restarted&#60;/a&#62; it",
+        );
+        at(&page, "<li>Loaded the new config</li>");
+        assert!(!page.contains("<a href=https://x.test"));
+    }
+    at(
+        &w.page(&run).await,
+        "This is its claim; Keyholder has not checked it.",
+    );
+
     // New rules make a waiting request impossible to approve, and the card says why.
     let doc = ask("site.service");
     m.ask(&doc, WHY, &files).await.unwrap().ok_json().unwrap();

@@ -10,6 +10,7 @@ use kh_core::root::shown::{MAX_FILE_BYTES, check_file};
 use kh_core::root::talk::{Ask, SOCKET, Say, What};
 #[cfg(unix)]
 use kh_core::root::talk::{MAX_ASK_BYTES, MAX_SAY_BYTES, receive, send};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 #[cfg(unix)]
@@ -129,8 +130,12 @@ pub fn ask(a: &Asked<'_>) -> Result<Ask, Error> {
 }
 
 /// Sends the request and tells each step. Returns the program's exit code, or one of this module's.
-pub fn run(ask: &Ask, socket: Option<PathBuf>, json: bool) -> i32 {
+pub fn run(ask: &Ask, socket: Option<PathBuf>, json: bool) -> (i32, Option<String>) {
+    let id = RefCell::new(None);
     let end = follow(ask, &socket.unwrap_or_else(|| SOCKET.into()), |say| {
+        if let Say::Waiting { id: run } = say {
+            id.replace(Some(run.to_string()));
+        }
         if !json {
             output::note(&format!("kh: {}", words(say)));
         }
@@ -140,7 +145,8 @@ pub fn run(ask: &Ask, socket: Option<PathBuf>, json: bool) -> i32 {
     } else {
         output::note(&format!("kh: {}", words(&end)));
     }
-    exit_code(&end)
+    let ran = matches!(end, Say::Exited { .. } | Say::Killed | Say::TimedOut);
+    (exit_code(&end), id.into_inner().filter(|_| ran))
 }
 
 fn failed(part: &str, message: &str, started: bool) -> Say {

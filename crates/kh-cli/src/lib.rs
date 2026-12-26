@@ -31,6 +31,7 @@ pub use kh_core::secretlike;
 pub mod ssh;
 pub mod sudo;
 pub mod transport;
+pub mod used;
 pub mod visit;
 pub mod wait;
 

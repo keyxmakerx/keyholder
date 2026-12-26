@@ -12,9 +12,9 @@ use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, UseId};
 use kh_core::model::{ExposureTier, KeyKind, LoanEnd, LoanState, RequestState, Terms};
 use kh_lend::{
-    ApprovalInput, Backend, BrokerAsk, Clock, Config, FailureKind, Halt, KeyRequest, LendError,
-    Lender, MintTerms, Minted, NewKeyInput, NewKeyRequest, Revocation, ValueSource, VaultFailure,
-    VaultState,
+    AccessId, ApprovalInput, Backend, BrokerAsk, Clock, Config, FailureKind, Halt, KeyRequest,
+    LendError, Lender, MintTerms, Minted, NewKeyInput, NewKeyRequest, Revocation, SAY_WINDOW_MS,
+    Said, ValueSource, VaultFailure, VaultState,
 };
 use kh_store::Store;
 use kh_store::rows::{self, NewKey};
@@ -2374,4 +2374,131 @@ async fn an_exposed_key_becomes_brokered_when_it_gets_a_destination() {
         .await
         .unwrap();
     assert_eq!(tier, "brokered");
+}
+
+fn points(p: &[&str]) -> Vec<String> {
+    p.iter().map(|p| (*p).to_owned()).collect()
+}
+
+async fn asked_since(w: &World, at: i64) {
+    sqlx::query("UPDATE used_for_since SET at = ?")
+        .bind(at)
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+}
+
+async fn said(w: &World, loan: LoanId, now: i64) -> Option<Said> {
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    kh_lend::said(&mut conn, AccessId::Loan(loan), now)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_ai_says_once_what_it_used_a_key_for() {
+    let w = world().await;
+    let loan = lend(&w, "forge-token", 3).await;
+    let it = AccessId::Loan(loan);
+    use_loan(&w, loan).await.unwrap();
+    let say = async |who, p: &[&str]| w.lender.say_used(who, it, &points(p)).await;
+    assert!(matches!(
+        say(w.bot, &["Pushed the tag"]).await,
+        Err(LendError::NotOver)
+    ));
+    assert_eq!(said(&w, loan, T0).await, None);
+    w.lender.return_loan(w.bot, loan).await.unwrap();
+
+    // It ended before anyone was asked, so nobody says that the AI kept silent.
+    assert_eq!(said(&w, loan, T0).await, None);
+    assert!(w.lender.unsaid(w.bot).await.unwrap().is_empty());
+    asked_since(&w, T0).await;
+    assert_eq!(said(&w, loan, T0).await, Some(Said::NotYet));
+    let hour = SAY_WINDOW_MS;
+    assert_eq!(said(&w, loan, T0 + hour + 1).await, Some(Said::Nothing));
+    let open = w.lender.unsaid(w.bot).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (open[0].id.as_str(), open[0].kind.as_str(), &*open[0].name),
+        (&*loan.to_string(), "key", "forge-token")
+    );
+    assert!(w.lender.unsaid(w.other).await.unwrap().is_empty());
+
+    assert!(matches!(
+        say(w.other, &["Pushed the tag"]).await,
+        Err(LendError::NotFound)
+    ));
+    for bad in [&[][..], &["one", "two", "three", "four"]] {
+        assert!(matches!(say(w.bot, bad).await, Err(LendError::BadInput(_))));
+    }
+    let long = "x".repeat(81);
+    for bad in ["ok", "two\nlines", "back\u{202e}wards", long.as_str()] {
+        assert!(matches!(
+            say(w.bot, &[bad]).await,
+            Err(LendError::InvalidText { .. })
+        ));
+    }
+    let mine = ["Pushed the tag", "Logged in with password=hunter2hunter2"];
+    say(w.bot, &mine).await.unwrap();
+    assert!(matches!(
+        say(w.bot, &["Something else"]).await,
+        Err(LendError::AlreadySaid)
+    ));
+    let Some(Said::Points { points, unchanged }) = said(&w, loan, T0 + 9 * hour).await else {
+        panic!("it was said")
+    };
+    assert!(unchanged && points[0] == mine[0] && points.len() == 2);
+    assert!(!points[1].contains("hunter2"), "{points:?}");
+    assert!(w.lender.unsaid(w.bot).await.unwrap().is_empty());
+
+    // The event has the hash and not the words, so words that were changed later show.
+    let ev = events(&w.store, "activity.said").await;
+    assert_eq!(ev.len(), 1);
+    assert_eq!(
+        (&ev[0]["access"], &ev[0]["points"]),
+        (&"key".into(), &2.into())
+    );
+    assert!(!all_text(&w.store).await.contains("Pushed the tag"));
+    for sql in [
+        "UPDATE used_for SET points = '[\"Nothing bad\"]'",
+        "DELETE FROM used_for",
+    ] {
+        assert!(sqlx::query(sql).execute(w.store.pool()).await.is_err());
+    }
+    for sql in [
+        "DROP TRIGGER used_for_no_update",
+        "UPDATE used_for SET points = '[\"Nothing bad\"]'",
+    ] {
+        sqlx::query(sql).execute(w.store.pool()).await.unwrap();
+    }
+    assert!(matches!(
+        said(&w, loan, T0).await,
+        Some(Said::Points {
+            unchanged: false,
+            ..
+        })
+    ));
+    w.store.verify(&[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn nobody_is_asked_about_a_key_that_was_not_used_or_did_not_work() {
+    let w = world().await;
+    asked_since(&w, T0).await;
+    let unused = lend(&w, "forge-token", 3).await;
+    w.lender.return_loan(w.bot, unused).await.unwrap();
+    let failed = lend(&w, "db-login", 3).await;
+    use_loan(&w, failed).await.unwrap();
+    w.lender.report_failure(w.bot, failed, NOTE).await.unwrap();
+    assert!(w.lender.unsaid(w.bot).await.unwrap().is_empty());
+    assert_eq!(said(&w, unused, T0).await, None);
+    assert_eq!(said(&w, failed, T0).await, None);
+
+    // Too late is too late, also while it could still be asked about.
+    w.advance(3601);
+    let late = w
+        .lender
+        .say_used(w.bot, AccessId::Loan(unused), &points(&["Nothing at all"]))
+        .await;
+    assert!(matches!(late, Err(LendError::TooLate)));
 }

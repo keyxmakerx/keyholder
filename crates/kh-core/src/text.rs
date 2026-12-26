@@ -51,6 +51,8 @@ pub enum TextField {
     KeyRef,
     /// What went wrong, in a "didn't work" report on a loan. The reason rules.
     Note,
+    /// One short line on what an access was used for, once it is over.
+    Point,
 }
 
 impl TextField {
@@ -59,6 +61,7 @@ impl TextField {
     pub const fn min_chars(self) -> usize {
         match self {
             Self::Reason | Self::Note => 15,
+            Self::Point => 3,
             Self::CommandLine | Self::ServiceName | Self::AccessWanted | Self::KeyRef => 1,
         }
     }
@@ -68,6 +71,7 @@ impl TextField {
     pub const fn max_chars(self) -> usize {
         match self {
             Self::Reason | Self::Note => 500,
+            Self::Point => 80,
             Self::CommandLine => 2000,
             Self::ServiceName | Self::KeyRef => 120,
             Self::AccessWanted => 300,
@@ -84,6 +88,7 @@ impl TextField {
             Self::AccessWanted => "access wanted",
             Self::KeyRef => "key",
             Self::Note => "note",
+            Self::Point => "point",
         }
     }
 }

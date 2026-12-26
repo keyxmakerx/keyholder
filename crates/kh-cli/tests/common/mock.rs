@@ -241,7 +241,16 @@ fn handle(stream: TcpStream, calls: &Mutex<Vec<Call>>, state: &Mutex<(Behaviour,
             ("DELETE", p) if p == format!("/api/v1/ssh/visits/{VISIT_ID}") => {
                 (200, visit(b, "ending"))
             }
-            ("GET", "/api/v1/status") => (200, json!({"requests": [], "loans": [loan(5)]})),
+            ("GET", "/api/v1/status") => (
+                200,
+                json!({"requests": [], "loans": [loan(5)], "say_what_for": [
+                    {"id": LOAN_ID, "kind": "key", "name": "forge\u{202E}token", "ended_at": "x"},
+                    {"id": "l_; rm -rf /", "kind": "key", "name": "bad", "ended_at": "x"},
+                ]}),
+            ),
+            ("POST", p) if p == format!("/api/v1/used/{LOAN_ID}") => {
+                (200, json!({"id": LOAN_ID, "said": true}))
+            }
             ("POST", "/api/v1/requests/key")
                 if body.get("retry_of").is_some() && !b.retry_invited =>
             {

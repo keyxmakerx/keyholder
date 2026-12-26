@@ -3,7 +3,7 @@
 use kh_core::broker::Destination;
 use kh_core::ceiling::Ceiling;
 use kh_core::model::Terms;
-use kh_lend::{CeilingView, Halt, LoanView, Paused, RequestView, Status, WhoAmI};
+use kh_lend::{CeilingView, Halt, LoanView, Paused, RequestView, Status, Unsaid, WhoAmI};
 use serde_json::{Value, json};
 
 /// RFC 3339, UTC, millisecond precision: `2026-12-19T18:40:12.345Z`.
@@ -151,12 +151,15 @@ pub fn whoami(w: &WhoAmI, broker: Option<&str>) -> Value {
     })
 }
 
-pub fn status(s: &Status, ceiling: Option<&Ceiling>) -> Value {
+pub fn status(s: &Status, ceiling: Option<&Ceiling>, unsaid: &[Unsaid]) -> Value {
     json!({
         "paused": paused(s.paused.as_ref()),
         "lending": lending(s.halted),
         "requests": s.requests.iter().map(|r| request(r, ceiling)).collect::<Vec<_>>(),
         "loans": s.loans.iter().map(loan).collect::<Vec<_>>(),
+        "say_what_for": unsaid.iter().map(|u| json!({
+            "id": u.id, "kind": u.kind, "name": u.name, "ended_at": time(u.ended_ms),
+        })).collect::<Vec<_>>(),
     })
 }
 
