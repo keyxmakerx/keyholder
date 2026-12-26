@@ -1805,7 +1805,7 @@ dependencies = [
 
 [[package]]
 name = "kh-broker"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -1834,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "kh-cli"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "kh-core"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "base64 0.22.1",
  "rustix",
@@ -1876,7 +1876,7 @@ dependencies = [
 
 [[package]]
 name = "kh-hostd"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "base64 0.23.1",
  "kh-core",
@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "kh-hostd-net"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1926,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "kh-lend"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -1946,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "kh-noleak"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "kh-proof"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "base64 0.23.1",
  "hmac",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "kh-seal"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "hex-literal",
  "hpke",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "kh-server"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "kh-store"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "kh-core",
  "rustix",
@@ -2070,7 +2070,7 @@ dependencies = [
 
 [[package]]
 name = "kh-testkit"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "kh-vault"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.4",
@@ -2113,7 +2113,7 @@ dependencies = [
 
 [[package]]
 name = "kh-watcher"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "anyhow",
  "kh-core",

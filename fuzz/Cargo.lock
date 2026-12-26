@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "kh-core"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "base64 0.22.1",
  "rustix",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "kh-fuzz"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "arbitrary",
  "kh-core",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "kh-hostd"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "base64 0.23.1",
  "kh-core",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "kh-proof"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "base64 0.23.1",
  "hmac",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "kh-seal"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "hpke",
  "kh-core",

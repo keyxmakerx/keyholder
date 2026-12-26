@@ -77,6 +77,12 @@ jobs:
           # The AI service's key goes here, and only the watcher may read it.
           grep -Eq "^drwx------ 65531/65531 .* watcher/\$" image-files.txt \
             || { echo "::error::/watcher in the image is not the watcher's alone"; grep " watcher/\$" image-files.txt; exit 1; }
+          # The folders that ours are copied into stay root's: a COPY with --chown into / or /run must not hand them over.
+          grep -Eq "^d[rwx-]{9} (0/0|root/root) .* run/\$" image-files.txt \
+            || { echo "::error::/run in the image is not root's"; grep " run/\$" image-files.txt; exit 1; }
+          others=$(awk '$1 ~ /^d/ && $2 != "0/0" && $2 != "root/root" { print $NF }' image-files.txt \
+            | grep -Ex '(\./|/)?|(\./)?(usr|usr/local|usr/local/bin|usr/share|usr/share/keyholder|etc)/' || true)
+          [ -z "$others" ] || { echo "::error::these folders in the image aren't root's: $others"; exit 1; }
           docker run --rm --read-only --cap-drop ALL --network none keyholder:check --version | grep -q '^keyholder '
       - name: The image starts and serves, reading clients.json and writing /data
         run: |

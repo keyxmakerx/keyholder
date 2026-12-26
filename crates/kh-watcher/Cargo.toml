@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-kh-core = { version = "0.2.0-beta.3", path = "../kh-core" }
+kh-core = { version = "0.2.0-beta.4", path = "../kh-core" }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
@@ -31,4 +31,4 @@ url = "2.5.9"
 zeroize = "1.9.2"
 
 [dev-dependencies]
-kh-testkit = { version = "0.2.0-beta.3", path = "../kh-testkit" }
+kh-testkit = { version = "0.2.0-beta.4", path = "../kh-testkit" }
