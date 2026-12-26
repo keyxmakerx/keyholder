@@ -11,7 +11,7 @@
 {% if let Some(s) = service %}
 {% if s.lost %}<div class="kh-flag" role="status" id="lost"><p>Nothing is reviewed: the watcher has lost the service's key. Connect the service again below.</p></div>
 {% else if !here %}<div class="kh-flag" role="status" id="away"><p>Nothing is reviewed: the watcher's own service isn't running.</p><p>“The AI review” in deploy/README.md says how to start it.</p></div>
-{% else if s.full %}<div class="kh-flag" role="status" id="full"><p>Today's limit is reached. Reviews go on when it frees up, and nothing is skipped.</p></div>{% endif %}
+{% else if s.full %}<div class="kh-flag" role="status" id="full"><p>The limit for 24 hours is reached. Reviews go on when there is room again.</p></div>{% endif %}
 <section class="kh-panel" aria-labelledby="service-h" id="service">
   <h2 id="service-h" class="kh-h">Connected to {{ s.host }}</h2>
   <dl class="kh-facts kh-small">
@@ -23,7 +23,7 @@
     <div><dt>Tokens in 24 hours</dt><dd>{{ s.tokens }} of {{ s.tokens_a_day }}</dd></div>
   </dl>
   {% if owner %}
-  <div class="kh-row"><button type="button" class="kh-btn" id="disconnect-btn">Disconnect with passkey</button><span class="kh-small kh-muted">Deletes its key, if it has one here, and stops a review that is running.</span></div>
+  <div class="kh-row"><button type="button" class="kh-btn" id="disconnect-btn">Disconnect with passkey</button><span class="kh-small kh-muted">Stops the reviews at once. The watcher deletes the key within seconds. If it isn't running, the key stays on its disk until it runs again.</span></div>
   <section id="disconnect-terms" aria-labelledby="disconnect-signs-h" hidden>
     <h3 id="disconnect-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
     <dl class="kh-facts kh-small" id="disconnect-terms-list"></dl>
@@ -81,7 +81,7 @@
     <div class="kh-field">
       <label for="w-reviews">At most this many reviews in 24 hours</label>
       <input id="w-reviews" type="number" min="1" max="1000" value="50" required>
-      <p class="kh-hint">One AI that is busy all day needs 24.</p>
+      <p class="kh-hint">One AI that is busy all day needs 24. The last quarter is kept for AIs that had less than their share.</p>
     </div>
     <div class="kh-field">
       <label for="w-tokens">At most this many tokens in 24 hours</label>

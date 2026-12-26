@@ -66,7 +66,9 @@ CREATE TABLE watch_progress (
     seq          INTEGER NOT NULL,
     -- When a review last worked, or there was nothing to review.
     reviewed_at  INTEGER,
-    failed       INTEGER NOT NULL DEFAULT 0 CHECK (failed >= 0)
+    failed       INTEGER NOT NULL DEFAULT 0 CHECK (failed >= 0),
+    -- When the owner was last told that they fail.
+    told_at      INTEGER
 ) STRICT;
 
 -- A finding of a review, and what the model wrote about it.

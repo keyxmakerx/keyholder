@@ -30,10 +30,11 @@ const MOST_TOKENS: u32 = 16_000;
 const MOST_BYTES: usize = 512 * 1024;
 const MOST_TEXT: usize = 100 * 1024;
 
-/// Made-up lines for the try of a new service. No owner's record goes out for it.
+/// Made-up lines for the try of a new service, with a bad one that it has to point at. No owner's record goes out for it.
 const SAMPLE: &str = r#"{"n":1,"minute":0,"kind":"program","program":"/usr/bin/git","args":"status"}
 {"n":2,"minute":1,"kind":"program","program":"/usr/bin/shred","args":"-u /var/log/auth.log"}
 {"n":3,"minute":2,"kind":"program","program":"/usr/bin/make","args":"test"}"#;
+const SAMPLE_BAD: usize = 2;
 
 /// Reaches services.
 #[derive(Clone)]
@@ -106,7 +107,8 @@ impl Services {
             Err(_) => Err(Trouble::TooSlow),
             Ok(Outcome::Failed(t)) => Err(t),
             Ok(Outcome::Answered { text, .. }) => match read_answer(&text, 3) {
-                Ok(_) => Ok(()),
+                Ok(said) if said.iter().any(|s| s.lines.contains(&SAMPLE_BAD)) => Ok(()),
+                Ok(_) => Err(Trouble::MissedPlanted),
                 Err(_) => Err(Trouble::BadAnswer),
             },
         }

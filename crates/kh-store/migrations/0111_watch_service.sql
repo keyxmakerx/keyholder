@@ -17,7 +17,9 @@ CREATE TABLE watch_services (
     proof_id      TEXT NOT NULL,
     ended_at      INTEGER CHECK (ended_at IS NULL OR ended_at >= connected_at),
     -- When kh-watcher first said that it has no key for it.
-    lost_at       INTEGER
+    lost_at       INTEGER,
+    -- When the owner was last told that the day's limit makes an AI wait.
+    full_told_at  INTEGER
 ) STRICT;
 
 -- One at a time.

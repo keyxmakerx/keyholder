@@ -324,18 +324,22 @@ async fn a_model_that_misses_the_planted_line_has_not_reviewed() {
 }
 
 #[tokio::test]
-async fn three_failures_in_a_row_are_told_once() {
+async fn failures_in_a_row_are_told_once_a_day() {
     let mut r = Reviewed::new().await;
     r.connect(input(&r.ai)).await.ok_json().unwrap();
     r.act().await;
     let mut told = Vec::new();
     // Nobody fetches them.
-    for n in 0..5 {
-        told.extend(r.tick(n * (HOUR + MINUTE)).await);
-        told.extend(r.tick(n * (HOUR + MINUTE) + 31 * MINUTE).await);
+    for day in 0..2 {
+        for n in 0..5 {
+            let at = day * 27 * HOUR + n * (HOUR + MINUTE);
+            told.extend(r.tick(at).await);
+            told.extend(r.tick(at + 31 * MINUTE).await);
+        }
     }
-    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told.len(), 2, "{told:?}");
     at(&told[0].text, "3 reviews of what CI bot did failed");
+    at(&told[1].text, "6 reviews of what CI bot did failed");
     assert_eq!(told[0].page, "/watcher");
 }
 
@@ -349,10 +353,35 @@ async fn a_day_has_a_limit() {
     r.tick(0).await;
     r.work().await;
     r.act().await;
-    r.tick(2 * HOUR).await;
+    // The owner hears that something waits, once.
+    let told = r.tick(2 * HOUR).await;
+    assert_eq!(told.len(), 1);
+    at(&told[0].text, "What CI bot did waits for a review");
+    assert!(r.tick(3 * HOUR).await.is_empty());
     assert_eq!(r.states().await.len(), 1);
     r.tick(25 * HOUR).await;
     assert_eq!(r.states().await.len(), 2);
+}
+
+#[tokio::test]
+async fn one_busy_ai_leaves_room_for_the_others() {
+    let mut r = Reviewed::new().await;
+    let mut i = input(&r.ai);
+    i["reviews_a_day"] = json!(8);
+    r.connect(i).await.ok_json().unwrap();
+    sqlx::query(
+        "INSERT INTO identities (id, name, ceiling, created_at) VALUES ('i_00000000000000000000000009', 'Quiet bot', '{}', 0)",
+    )
+    .execute(r.w.store.pool())
+    .await
+    .unwrap();
+    for n in 0..8 {
+        r.act().await;
+        r.tick(n * (HOUR + MINUTE)).await;
+        r.work().await;
+    }
+    // Three quarters, and more than its half of them all.
+    assert_eq!(r.states().await.len(), 6);
 }
 
 #[tokio::test]
@@ -426,21 +455,44 @@ async fn claude_code_is_connected_without_a_key() {
         "Claude Code isn't installed in the watcher's container.",
     );
 
-    // The program in place of the real one finds nothing, not even the planted line.
+    // Another service was connected before, and its key is in a file.
+    r.connect(input(&r.ai)).await.ok_json().unwrap();
+    let data = r.dir.path().join("data");
+    let kept = || std::fs::read_to_string(data.join("service.json")).unwrap();
+    assert!(kept().contains(KEY));
+
+    // The program in place of the real one sees the bad line of the try and nothing else. It lists the folder of the key.
     let program = r.dir.path().join("claude");
+    let seen = r.dir.path().join("seen");
     let said = r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}
-{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"{\"findings\":[]}","usage":{}}"#;
-    let text = format!("#!/bin/sh\ncat > /dev/null\ncat <<'END'\n{said}\nEND\n");
-    kh_testkit::program(&program, &text);
+{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"{\"findings\":[{\"kind\":\"hides\",\"level\":\"high\",\"lines\":[LINE],\"why\":\"x\"}]}","usage":{}}"#;
+    let points_at = |line: &str| {
+        let (data, seen, said) = (data.display(), seen.display(), said.replace("LINE", line));
+        let text = format!(
+            "#!/bin/sh\ncat > /dev/null\nls -A {data} > {seen}\ncat <<'END'\n{said}\nEND\n"
+        );
+        kh_testkit::program(&program, &text);
+    };
+    points_at("99");
     let uid = std::fs::metadata(r.dir.path()).unwrap().uid();
-    let claude = kh_watcher::claude_code::ClaudeCode::new(program, r.dir.path().into());
+    let claude = kh_watcher::claude_code::ClaudeCode::new(program.clone(), r.dir.path().into());
     r.watcher = Watcher::new(
         Desk::new(r.w.socket.clone(), uid),
         Keep::new(r.dir.path().join("data")),
         Services::new(None).unwrap().and_claude_code(Some(claude)),
     )
     .unwrap();
+    // It missed the bad line, so the one before stays, with its key.
+    let a = r.connect_with(i.clone(), None).await;
+    at(&a.body, "The model missed the line");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "");
+    assert!(kept().contains(KEY));
+
+    points_at("2");
     r.connect_with(i, None).await.ok_json().unwrap();
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "");
+    assert!(!kept().contains(KEY));
+    points_at("99");
     let s = reviews::service(r.w.store.pool()).await.unwrap().unwrap();
     // The address that was typed doesn't count.
     assert_eq!(

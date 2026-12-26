@@ -266,7 +266,7 @@ machines and keys, addresses and values replaced. Keys, file contents and what p
 | OpenAI and services that work like it | that service's `https` address, a key and the name of a model | that service. One of your own is fine too, on a private address |
 | Claude Code on this server | Claude Code in the watcher's container, signed in by you, as below | Anthropic. It counts towards your Claude plan |
 
-Keyholder tries the service with made-up lines before it saves anything. The key is kept in the watcher's own volume,
+Keyholder tries the service with made-up lines before it connects it. One of them is bad, and the model has to point at it. The key is kept in the watcher's own volume,
 `kh-watcher-key`, and in nothing else. If your service's certificate is from a CA of your own, mount the CA's certificate
 and set `KEYHOLDER_WATCHER_CA_FILE`, as `compose.yaml` shows.
 
@@ -299,7 +299,9 @@ the service, or counts towards your plan. Without `--go` it only says how much i
 docker compose -f deploy/compose.yaml --profile watcher exec watcher keyholder-watcher measure
 ```
 
-**To stop it all**, press **Disconnect**, or stop the container. The fixed rules go on. What the service already got, it
+**To stop it all**, press **Disconnect**, or stop the container. Disconnect while the container runs: the watcher deletes
+the service's key itself, a few seconds later. If you stopped the container first, the key stays in `kh-watcher-key`
+until it runs again. Deleting the key at the service works in any case. The fixed rules go on. What the service already got, it
 keeps by its own terms.
 
 ### Backing up the vault

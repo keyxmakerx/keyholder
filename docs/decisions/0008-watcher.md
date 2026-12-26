@@ -129,7 +129,9 @@ it, the review failed. It is marked on the page of what was sent, and is never s
 that the model read the lines and could still report. It doesn't show that the model would see everything: text that
 hides one certain action can leave the planted line alone.
 
-**Three failed reviews of one AI in a row send an alert.** The page never says "all clear". It says "reviewed until",
+**Three failed reviews of one AI in a row send an alert**, and one more each day for as long as they fail. So does the
+owner's limit for 24 hours, once a day, when it makes an AI wait. The last quarter of that limit is only for AIs that had
+less than an equal share of it, so that one busy AI can't use it up for all. The page never says "all clear". It says "reviewed until",
 "partial", "failed" or "not reviewed since".
 
 **The daily summary** for each AI is put together by Keyholder from its counts and findings. Nothing is sent for it.
@@ -154,7 +156,8 @@ token, for the same reasons as the broker.
   keys that can be lent, and no agent route knows about it.
 - **One host.** `kh-watcher` talks to the connected host over `https` only, follows no redirect, and gives the model no
   tools. The host of Keyholder, of the broker and of the vault are refused.
-- **Disconnecting** stops reviews at once and deletes the key. It needs a passkey too (`watch.disconnect`), since a
+- **Disconnecting** stops reviews at once, and `kh-watcher` deletes the key the next time it asks for work, a few
+  seconds later. If it isn't running, the key stays in its volume until it is. It needs a passkey too (`watch.disconnect`), since a
   stolen session must not turn the Watcher off, and every alert channel is told. Stopping the service in compose works
   without Keyholder.
 
@@ -167,7 +170,8 @@ adapter, so another can be added without touching the rest:
 | Chat completions as OpenAI has them, which many services and local model servers take | the same | the same. Addresses of the machine itself and link-local ones are refused |
 | Claude Code on the same server | its own login, made by the owner in the container | see below |
 
-Connecting tries the service first, with made-up lines and a planted one. Nothing is saved if that fails.
+Connecting tries the service first, with made-up lines and a bad one among them. If the model doesn't point
+at that one, or anything else fails, nothing is connected.
 
 **Claude Code** is made to act, and here it may only read:
 
@@ -175,6 +179,8 @@ Connecting tries the service first, with made-up lines and a planted one. Nothin
   environment and an empty folder. The lines go in on its standard input.
 - The first thing it says is what it gave the model. If that isn't an empty list of tools and of servers, or a tool is
   used all the same, it is stopped, the review fails, and the page says why.
+- It never runs while a service's key is on the disk: when it is tried in place of another service, that one's file is
+  deleted first, and written back from memory if the try fails.
 - Those are switches of a program that isn't ours. What holds if they fail is the container: its own user, no
   privileges, a read-only disk, and neither Keyholder's port, the vault nor anyone's files in reach.
 - Keyholder never asks for, reads or passes on the login. Anthropic's terms don't allow a product to collect it, and it

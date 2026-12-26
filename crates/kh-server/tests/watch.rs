@@ -6,12 +6,12 @@
 #[path = "watched/mod.rs"]
 mod watched;
 
-use kh_core::activity::{FileAction, Refused, Touched};
+use kh_core::activity::{Batch, FileAction, Refused, Touched};
 use kh_core::watch::Rule;
-use kh_server::watch;
+use kh_server::watch::{self, Found};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use watched::{at, now, ran, world};
+use watched::{World, at, now, ran, world};
 
 #[tokio::test]
 async fn a_finding_is_told_once_an_hour_and_counts_the_rest() {

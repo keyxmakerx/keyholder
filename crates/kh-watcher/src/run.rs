@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use kh_core::id::ReviewId;
-use kh_core::watch::wire::{Answer, Ask, Connect, Outcome, POLL_SECS, Trouble};
+use kh_core::watch::wire::{Answer, Ask, Connect, Format, Outcome, POLL_SECS, Trouble};
 use tokio::task::JoinHandle;
 
 use crate::desk::{Desk, DeskError};
@@ -85,7 +85,7 @@ impl Watcher {
         match self.desk.ask(&next).await? {
             Answer::Nothing => {}
             Answer::Connect(c) => self.connect(*c).await?,
-            Answer::Forget => self.forget(),
+            Answer::Forget => self.forget().await,
             Answer::Review(r) => {
                 // The server knows which connection it is for, and so does this end.
                 if let Some(c) = self.connected.clone().filter(|c| c.id == r.connection)
@@ -105,19 +105,9 @@ impl Watcher {
 
     /// Tries a service, and keeps it if it works.
     async fn connect(&mut self, c: Connect) -> Result<(), DeskError> {
-        let trouble = match self.services.check(&c).await {
-            Err(t) => Some(t),
-            Ok(()) => match self.keep.store(&c) {
-                Ok(()) => None,
-                Err(e) => {
-                    tracing::error!(error = %e, "could not keep the connected service");
-                    Some(Trouble::NotDone)
-                }
-            },
-        };
+        let trouble = self.try_and_keep(&c).await.err();
         let id = c.id.clone();
         if trouble.is_none() {
-            self.stop();
             self.connected = Some(c);
             tracing::info!("a service was connected");
         }
@@ -125,15 +115,39 @@ impl Watcher {
         Ok(())
     }
 
-    fn stop(&mut self) {
+    /// Claude Code runs as this user, so no key may be in the file while it runs.
+    async fn try_and_keep(&mut self, c: &Connect) -> Result<(), Trouble> {
+        let not_kept = |e: std::io::Error| {
+            tracing::error!(error = %e, "could not keep the connected service");
+            Trouble::NotDone
+        };
+        let claude_code = c.format == Format::ClaudeCode;
+        if claude_code {
+            self.keep.forget().map_err(not_kept)?;
+        }
+        let tried = self.services.check(c).await;
+        if tried.is_ok() {
+            // Before the new key is written: what still runs may be Claude Code.
+            self.stop().await;
+            return self.keep.store(c).map_err(not_kept);
+        }
+        if claude_code && let Some(before) = &self.connected {
+            self.keep.store(before).map_err(not_kept)?;
+        }
+        tried
+    }
+
+    /// Ends a review that runs, and waits until it has ended.
+    async fn stop(&mut self) {
         if let Some((_, w)) = self.work.take() {
             w.abort();
+            let _ = w.await;
         }
         self.over = None;
     }
 
-    fn forget(&mut self) {
-        self.stop();
+    async fn forget(&mut self) {
+        self.stop().await;
         match self.keep.forget() {
             Ok(()) => {
                 self.connected = None;

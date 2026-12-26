@@ -121,6 +121,14 @@ async fn what_goes_wrong_has_a_name() {
     }
     ai.answer(|a| a.says("All is well."));
     assert_eq!(services.check(&c).await, Err(Trouble::BadAnswer));
+    // A model that points at nothing, or at the wrong line, is no use.
+    for f in [
+        "",
+        r#"{"kind":"other","level":"low","lines":[1,3],"why":"x"}"#,
+    ] {
+        ai.answer(move |a| a.says(&format!(r#"{{"findings":[{f}]}}"#)));
+        assert_eq!(services.check(&c).await, Err(Trouble::MissedPlanted));
+    }
     ai.answer(|_| (200, json!("x".repeat(600 * 1024))));
     assert_eq!(services.check(&c).await, Err(Trouble::BadAnswer));
 }
@@ -242,6 +250,10 @@ async fn claude_code_gets_the_lines_and_no_tools() {
     let env = f.noted("env");
     assert!(!env.contains("CARGO"), "{env}");
     assert!(env.contains("/login\n"));
+    assert!(env.contains("CLAUDE_CODE_DISABLE_ARTIFACT=1\n"));
+    assert!(env.contains("ENABLE_CLAUDEAI_MCP_SERVERS=false\n"));
+    // It saw nothing in the lines, so it wouldn't be connected.
+    assert_eq!(f.services.check(&f.c).await, Err(Trouble::MissedPlanted));
 }
 
 #[tokio::test]

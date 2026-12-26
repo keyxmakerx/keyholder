@@ -30,7 +30,7 @@ const AGAIN_AFTER_MS: i64 = MINUTE_MS;
 const FETCHED_WITHIN_MS: i64 = 30 * MINUTE_MS;
 /// So has one that was fetched and never came back.
 const BACK_WITHIN_MS: i64 = 10 * MINUTE_MS;
-/// After this many failures in a row the owner is told.
+/// After this many failures in a row the owner is told, and once a day for as long as it goes on.
 const TOLD_AFTER: i64 = 3;
 
 /// An alert to send.
@@ -142,14 +142,69 @@ pub async fn tick(store: &Store, now: i64) -> AppResult<Vec<Tell>> {
     .bind(now - EVERY_MS)
     .fetch_all(pool)
     .await?;
+    let mut waits = None;
     for (who, after) in due {
-        let (reviews, tokens) = used(pool, now).await?;
-        if reviews >= service.reviews_a_day || tokens >= service.tokens_a_day {
-            break;
+        if has_room(pool, &service, &who, now).await? {
+            make(store, &service, &who, after, now).await?;
+        } else {
+            waits.get_or_insert(who);
         }
-        make(store, &service, &who, after, now).await?;
+    }
+    if let Some(who) = waits {
+        out.extend(full(pool, &service, &who, now).await?);
     }
     Ok(out)
+}
+
+/// Whether the day's limit leaves room to review this AI. The last quarter is only for those that had less than an equal
+/// share, so that one busy AI can't use up what the others need.
+async fn has_room(pool: &SqlitePool, s: &Service, who: &str, now: i64) -> AppResult<bool> {
+    let (reviews, tokens) = used(pool, now).await?;
+    if reviews >= s.reviews_a_day || tokens >= s.tokens_a_day {
+        return Ok(false);
+    }
+    if reviews * 4 < s.reviews_a_day * 3 && tokens * 4 < s.tokens_a_day * 3 {
+        return Ok(true);
+    }
+    let (reviews, tokens, ais): (i64, i64, i64) = sqlx::query_as(
+        "SELECT coalesce(sum(max(tries, 1)), 0), coalesce(sum(tokens_in + tokens_out), 0),
+                (SELECT count(*) FROM identities WHERE id <> ?3)
+           FROM watch_reviews WHERE made_at > ?1 AND identity_id = ?2",
+    )
+    .bind(now - DAY_MS)
+    .bind(who)
+    .bind(kh_store::DELIVERIES_IDENTITY)
+    .fetch_one(pool)
+    .await?;
+    Ok(reviews * ais < s.reviews_a_day && tokens * ais < s.tokens_a_day)
+}
+
+/// Tells the owner, once a day, that the limit makes an AI wait.
+async fn full(pool: &SqlitePool, s: &Service, who: &str, now: i64) -> AppResult<Option<Tell>> {
+    let told = sqlx::query(
+        "UPDATE watch_services SET full_told_at = ?1
+          WHERE id = ?2 AND ended_at IS NULL AND (full_told_at IS NULL OR full_told_at <= ?1 - ?3)",
+    )
+    .bind(now)
+    .bind(&s.id)
+    .bind(DAY_MS)
+    .execute(pool)
+    .await?;
+    if told.rows_affected() == 0 {
+        return Ok(None);
+    }
+    let name: String = sqlx::query_scalar("SELECT name FROM identities WHERE id = ?")
+        .bind(who)
+        .fetch_one(pool)
+        .await?;
+    Ok(Some(Tell {
+        title: "Keyholder: the AI review has reached its limit",
+        text: format!(
+            "What {name} did waits for a review, because of the limit that you set for 24 hours. It goes on when there \
+             is room again. To raise the limit, connect the service again. The fixed rules go on."
+        ),
+        page: "/watcher".to_owned(),
+    }))
 }
 
 /// Makes a review of what is new about one AI. If nothing is, it notes how far it looked.
@@ -233,7 +288,7 @@ fn service_and<'a>(service: &'a str, who: &'a str) -> ServiceAnd<'a> {
 async fn reviewed_to(tx: &mut WriteTx, of: ServiceAnd<'_>, seq: i64, now: i64) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO watch_progress (identity_id, service_id, seq, reviewed_at, failed) VALUES (?1, ?2, ?3, ?4, 0)
-         ON CONFLICT (identity_id) DO UPDATE SET service_id = ?2, seq = ?3, reviewed_at = ?4, failed = 0",
+         ON CONFLICT (identity_id) DO UPDATE SET service_id = ?2, seq = ?3, reviewed_at = ?4, failed = 0, told_at = NULL",
     )
     .bind(of.who)
     .bind(of.service)
@@ -467,6 +522,7 @@ async fn failed(
              seq = iif(service_id = ?2, seq, excluded.seq),
              reviewed_at = iif(service_id = ?2, reviewed_at, NULL),
              failed = iif(service_id = ?2, failed, 0) + 1,
+             told_at = iif(service_id = ?2, told_at, NULL),
              service_id = ?2
          RETURNING failed",
     )
@@ -474,10 +530,20 @@ async fn failed(
     .bind(&o.service_id)
     .fetch_one(tx.conn())
     .await?;
-    Ok((in_a_row == TOLD_AFTER).then(|| Tell {
+    let told = sqlx::query(
+        "UPDATE watch_progress SET told_at = ?1
+          WHERE identity_id = ?2 AND failed >= ?3 AND (told_at IS NULL OR told_at <= ?1 - ?4)",
+    )
+    .bind(now)
+    .bind(&o.identity_id)
+    .bind(TOLD_AFTER)
+    .bind(DAY_MS)
+    .execute(tx.conn())
+    .await?;
+    Ok((told.rows_affected() == 1).then(|| Tell {
         title: "Keyholder: the AI review doesn't work",
         text: format!(
-            "{TOLD_AFTER} reviews of what {} did failed in a row. {} The fixed rules go on.",
+            "{in_a_row} reviews of what {} did failed in a row. {} The fixed rules go on.",
             o.name,
             why.words()
         ),

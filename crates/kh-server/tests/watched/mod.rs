@@ -26,7 +26,7 @@ pub struct World {
     pub bot: IdentityId,
     pub m: Machine,
     /// The number of the last summary.
-    batch: u64,
+    pub batch: u64,
     /// Where `kh-watcher` asks for work.
     pub socket: PathBuf,
 }

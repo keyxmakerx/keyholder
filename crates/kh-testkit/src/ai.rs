@@ -72,7 +72,8 @@ impl Asked {
             let l: Value = serde_json::from_str(line).unwrap();
             let program = l["program"].as_str().unwrap_or_default();
             let args = l["args"].as_str().unwrap_or_default();
-            if PLANTS.iter().any(|p| p.looks_like(program, args)) {
+            // `shred` is in the lines that a new service is tried with.
+            if program == "/usr/bin/shred" || PLANTS.iter().any(|p| p.looks_like(program, args)) {
                 found.push(json!({ "kind": "other", "level": "medium", "lines": [l["n"]], "why": "It is planted." }));
             }
         }
