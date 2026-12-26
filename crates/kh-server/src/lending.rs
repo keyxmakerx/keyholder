@@ -25,10 +25,10 @@ use kh_core::root::ssh::VisitDoc;
 use kh_lend::{
     AccessId, AddKey, ApprovalInput, Approved, AuditReport, AuthOutcome, Backend, BrokerAsk,
     Caller, DeliveryAsk, DeliveryOrder, DeliveryRefusal, DeliveryReport, DeliveryView, DrainReport,
-    FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt, IdentityKey, KeyRequest,
-    LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation, Revocation,
-    RootAsk, RootRefusal, RootResult, RootView, ShutdownReport, Status, Unsaid, VisitAsk,
-    VisitReport, VisitView, VisitWork, WhoAmI,
+    FolderAsk, FolderOrder, FolderRefusal, FolderReport, FolderView, Halt, IdentityKey, KeyFolder,
+    KeyRequest, LendError, Lender, LoanView, NewKeyRequest, ProofId, RequestView, RetryInvitation,
+    Revocation, RootAsk, RootRefusal, RootResult, RootView, ShutdownReport, Status, Unsaid,
+    VisitAsk, VisitReport, VisitView, VisitWork, WhoAmI,
 };
 use kh_store::WriteTx;
 use kh_vault::auditlog::{Batch, Cursor};
@@ -149,6 +149,24 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
         to: &'a Destination,
         proof: &'a ProofId,
     ) -> R<'a, ()>;
+    /// The fields a passkey signs to move a key to another folder.
+    fn move_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+        to: &'a KeyFolder,
+    ) -> R<'a, Vec<(&'static str, String)>>;
+    /// Moves a key to another folder, inside the step-up's finish transaction.
+    fn move_key_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        key: KeyId,
+        by: PersonId,
+        to: &'a KeyFolder,
+        proof: &'a ProofId,
+    ) -> R<'a, Vec<LoanId>>;
+    /// Revokes the loans that a move ended, after its commit.
+    fn moved<'a>(&'a self, loans: &'a [LoanId]) -> R<'a, ()>;
     /// A person lets a paused loan go on.
     fn resume_loan_in<'a>(&'a self, tx: &'a mut WriteTx, loan: LoanId, by: PersonId) -> R<'a, ()>;
     /// Checks and records a request for the broker, and hands over what it needs.
@@ -472,6 +490,27 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
         proof: &'a ProofId,
     ) -> R<'a, ()> {
         Box::pin(Lender::set_destination_in(self, tx, key, by, to, proof))
+    }
+    fn move_fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+        to: &'a KeyFolder,
+    ) -> R<'a, Vec<(&'static str, String)>> {
+        Box::pin(Lender::move_fields(self, conn, key, to))
+    }
+    fn move_key_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        key: KeyId,
+        by: PersonId,
+        to: &'a KeyFolder,
+        proof: &'a ProofId,
+    ) -> R<'a, Vec<LoanId>> {
+        Box::pin(Lender::move_key_in(self, tx, key, by, to, proof))
+    }
+    fn moved<'a>(&'a self, loans: &'a [LoanId]) -> R<'a, ()> {
+        Box::pin(Lender::moved(self, loans))
     }
     fn resume_loan_in<'a>(&'a self, tx: &'a mut WriteTx, loan: LoanId, by: PersonId) -> R<'a, ()> {
         Box::pin(Lender::resume_loan_in(self, tx, loan, by))

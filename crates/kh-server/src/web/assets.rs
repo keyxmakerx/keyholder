@@ -3,6 +3,8 @@
 use axum::extract::Path;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 macro_rules! asset {
     ($path:literal, $mime:literal) => {
@@ -27,6 +29,22 @@ static ASSETS: &[(&str, &str, &[u8])] = &[
     asset!("fonts/Inter.woff2", "font/woff2"),
     asset!("fonts/JetBrainsMono.woff2", "font/woff2"),
 ];
+
+static VERSION: LazyLock<String> = LazyLock::new(|| {
+    let mut h = Sha256::new();
+    for (path, _, body) in ASSETS {
+        h.update(path.as_bytes());
+        h.update(Sha256::digest(body));
+    }
+    let hash = h.finalize();
+    hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+});
+
+/// A hash of all of them. The templates add it to each address, so that a browser never uses the files of the version
+/// before an update with the pages of the new one.
+pub fn version() -> &'static str {
+    &VERSION
+}
 
 pub async fn serve(Path(path): Path<String>) -> Response {
     match ASSETS.iter().find(|(p, _, _)| *p == path) {

@@ -815,6 +815,86 @@ async fn add_forge_key(owner: &mut Owner, s: &Server, extra: &[(&str, &str)]) ->
 }
 
 #[tokio::test]
+async fn a_key_goes_into_a_new_folder_and_moves_with_a_passkey() {
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot"])
+        .await
+        .unwrap();
+    let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
+    let identity = agent.id().await.unwrap();
+
+    // Without a name nothing is saved, and the choice stays.
+    let mut form = vec![
+        ("name", "forge/deploy"),
+        ("kind", "api_key"),
+        ("value_source", "generated"),
+        ("lend", "store"),
+        ("folder", "new"),
+    ];
+    let r = owner.browser.post_form("/keys", &form).await.unwrap();
+    at(&r.body, "Give the new folder a name.");
+    at(&r.body, r#"<option value="new" selected>"#);
+    form.push(("new_folder", " Build "));
+    let r = owner.browser.post_form("/keys", &form).await.unwrap();
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let (key, build): (String, String) = sqlx::query_as(
+        "SELECT k.id, f.id FROM keys k JOIN folders f ON f.id = k.folder_id WHERE f.name = 'Build'",
+    )
+    .fetch_one(s.store.pool())
+    .await
+    .unwrap();
+    // A key that isn't saved leaves no folder.
+    s.vault.set_unreachable(true);
+    form[0] = ("name", "forge/other");
+    form[5] = ("new_folder", "Other");
+    let r = owner.browser.post_form("/keys", &form).await.unwrap();
+    at(&r.body, "so the key was not saved");
+    s.vault.set_unreachable(false);
+    assert_eq!(event_count(&s, "folder.created").await, 1);
+
+    let mut ceiling = open_ceiling(&[], &[]);
+    ceiling["scope"]["folders"] = json!([&build]);
+    owner.set_ceiling(&identity, ceiling).await.unwrap();
+
+    let move_page = page(&mut owner, &format!("/keys/{key}/folder")).await;
+    at(&move_page, "<strong>Build</strong>");
+    assert!(!move_page.contains(&format!(r#"value="{build}""#)));
+    for (to, says) in [
+        (
+            json!({ "folder": "new", "new_folder": "build" }),
+            "already exists",
+        ),
+        (json!({ "folder": build }), "there already"),
+        (json!({ "folder": "f_nope" }), "Choose a folder."),
+        (json!({}), "Choose a folder."),
+    ] {
+        let e = owner.step_up("key.move", Some(&key), to, None).await;
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains(says), "{e}");
+    }
+    let to = json!({ "folder": "new", "new_folder": "Spare" });
+    let (terms, fin) = owner
+        .step_up("key.move", Some(&key), to, None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert!(
+        terms.to_string().contains(r#"["who_loses_it","CI bot"]"#),
+        "{terms}"
+    );
+    assert_eq!(event_count(&s, "key.moved").await, 1);
+
+    // The emptied folder is still there to move it back to.
+    let keys = page(&mut owner, "/keys").await;
+    assert!(at(&keys, "Build <span>0 keys") < at(&keys, "Spare <span>1 key"));
+    at(
+        &page(&mut owner, &format!("/keys/{key}/folder")).await,
+        &build,
+    );
+}
+
+#[tokio::test]
 async fn a_key_is_lent_only_once_its_owner_says_where_it_may_be_sent() {
     let s = server().await;
     let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();

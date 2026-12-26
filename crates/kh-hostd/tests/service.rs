@@ -63,6 +63,8 @@ enum Mood {
     Halted,
     /// Changes the program between the approval and the start.
     Swaps,
+    /// Doesn't know the machine any more.
+    Forgets,
     LosesResults,
     TakesNoSummaries,
     /// Doesn't answer about folders.
@@ -127,6 +129,9 @@ impl Net for Fake {
         let mut key = self.key.lock().unwrap();
         let mut note = name;
         let reply = match call {
+            Call::Policy if mood == Mood::Forgets => Reply::No {
+                code: "unauthorized".to_owned(),
+            },
             Call::Policy => Reply::Policy {
                 policy: Some(NewPolicy {
                     section: Some(self.section.text()),
@@ -795,6 +800,18 @@ fn nothing_keyholder_says_replaces_the_owners_signature() {
     assert_eq!(rule(&w.ask(&job())), "program_changed");
     assert!(!w.called("start"));
     assert_eq!(w.printed(), "");
+}
+
+#[test]
+fn a_no_from_keyholder_is_not_taken_for_silence() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\necho ran\n");
+    w.mood(Mood::Forgets);
+    let e = w.service.refresh().unwrap_err();
+    assert_ne!(e.kind(), std::io::ErrorKind::NotConnected);
+    assert!(e.to_string().contains("doesn't know this machine"), "{e}");
 }
 
 #[test]

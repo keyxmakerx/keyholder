@@ -12,9 +12,9 @@ use kh_core::event::Actor;
 use kh_core::id::{FolderId, IdentityId, KeyId, LoanId, PersonId, UseId};
 use kh_core::model::{ExposureTier, KeyKind, LoanEnd, LoanState, RequestState, Terms};
 use kh_lend::{
-    AccessId, ApprovalInput, Backend, BrokerAsk, Clock, Config, FailureKind, Halt, KeyRequest,
-    LendError, Lender, MintTerms, Minted, NewKeyInput, NewKeyRequest, Revocation, SAY_WINDOW_MS,
-    Said, ValueSource, VaultFailure, VaultState,
+    AccessId, ApprovalInput, Backend, BrokerAsk, Clock, Config, FailureKind, Halt, KeyFolder,
+    KeyRequest, LendError, Lender, MintTerms, Minted, NewKeyInput, NewKeyRequest, Revocation,
+    SAY_WINDOW_MS, Said, ValueSource, VaultFailure, VaultState,
 };
 use kh_store::Store;
 use kh_store::rows::{self, NewKey};
@@ -2070,7 +2070,7 @@ async fn the_database_refuses_a_retry_for_another_key() {
 fn add(name: &str, kind: KeyKind) -> kh_lend::AddKey {
     kh_lend::AddKey {
         name: name.into(),
-        folder: None,
+        folder: KeyFolder::None,
         kind,
         tier: ExposureTier::Brokered,
         destination: Some(destination(kind)),
@@ -2261,6 +2261,153 @@ async fn a_replaced_value_needs_a_proof_of_the_key_as_it_is() {
         Err(LendError::BadInput(_))
     ));
     assert!(!all_text(&w.store).await.contains("replaced-value"));
+    w.store.verify(&[]).await.unwrap();
+}
+
+// ---- folders ----
+
+async fn move_fields(
+    w: &World,
+    key: KeyId,
+    to: &KeyFolder,
+) -> Result<Vec<(&'static str, String)>, LendError> {
+    let mut conn = w.store.pool().acquire().await.unwrap();
+    w.lender.move_fields(&mut conn, key, to).await
+}
+
+async fn move_proof(w: &World, key: KeyId, to: &KeyFolder) -> kh_lend::ProofId {
+    let fields = move_fields(w, key, to).await.unwrap();
+    let action = kh_lend::MOVE_ACTION;
+    common::store_proof_as(&w.store, action, &key.to_string(), w.person, &fields, None).await
+}
+
+async fn move_key(
+    w: &World,
+    key: KeyId,
+    to: &KeyFolder,
+    proof: &kh_lend::ProofId,
+) -> Result<(), LendError> {
+    let mut tx = w.store.begin_write().await.unwrap();
+    let ended = w
+        .lender
+        .move_key_in(&mut tx, key, w.person, to, proof)
+        .await?;
+    tx.commit().await.unwrap();
+    w.lender.moved(&ended).await.unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_moves_to_another_folder_only_with_a_passkey_over_who_may_ask_there() {
+    let w = world().await;
+    let sees = || w.lender.whoami(w.bot);
+    assert!(!format!("{:?}", sees().await.unwrap()).contains("prod-token"));
+    let home: String = sqlx::query_scalar("SELECT folder_id FROM keys WHERE id = ?")
+        .bind(w.key.to_string())
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let allowed = FolderId::parse(&home).unwrap();
+    let field =
+        |f: &[(&str, String)], k: &str| f.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+
+    // Into the folder that the AI may ask from: the signed terms name the AI.
+    let to = KeyFolder::In(allowed);
+    let fields = move_fields(&w, w.outside, &to).await.unwrap();
+    assert_eq!(field(&fields, "to_folder_id"), Some(allowed.to_string()));
+    assert_eq!(
+        field(&fields, "who_gains_it").as_deref(),
+        Some("CI bot, Other bot")
+    );
+    assert_eq!(field(&fields, "who_loses_it").as_deref(), Some("none"));
+    let p = move_proof(&w, w.outside, &to).await;
+    // The proof is for this folder and this key only.
+    let new = KeyFolder::New("spare".into());
+    for (key, other) in [(w.outside, &new), (w.outside, &KeyFolder::None)] {
+        assert!(matches!(
+            move_key(&w, key, other, &p).await,
+            Err(LendError::TermsChanged)
+        ));
+    }
+    // If someone else may ask there by the time it is signed, it is not what was signed.
+    sqlx::query("UPDATE identities SET name = 'someone-else' WHERE id = ?")
+        .bind(w.bot.to_string())
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        move_key(&w, w.outside, &to, &p).await,
+        Err(LendError::TermsChanged)
+    ));
+    let p = move_proof(&w, w.outside, &to).await;
+    move_key(&w, w.outside, &to, &p).await.unwrap();
+    assert!(format!("{:?}", sees().await.unwrap()).contains("prod-token"));
+    let ev = events(&w.store, "key.moved").await;
+    assert_eq!(ev[0]["to_folder_id"], allowed.to_string());
+    assert_eq!(ev[0]["step_up"], p.as_str());
+    assert!(matches!(
+        move_key(&w, w.outside, &to, &p).await,
+        Err(LendError::BadInput(_))
+    ));
+
+    // Into a new folder, which nobody may ask from yet. What is out ends, and what waits can't be approved.
+    let loan = lend(&w, "prod-token", 5).await;
+    let waits = w
+        .lender
+        .request_key(w.other, ask("prod-token", 600, 1))
+        .await
+        .unwrap();
+    use_loan(&w, loan).await.unwrap();
+    let kept = lend(&w, "forge-token", 5).await;
+    let fields = move_fields(&w, w.outside, &new).await.unwrap();
+    assert_eq!(
+        field(&fields, "who_loses_it").as_deref(),
+        Some("Other bot, someone-else")
+    );
+    let ends = field(&fields, "loans_that_end");
+    assert_eq!(ends, Some(format!("{loan} of someone-else")));
+    let p = move_proof(&w, w.outside, &new).await;
+    move_key(&w, w.outside, &new, &p).await.unwrap();
+    assert_eq!(w.fake.s.lock().unwrap().revoked.len(), 1);
+    assert!(use_loan(&w, loan).await.is_err());
+    use_loan(&w, kept).await.unwrap();
+    let input = ApprovalInput {
+        terms: Terms::new(600, 1).unwrap(),
+        new_key: None,
+    };
+    let p = common::proof(&w.lender, waits.id, w.person, &input).await;
+    let mut tx = w.store.begin_write().await.unwrap();
+    let r = w
+        .lender
+        .approve_in(&mut tx, waits.id, w.person, &input, &p)
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    drop(tx);
+    assert!(!format!("{:?}", sees().await.unwrap()).contains("prod-token"));
+    assert_eq!(events(&w.store, "folder.created").await[0]["name"], "spare");
+    // And out of all of them.
+    let p = move_proof(&w, w.outside, &KeyFolder::None).await;
+    move_key(&w, w.outside, &KeyFolder::None, &p).await.unwrap();
+
+    let long = "x".repeat(121);
+    for name in [
+        "spare",
+        "SPARE",
+        "",
+        " spare2",
+        "None",
+        "no folder",
+        "a\nb",
+        &long,
+    ] {
+        let r = move_fields(&w, w.outside, &KeyFolder::New(name.into())).await;
+        assert!(matches!(r, Err(LendError::BadInput(_))), "{name:?}");
+    }
+    let nowhere = KeyFolder::In(FolderId::from_parts(5, [9; 10]).unwrap());
+    assert!(matches!(
+        move_fields(&w, w.outside, &nowhere).await,
+        Err(LendError::BadInput(_))
+    ));
     w.store.verify(&[]).await.unwrap();
 }
 

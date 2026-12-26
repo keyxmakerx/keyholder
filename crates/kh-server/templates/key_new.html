@@ -21,8 +21,11 @@
     <select id="k-folder" name="folder">
       <option value="">No folder</option>
       {% for f in folders %}<option value="{{ f.id }}"{% if f.selected %} selected{% endif %}>{{ f.name }}</option>{% endfor %}
+      <option value="new"{% if new_folder.is_some() %} selected{% endif %}>New folder</option>
     </select>
+    <p class="kh-hint">You can allow an AI to ask for every key in a folder.</p>
   </div>
+  {% include "new_folder.html" %}
   <div class="kh-field">
     <label for="k-kind">Kind</label>
     <select id="k-kind" name="kind">
