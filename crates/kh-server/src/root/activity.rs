@@ -6,7 +6,7 @@ use kh_core::root::policy::Section;
 use kh_core::watch::rules;
 use kh_store::{Store, WriteTx};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::alert;
 use crate::events::{Actor, ev};
@@ -337,6 +337,9 @@ pub(crate) struct NoRoom {
     pub(crate) files: Vec<Touched>,
     /// The account or the lent folder with the most rows, if the whole machine's day got full just now.
     pub(crate) filled_by: Option<Whose>,
+    /// The lent folders whose reads didn't fit any more. Whatever took the room, nobody could tell afterwards that many
+    /// files were read.
+    pub(crate) reads_of: BTreeSet<String>,
 }
 
 /// Whose rows they are.
@@ -368,6 +371,7 @@ async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> A
     }
     let before: i64 = today.values().sum();
     let mut all = before;
+    // Whether a row fits, and whether it is its own account or folder that has no room.
     let mut fits = |whose: Whose, most: i64, matched: bool| {
         let n = today.entry(whose).or_default();
         let (more, more_of_all) = if matched {
@@ -375,15 +379,16 @@ async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> A
         } else {
             (0, 0)
         };
-        let ok = *n < most + more && all < MOST_OF_A_MACHINE + more_of_all;
+        let own = *n < most + more;
+        let ok = own && all < MOST_OF_A_MACHINE + more_of_all;
         *n += i64::from(ok);
         all += i64::from(ok);
-        ok
+        (ok, !own)
     };
     let mut out = NoRoom::default();
     for r in std::mem::take(&mut b.ran) {
         let matched = !rules::of_program(&r.program, &r.line).is_empty();
-        if fits(Whose::Account(r.account.clone()), MOST_A_DAY, matched) {
+        if fits(Whose::Account(r.account.clone()), MOST_A_DAY, matched).0 {
             b.ran.push(r);
         } else {
             b.more = b.more.saturating_add(u64::from(r.times));
@@ -396,9 +401,13 @@ async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> A
             FileAction::Read if !matched => MOST_A_DAY / 2,
             _ => MOST_A_DAY,
         };
-        if fits(Whose::Loan(f.loan.to_string()), most, matched) {
+        let (ok, full) = fits(Whose::Loan(f.loan.to_string()), most, matched);
+        if ok {
             b.files.push(f);
         } else {
+            if full && f.action == FileAction::Read {
+                out.reads_of.insert(f.loan.to_string());
+            }
             b.more_files = b.more_files.saturating_add(u64::from(f.times));
             out.files.push(f);
         }
@@ -409,7 +418,8 @@ async fn fit_the_day(tx: &mut WriteTx, host: &str, b: &mut Batch, now: i64) -> A
     Ok(out)
 }
 
-/// Whose accounts and lent folders have no more room since this summary, and when that was.
+/// Whose accounts and lent folders have no more room since this summary, and when that was. Reads that find no room before
+/// that are in [`NoRoom`].
 ///
 /// # Errors
 ///
@@ -439,8 +449,7 @@ pub(crate) async fn filled_the_day(
           GROUP BY new.loan_id
          HAVING (SELECT count(*) FROM activity_files f
                   WHERE f.host_id = ?1 AND f.loan_id = new.loan_id AND f.until > max(new.until) - ?3)
-                BETWEEN CASE WHEN max(new.action = 'read') THEN ?4 / 2 ELSE ?4 END
-                    AND CASE WHEN max(new.action = 'read') THEN ?4 / 2 ELSE ?4 END - 1 + count(*)",
+                BETWEEN ?4 AND ?4 - 1 + count(*)",
     )
     .bind(host)
     .bind(batch)

@@ -39,7 +39,7 @@ sentence and a seriousness.
 | `left_out_file` | a try to open a file that was left out of a loan | high |
 | `stays_behind` | `crontab`, `at`, `systemctl --user enable`, `loginctl enable-linger`, or a command that names `authorized_keys` or a shell's start file | high |
 | `bulk_change` | more than 200 different files of one loan deleted, or 1,000 read, within 10 minutes | medium |
-| `flood` | an AI that reaches the limit of lines Keyholder keeps in a day | medium |
+| `flood` | an AI that reaches the limit of lines Keyholder keeps in a day, or whose reads of files find no room, whatever took it | medium |
 | `writes_to_reviewer` | known phrases that speak to a reviewer or a model, in a command, a file name or a reason | medium |
 
 **A full record hides nothing from the rules.** A machine lists a limited number of lines in a minute, and Keyholder

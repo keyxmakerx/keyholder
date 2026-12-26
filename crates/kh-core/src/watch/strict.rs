@@ -155,17 +155,24 @@ impl Strict {
         if is_blob(path) {
             return length(path);
         }
-        let parts: Vec<&str> = path.split('/').collect();
+        // In a path from the current folder, `home` is more often a part of a program.
+        let whole = path.starts_with('/') || path.starts_with("..");
+        let mut before: Vec<&str> = Vec::new();
         let mut out = Vec::new();
-        for (i, p) in parts.iter().enumerate() {
-            let named = !matches!(*p, "" | "." | ".." | "*") && *p != MARK;
-            out.push(
-                if named && path.starts_with('/') && holds_accounts(&parts[..i]) {
-                    self.account(p)
-                } else {
-                    self.part(p)
-                },
-            );
+        for p in path.split('/') {
+            let named = !matches!(p, "" | "." | ".." | "*") && p != MARK;
+            out.push(if named && whole && holds_accounts(&before) {
+                self.account(p)
+            } else {
+                self.part(p)
+            });
+            match p {
+                "" | "." => {}
+                ".." => {
+                    before.pop();
+                }
+                _ => before.push(p),
+            }
         }
         out.join("/")
     }
@@ -245,7 +252,7 @@ impl Strict {
             return w.to_owned();
         }
         match w.split_once('=') {
-            Some((name, value)) if CREDENTIALS.contains(&name) => {
+            Some((name, value)) if is_option(name) && is_credential(name) => {
                 format!("{name}={}", self.hidden(value))
             }
             Some((name, value)) if is_option(name) => format!("{name}={}", self.value(value)),
@@ -427,17 +434,15 @@ fn is_grouped_code(w: &str) -> bool {
     turns >= 3 || even
 }
 
-/// Options whose value is a password, a key or a name.
-const CREDENTIALS: &[&str] = &[
-    "--access",
-    "--key",
-    "--login",
-    "--owner",
-    "--password",
-    "--token",
-    "--user",
-    "--username",
-];
+/// Options whose value is a name, or a password by another word than those below.
+const CREDENTIALS: &[&str] = &["--access", "--login", "--owner", "--user", "--username"];
+
+/// Whether an option is for a password, a key or a name. It needn't be one that is known.
+fn is_credential(option: &str) -> bool {
+    const WORDS: &[&str] = &["auth", "cred", "key", "pass", "pwd", "secret", "token"];
+    let lower = option.to_ascii_lowercase();
+    CREDENTIALS.contains(&option) || WORDS.iter().any(|w| lower.contains(w))
+}
 
 /// Whether the word after this one is a password, a key or a name.
 fn hides_next(program: &str, option: &str) -> bool {
@@ -448,7 +453,8 @@ fn hides_next(program: &str, option: &str) -> bool {
             "cp", "diff", "git", "mv", "python", "python3", "rsync", "sort",
         ],
         "-P" | "-U" | "-user" => &[],
-        _ => return CREDENTIALS.contains(&option),
+        // With a sign of equality it has its value already.
+        _ => return option.starts_with('-') && !option.contains('=') && is_credential(option),
     };
     !other.contains(&program)
 }
@@ -522,26 +528,17 @@ fn address_in(p: &str) -> Option<(std::ops::Range<usize>, String)> {
 
 /// Words before the end of a file's name that say what kind of file it is, so that `app.test.js` isn't taken for a host.
 const MIDDLES: &[&str] = &[
-    "backup",
     "bundle",
     "component",
     "config",
     "controller",
-    "default",
-    "dev",
     "dist",
     "e2e",
-    "global",
     "iter",
-    "local",
     "min",
     "mock",
     "mocks",
     "module",
-    "old",
-    "orig",
-    "prod",
-    "production",
     "routes",
     "schema",
     "service",
@@ -549,7 +546,6 @@ const MIDDLES: &[&str] = &[
     "slice",
     "spec",
     "stories",
-    "style",
     "styles",
     "test",
     "tests",
@@ -559,28 +555,90 @@ const MIDDLES: &[&str] = &[
     "utils",
 ];
 
-/// The name of a host inside a file's name, as in `shop.example.org.conf` or `old_shop.example.org`.
+/// The ends of files that have such a word before them.
+const SOURCES: &[&str] = &[
+    "css", "html", "js", "json", "jsx", "mjs", "mts", "py", "rb", "scss", "toml", "ts", "tsx",
+    "yaml", "yml",
+];
+
+/// These can also be the end of a host's name, such as `nas.local`. So they only count after one of [`STEMS`].
+const ZONES: &[&str] = &["dev", "global", "local", "prod", "production", "style"];
+
+/// What files that differ by the place they are for are called, as in `compose.prod.yml`.
+const STEMS: &[&str] = &[
+    "app",
+    "compose",
+    "config",
+    "docker-compose",
+    "env",
+    "index",
+    "main",
+    "next",
+    "package",
+    "rollup",
+    "settings",
+    "tsconfig",
+    "values",
+    "vite",
+    "webpack",
+];
+
+/// What is put behind the whole name of a file.
+const SUFFIXES: &[&str] = &["backup", "default", "disabled", "old", "orig", "save"];
+
+/// Whether `word`, after `before` and maybe before the end of a file's name, is no part of a host's name.
+fn is_middle(before: &str, word: &str, end: Option<&str>) -> bool {
+    if ZONES.contains(&word) {
+        return before == "env" || (end.is_some() && STEMS.contains(&before));
+    }
+    MIDDLES.contains(&word) && end.is_some_and(|e| SOURCES.contains(&e))
+}
+
+/// The name of a host inside a file's name, as in `shop.example.org.conf`, `old_shop.example.org` or
+/// `shop.example.org-old`.
 fn host_in(p: &str) -> Option<std::ops::Range<usize>> {
     let mut start = 0;
     for chunk in p.split(|c: char| !(c.is_ascii_alphanumeric() || ".-".contains(c))) {
-        let lead = chunk.len() - chunk.trim_start_matches(['.', '-']).len();
-        let mut host = chunk[lead..].trim_end_matches(['.', '-']);
-        while let Some((rest, end)) = host.rsplit_once('.') {
-            let end = end.to_ascii_lowercase();
-            if !ENDS.contains(&end.as_str()) && !MIDDLES.contains(&end.as_str()) {
-                break;
-            }
-            host = rest;
-        }
-        if is_domain(host) {
-            let at = start + lead;
-            return Some(at..at + host.len());
+        if let Some(at) = host_in_chunk(chunk) {
+            return Some(start + at.start..start + at.end);
         }
         // The signs that split it are of one byte or more.
         start += chunk.len();
         start += p[start..].chars().next().map_or(0, char::len_utf8);
     }
     None
+}
+
+fn host_in_chunk(chunk: &str) -> Option<std::ops::Range<usize>> {
+    let mut start = chunk.len() - chunk.trim_start_matches(['.', '-']).len();
+    let mut end = chunk.len();
+    let mut kind: Option<String> = None;
+    while let Some((before, last)) = chunk[start..end].rsplit_once('.') {
+        // Of `org-old` and `bak2`, only the letters at the start count.
+        let word = last
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default();
+        let lower = word.to_ascii_lowercase();
+        let is_end = ENDS.contains(&lower.as_str());
+        if word.len() >= 2
+            && !is_end
+            && !SUFFIXES.contains(&lower.as_str())
+            && !is_middle(before, &lower, kind.as_deref())
+        {
+            end = start + before.len() + 1 + word.len();
+            break;
+        }
+        end = start + before.len();
+        if is_end {
+            kind.get_or_insert(lower);
+        }
+    }
+    // Something odd before it, such as two dots, doesn't hide the rest.
+    while !is_domain(&chunk[start..end]) {
+        start += chunk[start..end].find('.')? + 1;
+    }
+    Some(start..end)
 }
 
 /// Whether a part of a path is one that a person would give, and nothing in it looks like a secret.
@@ -1508,8 +1566,28 @@ mod tests {
             ("/srv/backup-10.0.0.5/x", "/srv/backup-[address 1]/x"),
             ("/srv/ip-10-0-0-5", "/srv/ip-[address 1]"),
             ("db_10_0_0_5.sql", "db_[address 1].sql"),
+            ("/srv/www/myshop.dev/", "/srv/www/[host 3]/"),
+            ("/etc/nas.local", "/etc/[host 4]"),
+            ("/etc/nas.local.conf", "/etc/[host 4].conf"),
+            ("/srv/acme.prod/x", "/srv/[host 5]/x"),
+            ("/srv/shop.example.org-old/x", "/srv/[host 1]-old/x"),
+            ("/srv/shop.example.org.bak2", "/srv/[host 1].bak2"),
+            ("/srv/shop.example.org.log.1", "/srv/[host 1].log.1"),
+            ("/etc/shop.example.org.conf.d/x", "/etc/[host 1].conf.d/x"),
+            ("/srv/a..shop.example.org", "/srv/a..[host 1]"),
+            ("/home//alice/x", "/home//[account 1]/x"),
+            ("/home/./alice/x", "/home/./[account 1]/x"),
+            ("../../home/alice/x", "../../home/[account 1]/x"),
+            ("/home/bob/../alice", "/home/[account 2]/../[account 1]"),
             // And these are none.
+            ("../src/x.rs", "../src/x.rs"),
             ("src/app.module.test.ts", "src/app.module.test.ts"),
+            ("src/user.service.ts", "src/user.service.ts"),
+            ("compose.prod.yml", "compose.prod.yml"),
+            ("/srv/x/.env.local", "/srv/x/.env.local"),
+            ("/etc/nginx/nginx.conf.old", "/etc/nginx/nginx.conf.old"),
+            ("/usr/lib/libssl.so.1.1", "/usr/lib/libssl.so.1.1"),
+            ("/usr/bin/python3.11-config", "/usr/bin/python3.11-config"),
             ("web/jquery.min.js", "web/jquery.min.js"),
             ("logs/2026-12-25-01.log", "logs/2026-12-25-01.log"),
         ] {
@@ -1526,6 +1604,12 @@ mod tests {
                 "x --token /quietriver a.txt",
                 "--token [11 characters] a.txt",
             ),
+            (
+                "x --api-key /quietriver --passphrase /quietriver -authtoken /quietriver",
+                "[9 characters] [11 characters] [12 characters] [11 characters] [10 characters] [11 characters]",
+            ),
+            ("x --key=/quietriver a.txt", "--key=[11 characters] a.txt"),
+            ("x --secret=/quietriver", "[20 characters]"),
             ("x -p /hunter2", "-p [8 characters]"),
             ("x -p ./hunter2", "-p [9 characters]"),
             ("x -u agent /srv", "-u [account 1] /srv"),

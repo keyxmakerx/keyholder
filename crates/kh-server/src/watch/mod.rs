@@ -182,6 +182,25 @@ pub(crate) async fn left_no_room(
             );
         }
     }
+    for loan in &left.reads_of {
+        let who = borrower(tx, host, loan).await?;
+        // Once a day is enough, also if someone has seen it already.
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM watch_findings
+              WHERE identity_id IS ? AND kind = ? AND found_by = 'rule' AND found_at > ?)",
+        )
+        .bind(&who)
+        .bind(Rule::Flood.as_str())
+        .bind(now - 24 * HOUR_MS)
+        .fetch_one(tx.conn())
+        .await?;
+        if !known {
+            hits.push(Hit {
+                at: now,
+                ..hit(who, Rule::Flood, "", 0, 1)
+            });
+        }
+    }
     if let Some(whose) = &left.filled_by {
         let who = match whose {
             Whose::Account(a) => accounts.get(a).cloned(),

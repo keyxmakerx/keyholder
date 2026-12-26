@@ -515,6 +515,58 @@ async fn a_machine_whose_day_is_full_says_so_once() {
 }
 
 #[tokio::test]
+async fn reads_that_find_no_room_are_told_once_a_day() {
+    let mut w = world().await;
+    let doc = w.folder("The site needs a small fix.").await;
+    let file = |action, path: String| Touched {
+        at: now(),
+        times: 1,
+        account: Some("agent".into()),
+        loan: doc.id,
+        action,
+        path,
+        to: None,
+        program: "/usr/bin/x".to_owned(),
+        size: None,
+        cut: false,
+        root: false,
+        login: None,
+        refused: None,
+    };
+    let first = file(FileAction::Written, "w".into());
+    w.send(vec![], vec![first]).await;
+    // Writing took the half of the room that reading may use.
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5100)
+         INSERT INTO activity_files
+             (host_id, batch, at, times, loan_id, identity_id, account, action, path, program, cut, as_root, until)
+         SELECT host_id, batch, at, 1, loan_id, identity_id, account, action, 'w' || i, program, 0, 0, until
+           FROM activity_files, n",
+    )
+    .execute(w.store.pool())
+    .await
+    .unwrap();
+    assert!(w.findings().await.is_empty());
+    let mut seen = false;
+    for b in 0..3 {
+        let read = (0..5).map(|i| file(FileAction::Read, format!("r{b}-{i}")));
+        w.send(vec![], read.collect()).await;
+        let all = w.findings().await;
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!((all[0].1.as_str(), all[0].2), ("flood", 1));
+        if !seen {
+            w.seen(&all[0].0, 1).await;
+            seen = true;
+        }
+    }
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM activity_files WHERE action = 'read'")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+#[tokio::test]
 async fn what_was_found_before_an_error_is_told() {
     let mut w = world().await;
     for (n, program) in [(1, "sudo"), (2, "crontab")] {
