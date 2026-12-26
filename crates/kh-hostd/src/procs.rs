@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One of a process's files, such as `status`. Nothing if the process has ended.
 ///
@@ -18,6 +18,26 @@ pub fn read(pid: u32, file: &str) -> io::Result<Option<String>> {
         Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => Ok(None),
         Err(e) => Err(io::Error::new(e.kind(), format!("process {pid}: {e}"))),
     }
+}
+
+/// Where cgroup v2 is mounted. A machine that has cgroup v1 as well keeps it in a folder beside those.
+///
+/// # Errors
+///
+/// It isn't, or that can't be read.
+pub fn cgroups() -> io::Result<PathBuf> {
+    // Someone's own file system may be at a place whose name is no text.
+    let mounts = fs::read("/proc/self/mounts")?;
+    mounted(&String::from_utf8_lossy(&mounts))
+        .ok_or_else(|| io::Error::new(ErrorKind::Unsupported, "this machine has no cgroup v2"))
+}
+
+fn mounted(mounts: &str) -> Option<PathBuf> {
+    mounts.lines().find_map(|l| {
+        let mut f = l.split(' ').skip(1);
+        let (at, kind) = (f.next()?, f.next()?);
+        (kind == "cgroup2").then(|| at.into())
+    })
 }
 
 /// When a process started, in ticks since the boot. With its number, this tells it from a later one. Nothing if it has ended.
