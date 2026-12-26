@@ -177,6 +177,13 @@ async function askFolder(m, { path, why, minutes, leftOut, included }) {
   return id;
 }
 
+/** A summary with one program that the AI's account started. */
+function summary(number, [program, line]) {
+  const at = Date.now();
+  const ran = [{ at, times: 1, account: "agent", program, line, cut: false, root: false, ring: false, login: null }];
+  return { number, from: at, to: at, ran, more: 0, files: [], more_files: 0, record_sha256: sha256(line) };
+}
+
 test("add a machine, write its rules, decline a hostile request, approve a task", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
@@ -663,6 +670,29 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
   await page.reload();
   await expect(page.locator("#lost")).toHaveCount(0);
+
+  // What the fixed rules point out: it is on Now, its page shows the record as text, and an owner says that it is normal.
+  await call(m.token, "POST", "/activity", summary(1, ["/usr/bin/docker", `docker run --env-file /srv/app/.env '${hostile}'`]));
+  const finding = page.locator('a[href^="/findings/n_"]').first();
+  await expect(async () => {
+    await page.goto(ORIGIN);
+    await expect(finding).toContainText("Build box", { timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  await shot(page, "now-finding");
+  await finding.click();
+  await expect(page.locator("#lines code")).toContainText(hostile);
+  await shot(page, "finding");
+  await page.getByRole("button", { name: "It is normal, with passkey" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/findings#expected`);
+  await expect(page.locator("#expected")).toContainText("/usr/bin/docker");
+  await shot(page, "findings");
+  await page.locator("#new a").first().click();
+  await page.getByRole("button", { name: "I have seen this" }).click();
+  await expect(page.locator("#new")).toContainText("Nothing.");
+  await page.locator("#copies a").first().click();
+  await expect(page.locator("#copy")).toContainText("rule looks_for_secrets");
+  await expect(page.locator("#copy")).not.toContainText(hostile);
+  await shot(page, "finding-copy");
 
   // Off it goes, with no passkey.
   await page.goto(`${ORIGIN}/folders/${lent}`);

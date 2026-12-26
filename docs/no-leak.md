@@ -78,4 +78,6 @@ crate.
   `tests/e2e/first-run.spec.mjs`): the unseal keys appear only on the vault step until one is typed back, never
   again after that, and never in events, the database, `/data`, the secrets folder or the server log. The root token is never
   written anywhere; `Initialized`, `RootClient`, `Tokens` and the wizard's `Work` print redacted.
+- Covered: the watcher's rules and its stricter copy (`tests/watch.rs`): markers in arguments of many forms, in names of
+  files and programs, in a reason and in the vault never appear in the copy, in a finding, its alert or an event.
 - Pending (listed in `coverage.txt`): the server's other pages, API and logs.

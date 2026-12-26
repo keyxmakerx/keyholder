@@ -445,6 +445,25 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  if (page === "finding" && $("expect")) {
+    const form = $("expect");
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      KH.clearError();
+      const btn = $("expect-btn");
+      busy(btn, true);
+      try {
+        const input = { program: $("e-program").value, days: Number($("e-days").value) };
+        const r = await stepUp("watch.expect", form.dataset.finding, input);
+        window.location.assign(r.next);
+      } catch (e) {
+        KH.showError(e);
+      } finally {
+        busy(btn, false);
+      }
+    });
+  }
+
   if (page === "key-replace") {
     const form = $("replace");
     if (form) {

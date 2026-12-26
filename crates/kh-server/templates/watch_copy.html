@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-stack">
+  <p class="kh-eyebrow"><a href="/findings">Findings</a> / <a href="/identities/{{ id }}">{{ name }}</a></p>
+  <h1>What an AI service would get to see about {{ name }}</h1>
+  <p>This is the copy for the last day. Nothing of it was sent. Names, addresses, accounts and every value that Keyholder doesn't know to be harmless are replaced by markers.</p>
+  <p class="kh-muted">It still says which programs ran and when, and most names of folders and files. Such a name can hold something private that Keyholder can't recognise.</p>
+</div>
+
+<section class="kh-stack" aria-labelledby="copy-h">
+  <h2 id="copy-h">The copy</h2>
+  {% if count == 0 %}
+  <p class="kh-muted" id="nothing">Nothing happened in the last day.</p>
+  {% else %}
+  <p class="kh-small kh-muted">{{ count }} lines{% if more > 0 %}. {{ more }} more don't fit, and would only be given as a number{% endif %}.</p>
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="copy-h"><pre id="copy">{{ text }}</pre></div>
+  {% endif %}
+</section>
+
+{% if !names.is_empty() %}
+<section class="kh-panel" aria-labelledby="names-h" id="names">
+  <h2 id="names-h" class="kh-h">What the markers stand for</h2>
+  <p class="kh-small">Only you see this list.</p>
+  <dl class="kh-facts kh-small">{% for n in names %}<div><dt>{{ n.0 }}</dt><dd>{{ n.1 }}</dd></div>{% endfor %}</dl>
+</section>
+{% endif %}
+{% endblock %}
