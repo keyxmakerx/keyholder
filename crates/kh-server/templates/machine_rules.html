@@ -6,12 +6,19 @@
   <p class="kh-muted">Anything not here is refused before it reaches you. What is here still needs your passkey each time.</p>
 </div>
 
-<form id="rules" class="kh-stack-l" data-machine="{{ id }}" data-after="{{ serial }}" data-deliveries="{{ deliveries }}" autocomplete="off" novalidate>
+<form id="rules" class="kh-stack-l" data-machine="{{ id }}" data-after="{{ serial }}" autocomplete="off" novalidate>
   <section class="kh-panel" aria-labelledby="tasks-h">
     <h2 id="tasks-h">Tasks</h2>
     <p class="kh-muted">Each is one fixed command that you write.</p>
     <div class="kh-stack-l" id="tasks">{% for t in tasks %}{% include "rules_task.html" %}{% endfor %}</div>
     <div class="kh-row"><button type="button" class="kh-btn" id="add-task">Add a task</button></div>
+  </section>
+
+  <section class="kh-panel" aria-labelledby="deliveries-h">
+    <h2 id="deliveries-h">Deliveries to services</h2>
+    <p class="kh-muted">A key's value that a service on this machine needs. The AI can ask for it to be put there, and never gets it itself.</p>
+    <div class="kh-stack-l" id="deliveries">{% for d in deliveries %}{% include "rules_delivery.html" %}{% endfor %}</div>
+    <div class="kh-row"><button type="button" class="kh-btn" id="add-delivery"{% if keys.is_empty() %} disabled{% endif %}>Add a delivery</button></div>
   </section>
 
   <section class="kh-panel" aria-labelledby="grants-h">
@@ -58,5 +65,6 @@
 <template id="blank-task">{% for t in blank_task %}{% include "rules_task.html" %}{% endfor %}</template>
 <template id="blank-grant">{% for g in blank_grant %}{% include "rules_grant.html" %}{% endfor %}</template>
 <template id="blank-folder">{% for d in blank_folder %}{% include "rules_folder.html" %}{% endfor %}</template>
+<template id="blank-delivery">{% for d in blank_delivery %}{% include "rules_delivery.html" %}{% endfor %}</template>
 <template id="blank-input">{% for i in blank_input %}{% include "rules_input.html" %}{% endfor %}</template>
 {% endblock %}

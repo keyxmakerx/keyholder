@@ -17,7 +17,7 @@ use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 
 use super::said::{self, SaidView};
-use super::{chrome, fmt, folders, person_or_redirect, query, visits};
+use super::{chrome, deliveries, fmt, folders, person_or_redirect, query, visits};
 use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
 use crate::web::{AppState, Chrome, page};
@@ -33,6 +33,7 @@ const KINDS: &[(&str, &str)] = &[
     ("root", "Root commands"),
     ("folder", "Folders"),
     ("visit", "SSH visits"),
+    ("delivery", "Deliveries"),
     ("program", "Programs it started"),
     ("file", "Files in lent folders"),
     ("gap", "Gaps in the recording"),
@@ -273,6 +274,27 @@ async fn let_in(pool: &SqlitePool, w: &Want<'_>, now: i64, out: &mut Vec<Entry>)
             link: Some(format!("/visits/{}", r.id)),
             text: Some(shown(&r.reason)),
             notes: vec![visits::how(&r, now)],
+            machine: Some(r.machine),
+            key: r.id,
+        });
+    }
+    Ok(())
+}
+
+async fn delivered(
+    pool: &SqlitePool,
+    w: &Want<'_>,
+    now: i64,
+    out: &mut Vec<Entry>,
+) -> AppResult<()> {
+    for r in deliveries::asked(pool, w.identity, (w.from, w.until), w.host, SOME).await? {
+        out.push(Entry {
+            at: r.created_at,
+            kind: "delivery",
+            what: format!("Asked to have {} delivered", r.what()),
+            link: Some(format!("/deliveries/{}", r.id)),
+            text: Some(shown(&r.reason)),
+            notes: vec![deliveries::how(&r, now)],
             machine: Some(r.machine),
             key: r.id,
         });
@@ -572,7 +594,8 @@ async fn machines(pool: &SqlitePool, identity: &str) -> AppResult<BTreeMap<Strin
           WHERE EXISTS (SELECT 1 FROM activity_programs p WHERE p.identity_id = ?1 AND p.host_id = h.id)
              OR EXISTS (SELECT 1 FROM root_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)
              OR EXISTS (SELECT 1 FROM folder_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)
-             OR EXISTS (SELECT 1 FROM ssh_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)",
+             OR EXISTS (SELECT 1 FROM ssh_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)
+             OR EXISTS (SELECT 1 FROM delivery_requests r WHERE r.identity_id = ?1 AND r.host_id = h.id)",
     )
     .bind(identity)
     .fetch_all(pool)
@@ -730,6 +753,9 @@ pub async fn show(
     }
     if is("visit") {
         let_in(pool, &want, now, &mut all).await?;
+    }
+    if is("delivery") {
+        delivered(pool, &want, now, &mut all).await?;
     }
     if is("program") {
         programs(pool, &want, &mut all).await?;

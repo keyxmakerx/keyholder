@@ -8,12 +8,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use kh_core::activity::{Batch, FileAction, Flood, Ran, Refused, Touched};
-use kh_core::id::{IdentityId, SshVisitId};
+use kh_core::id::{IdentityId, KeyId, SshVisitId};
 use kh_proof::passkey::Passkeys;
 use kh_proof::terms::Terms;
 use kh_server::config::Config;
 use kh_server::web::{App, router};
-use kh_testkit::machine::{Machine, rules, rules_with_ssh};
+use kh_testkit::machine::{Machine, rules, rules_with_ssh, with_delivery};
 use kh_testkit::{Agent, FakeVault, Owner};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -1243,11 +1243,9 @@ async fn the_machine_pages_check_rules_and_say_what_waits() {
     );
     // The form can't change a delivery yet, so it carries them.
     let edit = w.page(&format!("{host}/rules")).await;
-    at(
-        &edit,
-        "data-deliveries=\"{&#34;site-db&#34;:{&#34;key&#34;:&#34;k_",
-    );
-    at(&edit, "data-deliveries=\"[&#34;site-db&#34;]\"");
+    // This key was never there, so it can stay in the rule but not be chosen anew.
+    at(&edit, "db-password (it doesn't exist any more)</option>");
+    at(&edit, "data-deliveries=\"site-db\"");
     w.sign_policy(&m, true).await;
 
     // Taking away needs nobody at the machine. A page that was opened before the last change is refused, here and
@@ -2062,4 +2060,230 @@ async fn the_visit_pages_follow_a_visit_and_the_rules_form_asks_about_its_key() 
         &page,
         "refused: your rules for that machine don&#39;t have the key",
     );
+}
+
+/// Adds a key that is only stored, and gives its id.
+async fn stored_key(w: &mut World, name: &str) -> KeyId {
+    let form = [
+        ("name", name),
+        ("kind", "api_key"),
+        ("lend", "store"),
+        ("value_source", "entered"),
+        ("value", "delivered-value-7c1e"),
+    ];
+    let r = w.owner.browser.post_form("/keys", &form).await.unwrap();
+    assert_eq!(r.location(), "/keys", "{}", r.body);
+    let id: String = sqlx::query_scalar("SELECT id FROM keys WHERE name = ?")
+        .bind(name)
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    KeyId::parse(&id).unwrap()
+}
+
+#[tokio::test]
+async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_service() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let host = m.answer.host.to_string();
+    let key = stored_key(&mut w, "db-password").await;
+    let form_at = format!("/machines/{host}/rules");
+    let form = w.page(&form_at).await;
+    at(&form, &format!("value=\"{key}\" data-name=\"db-password\""));
+
+    // Each new way to a service needs an answer, and an old one doesn't.
+    let mut mine = with_delivery(rules(w.bot, false), key);
+    let check = format!("{form_at}/check");
+    let checked = async |w: &mut World, rules: &Value, after: u32| {
+        let draft = json!({ "rules": rules, "after": after });
+        let r = w.owner.browser.post_json(&check, &draft).await.unwrap();
+        r.ok_json().unwrap()
+    };
+    let asks = json!([{ "name": "site-db", "key": "db-password", "service": "site.service" }]);
+    assert_eq!(checked(&mut w, &mine, 0).await["deliveries"], asks);
+    let input = json!({ "machines": { &host: mine }, "after": 0 });
+    let (_, r) = w
+        .owner
+        .step_up("root.policy", None, input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    mine["deliveries"]["site-db"]["restart"] = json!(false);
+    let r = checked(&mut w, &mine, 1).await;
+    assert_eq!(
+        (&r["deliveries"], &r["widens"]),
+        (&json!([]), &json!(false))
+    );
+    mine["accounts"]["visitor"] =
+        json!({ "identity": w.bot.to_string(), "deliveries": ["site-db"] });
+    // Another account of the same AI is nobody new.
+    assert_eq!(checked(&mut w, &mine, 1).await["deliveries"], json!([]));
+    mine["deliveries"]["site-db"]["to"] =
+        json!({ "as": "file", "path": "/etc/site/db", "reader": { "group": "www-data" } });
+    assert_eq!(checked(&mut w, &mine, 1).await["deliveries"], asks);
+
+    // The form reads back what it wrote.
+    let form = w.page(&form_at).await;
+    for part in [
+        &format!("data-key=\"{key}\" data-key-name=\"db-password\""),
+        "value=\"site.service\"",
+        "value=\"db_password\"",
+        "data-deliveries=\"site-db\"",
+    ] {
+        at(&form, part);
+    }
+    m.report("on").await.unwrap().ok_json().unwrap();
+    let machine = format!("/machines/{host}");
+    let page = w.page(&machine).await;
+    at(&page, "It may ask to have delivered: site-db.");
+    at(
+        &page,
+        "db-password to site.service, which restarts, as the credential db_password",
+    );
+
+    let section = m.section().await.unwrap();
+    let ask = async || {
+        let mut doc = m.delivery(&section, "agent", "site-db", &[7; 32]).unwrap();
+        doc.service.ports = [8080].into();
+        let why = "the <b>site</b> needs its database password";
+        let body = json!({ "delivery": doc.text(), "reason": why });
+        let r = m.api.post("/api/v1/root/deliveries", &body).await.unwrap();
+        r.ok_json().unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let report = async |id: &str, body: Value| {
+        let to = format!("/api/v1/root/deliveries/{id}/report");
+        m.api.post(&to, &body).await.unwrap().ok_json().unwrap();
+    };
+    let id = ask().await;
+    let card_at = format!("/deliveries/{id}");
+    let card = w.page(&card_at).await;
+    // The facts, then the warnings in the order of the decision, then the claim, then the button.
+    let order = [
+        "db-password for site.service",
+        "It runs as www-data, with the groups www-data.",
+        "as its systemd credential db_password",
+        "/usr/bin/site (root&#39;s)",
+        "only the place, never the value",
+        "can make it reveal the value",
+        "listens on the port 8080",
+        "The service restarts when the value arrives.",
+        "This is its claim",
+        "id=\"approve-delivery\"",
+    ]
+    .map(|part| at(&card, part));
+    assert!(order.is_sorted(), "{order:?}");
+    assert!(!card.contains("<b>site</b>"));
+    for p in ["/", "/requests"] {
+        let body = w.page(p).await;
+        at(&body, &format!("href=\"{card_at}\""));
+        at(&body, "Delivery on web, not to the AI");
+        assert!(!body.contains("data-delivery"), "nothing is there yet");
+    }
+    let approve = async |w: &mut World, id: &str| {
+        let (_, r) = w
+            .owner
+            .step_up("delivery.approve", Some(id), json!({}), None)
+            .await
+            .unwrap();
+        r.ok_json().unwrap();
+        // The broker's fetch is in crates/kh-noleak/tests/delivery.rs. Here only its mark counts.
+        sqlx::query("INSERT INTO deliveries (request_id, fetched_at) VALUES (?, ?)")
+            .bind(id)
+            .bind(kh_store::now_ms())
+            .execute(w.store.pool())
+            .await
+            .unwrap();
+    };
+    approve(&mut w, &id).await;
+    at(&w.page(&card_at).await, "Being written.");
+    report(&id, json!({ "state": "written", "restarted": false })).await;
+    let card = w.page(&card_at).await;
+    at(&card, "Delivered just now.");
+    at(&card, "couldn&#39;t restart site.service");
+    let listed = format!("data-delivery=\"{id}\"");
+    for p in ["/", &machine, &format!("/identities/{}", w.bot)] {
+        let body = w.page(p).await;
+        at(&body, &listed);
+        at(&body, "asked for it and doesn't have it");
+    }
+    let line = format!("/identities/{}/timeline?kind=delivery", w.bot);
+    let body = w.page(&line).await;
+    at(
+        &body,
+        "Asked to have db-password for site.service delivered",
+    );
+
+    // Settings lists what a removed passkey approved.
+    let phone = w.owner.add_passkey(&w.base, "Phone").await.unwrap();
+    assert!(!w.page("/settings").await.contains(&listed));
+    w.owner.passkey = phone;
+    let old: String = sqlx::query_scalar("SELECT id FROM passkeys WHERE nickname <> 'Phone'")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let (_, r) = w
+        .owner
+        .step_up("passkey.remove", Some(&old), json!({}), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    at(&w.page("/settings").await, &listed);
+
+    // While nothing is recorded, a read by something else isn't seen, and the pages say so, also later.
+    m.report("off").await.unwrap().ok_json().unwrap();
+    at(&w.page("/").await, "Reads aren&#39;t watched right now");
+    m.report("on").await.unwrap().ok_json().unwrap();
+    at(&w.page("/").await, "Recording was off there for a time");
+    report(&id, json!({ "state": "read_by_other", "uid": 1234 })).await;
+    let body = w.page("/").await;
+    at(&body, "Something other than the service read the value");
+    at(&body, "kh-panel--needs\" data-delivery=");
+    at(&w.page(&card_at).await, "account number 1234");
+
+    // Twice is as good as once.
+    for (from, back) in [("", "/"), ("settings", "/settings#removed-lent")] {
+        let to = format!("{card_at}/take-back");
+        let form = [("from", from)];
+        let r = w.owner.browser.post_form(&to, &form).await.unwrap();
+        assert_eq!(r.location(), back);
+    }
+    let card = w.page(&card_at).await;
+    at(&card, "Being removed.");
+    at(&card, "still has the value in its memory");
+    assert!(!card.contains("take-back\""));
+    report(&id, json!({ "state": "stuck" })).await;
+    at(&w.page("/").await, "not removed yet");
+    let end = format!("sudo kh-hostd delivery end {id}");
+    at(&w.page(&card_at).await, &end);
+    report(&id, json!({ "state": "removed", "why": "taken_back" })).await;
+    at(&w.page(&card_at).await, "Removed: taken back, just now.");
+    for p in ["/", "/settings"] {
+        assert!(!w.page(p).await.contains(&listed));
+    }
+    at(&w.page(&machine).await, "removed: taken back");
+
+    // Declined with a plain form.
+    let id = ask().await;
+    let to = format!("/deliveries/{id}/decline");
+    let r = w.owner.browser.post_form(&to, &[]).await.unwrap();
+    assert_eq!(r.location(), "/requests");
+    at(
+        &w.page("/requests").await,
+        "db-password for site.service on web",
+    );
+
+    // What the machine refused has no document, and the page says why.
+    let id = kh_core::id::DeliveryId::from_parts(1, [3; 10]).unwrap();
+    let refusal = json!({ "id": id, "account": "agent", "delivery": "site-<i>db", "rule": "ai_could_change",
+        "reason": "the site needs its database password" });
+    let r = m
+        .api
+        .post("/api/v1/root/deliveries/refusals", &refusal)
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let card = w.page(&format!("/deliveries/{id}")).await;
+    at(&card, "Refused: the AI could change what the service does");
+    assert!(!card.contains("<i>db") && !card.contains("approve-delivery"));
+    assert!(!w.page("/").await.contains("delivered-value-7c1e"));
 }

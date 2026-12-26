@@ -49,7 +49,8 @@
       <dd>{{ a.identity }}: {% if a.tasks.is_empty() %}no tasks{% else %}{{ a.tasks }}{% endif %}{% if a.one_off %} <span class="kh-muted">It may also ask for one-off commands.</span>{% endif %}
         {% if !a.folders.is_empty() %}<ul class="kh-args">{% for f in a.folders %}<li><code>{{ f.0 }}</code> <span class="kh-muted">{{ f.1 }}</span></li>{% endfor %}</ul>{% endif %}
         {% if let Some(s) = a.ssh %}<p>It may ask to log in over SSH. <span class="kh-muted">{{ s.how }}. Key <code>{{ s.fingerprint }}</code></span></p>
-        {% if s.old_key %}<p class="kh-flag">This AI made a new key since, so it is refused. If that was you, put the new key in the rules.</p>{% endif %}{% endif %}</dd>
+        {% if s.old_key %}<p class="kh-flag">This AI made a new key since, so it is refused. If that was you, put the new key in the rules.</p>{% endif %}{% endif %}
+        {% if !a.deliveries.is_empty() %}<p>It may ask to have delivered: {{ a.deliveries }}.</p>{% endif %}</dd>
     </div>
     {% endfor %}
   </dl>
@@ -59,6 +60,13 @@
   <dl class="kh-facts">
     {% for t in tasks %}
     <div><dt>{{ t.name }}</dt><dd>{{ t.title }} <span class="kh-muted"><code>{{ t.command }}</code></span></dd></div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+  {% if !may_deliver.is_empty() %}
+  <h3>Deliveries to services</h3>
+  <dl class="kh-facts">
+    {% for d in may_deliver %}<div><dt>{{ d.0 }}</dt><dd>{{ d.1 }}</dd></div>
     {% endfor %}
   </dl>
   {% endif %}
@@ -74,6 +82,8 @@
 </section>
 
 {% include "visits_open.html" %}
+
+{% include "deliveries_standing.html" %}
 
 <section class="kh-stack" aria-labelledby="asked-h">
   <h2 id="asked-h" class="kh-eyebrow">What the AIs asked for</h2>

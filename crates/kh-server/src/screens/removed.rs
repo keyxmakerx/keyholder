@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use sqlx::{SqliteConnection, SqlitePool};
 
+use super::deliveries::Standing;
 use super::folders::{self, Lent};
 use super::now::Out;
 use super::visits::Open;
@@ -16,17 +17,21 @@ use crate::web::error::AppResult;
 /// Where on Settings the list is.
 const HREF: &str = "/settings#removed-lent";
 
-/// The keys, folders and visits that are still out.
+/// The keys, folders, visits and delivered values that are still out.
 #[derive(Debug, Default)]
 pub struct StillOut {
     pub keys: Vec<Out>,
     pub folders: Vec<Lent>,
     pub visits: Vec<Open>,
+    pub deliveries: Vec<Standing>,
 }
 
 impl StillOut {
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.folders.is_empty() && self.visits.is_empty()
+        self.keys.is_empty()
+            && self.folders.is_empty()
+            && self.visits.is_empty()
+            && self.deliveries.is_empty()
     }
 
     /// What this person's removed passkeys approved.
@@ -35,6 +40,7 @@ impl StillOut {
             keys: loans,
             folders: lent,
             visits,
+            deliveries,
         } = ids(&mut *pool.acquire().await?, person, None).await?;
         let now = fmt::now_ms();
         let mut found = Self::default();
@@ -51,6 +57,9 @@ impl StillOut {
         if !visits.is_empty() {
             found.visits = Open::all(pool, now, |r| visits.contains(&r.id)).await?;
         }
+        if !deliveries.is_empty() {
+            found.deliveries = Standing::all(pool, now, |r| deliveries.contains(&r.id)).await?;
+        }
         Ok(found)
     }
 }
@@ -61,9 +70,10 @@ pub struct Ids {
     pub keys: BTreeSet<String>,
     pub folders: BTreeSet<String>,
     pub visits: BTreeSet<String>,
+    pub deliveries: BTreeSet<String>,
 }
 
-/// The open loans, folder loans and visits that this person approved with one passkey, or with any that was removed.
+/// The open loans, folder loans, visits and delivered values that this person approved with one passkey, or with any that was removed.
 pub async fn ids(
     conn: &mut SqliteConnection,
     person: &PersonId,
@@ -103,10 +113,23 @@ pub async fn ids(
     .bind(fmt::now_ms() - kh_lend::ROOT_TTL_MS)
     .fetch_all(&mut *conn)
     .await?;
+    // The same for a delivery that the machine hasn't fetched.
+    let deliveries: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT r.id FROM delivery_requests r LEFT JOIN deliveries d ON d.request_id = r.id
+           JOIN step_up_proofs p ON p.id = r.proof_id JOIN hosts h ON h.id = r.host_id
+          WHERE h.removed_at IS NULL AND r.failed_at IS NULL
+            AND iif(d.state IS NULL, r.created_at >= ?3, d.state <> 'removed') AND {BY}"
+    )))
+    .bind(person.to_string())
+    .bind(passkey)
+    .bind(fmt::now_ms() - kh_lend::ROOT_TTL_MS)
+    .fetch_all(&mut *conn)
+    .await?;
     Ok(Ids {
         keys: keys.into_iter().collect(),
         folders: folders.into_iter().collect(),
         visits: visits.into_iter().collect(),
+        deliveries: deliveries.into_iter().collect(),
     })
 }
 

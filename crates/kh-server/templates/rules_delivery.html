@@ -1,0 +1,23 @@
+<fieldset class="kh-rule" data-row="delivery" data-key="{{ d.key }}" data-key-name="{{ d.key_name }}">
+  <div class="kh-form-grid">
+    <label class="kh-field"><span class="kh-legend">Name</span><input data-f="name" type="text" class="kh-mono" maxlength="48" autocapitalize="off" spellcheck="false" value="{{ d.name }}" placeholder="site-db"><span class="kh-hint">What the AI asks for: lower-case letters, digits and dashes.</span></label>
+    <label class="kh-field"><span class="kh-legend">Key</span><select data-f="key">
+      {% if d.key.is_empty() %}<option value="" selected>Choose a key</option>{% else if d.key_gone %}<option value="{{ d.key }}" selected>{{ d.key_name }} (it doesn't exist any more)</option>{% endif %}
+      {% for k in keys %}<option value="{{ k.id }}" data-name="{{ k.name }}"{% if k.id == d.key %} selected{% endif %}>{% if let Some(f) = k.folder %}{{ f }} / {% endif %}{{ k.name }}</option>{% endfor %}
+    </select><span class="kh-hint">Of a login, only the password goes there.</span></label>
+    <label class="kh-field"><span class="kh-legend">Service</span><input data-f="service" type="text" class="kh-mono" maxlength="128" autocapitalize="off" spellcheck="false" value="{{ d.service }}" placeholder="site.service"><span class="kh-hint">It must not run as the AI's account, and the AI must not be able to change its program or settings.</span></label>
+    <label class="kh-field"><span class="kh-legend">How the service gets it</span><select data-f="kind">
+      <option value="credential"{% if !d.file %} selected{% endif %}>As a systemd credential</option>
+      <option value="file"{% if d.file %} selected{% endif %}>In a file</option>
+    </select><span class="kh-hint">Take the credential if the service can read one. systemd gives it to that service only.</span></label>
+    <label class="kh-field" data-for="credential"><span class="kh-legend">Name of the credential</span><input data-f="credential" type="text" class="kh-mono" maxlength="64" autocapitalize="off" spellcheck="false" value="{{ d.credential }}" placeholder="db_password"><span class="kh-hint">The service finds it at $CREDENTIALS_DIRECTORY and this name.</span></label>
+    <label class="kh-field" data-for="file"><span class="kh-legend">File, by its whole path</span><input data-f="path" type="text" class="kh-mono" maxlength="1024" autocapitalize="off" spellcheck="false" value="{{ d.path }}" placeholder="/etc/site/db-password"></label>
+    <label class="kh-field" data-for="file"><span class="kh-legend">Who may read it</span><select data-f="reader-kind">
+      <option value="user"{% if !d.group %} selected{% endif %}>One user</option>
+      <option value="group"{% if d.group %} selected{% endif %}>One group</option>
+    </select></label>
+    <label class="kh-field" data-for="file"><span class="kh-legend">Name of that user or group</span><input data-f="reader" type="text" class="kh-mono" maxlength="32" autocapitalize="off" spellcheck="false" value="{{ d.reader }}" placeholder="www-data"></label>
+  </div>
+  <label class="kh-check"><input data-f="restart" type="checkbox"{% if d.restart %} checked{% endif %}><span>Restart the service when the value arrives<small>Otherwise the service gets it the next time it starts.</small></span></label>
+  <div class="kh-row"><button type="button" class="kh-btn kh-btn--small kh-btn--quiet" data-drop>Remove this delivery</button></div>
+</fieldset>

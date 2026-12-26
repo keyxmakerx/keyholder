@@ -652,6 +652,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
   border: 1px solid var(--kh-line);
   border-radius: var(--kh-r1);
 }
+.kh-keytag.kh-panel--needs { border-color: var(--kh-accent-line); }
 .kh-ring { width: 76px; height: 76px; position: relative; display: grid; place-items: center; }
 .kh-ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
 .kh-ring .kh-ring__track { stroke: var(--kh-sunk); }
