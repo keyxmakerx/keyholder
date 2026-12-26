@@ -1306,6 +1306,12 @@ async fn asking_for_a_decoy_pauses_the_ai_and_tells_the_owner() {
     assert_eq!(sent, 0);
     let keys = page(&mut owner, "/keys").await;
     at(&keys, "decoy");
+    let ci: String = sqlx::query_scalar("SELECT id FROM identities WHERE name = 'CI bot'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    let of = format!("/identities/{ci}");
+    at(&page(&mut owner, &of).await, "Decoys are left out.");
     assert!(!keys.contains(&format!("/keys/{key}/replace")));
 
     let mut pauses = kh_server::pauses::Pauses::new(
@@ -1317,15 +1323,29 @@ async fn asking_for_a_decoy_pauses_the_ai_and_tells_the_owner() {
     .unwrap();
     assert_eq!(pauses.step().await.unwrap(), 0);
 
-    // The answer is the one for a key that does not exist; the next call is refused as paused.
+    // The list of names leaves it out, and the answer is, byte for byte, the one for a key that does not exist; the next
+    // call is refused as paused.
     let agent = Agent::new(s.base.clone(), &ids[0].token).unwrap();
-    let r = agent
-        .post(
-            "/api/v1/requests/key",
-            &json!({ "key": "prod/admin", "duration_secs": 600, "uses": 1, "reason": REASON }),
-        )
-        .await
-        .unwrap();
+    assert!(
+        !agent
+            .get("/api/v1/whoami")
+            .await
+            .unwrap()
+            .body
+            .contains("prod/admin")
+    );
+    let wants = async |key: &str| {
+        let body = json!({ "key": key, "duration_secs": 600, "uses": 1, "reason": REASON });
+        let r = agent.post("/api/v1/requests/key", &body).await.unwrap();
+        let id = r.json().unwrap()["error"]["request_id"].clone();
+        let mut headers = r.headers.clone();
+        headers.remove("date");
+        let same = r.body.replace(id.as_str().unwrap(), "r_");
+        (r, (same, headers))
+    };
+    let (_, missing) = wants("prod/other").await;
+    let (r, decoy) = wants("prod/admin").await;
+    assert_eq!(missing, decoy);
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
     assert_eq!(
         r.json().unwrap()["error"]["refusal"]["rule"],
@@ -1364,4 +1384,44 @@ async fn asking_for_a_decoy_pauses_the_ai_and_tells_the_owner() {
     let got = alerts.recv().await.unwrap();
     assert!(got.contains(kh_server::pauses::PAUSED), "{got}");
     assert!(got.contains("Other") && got.contains("too many"), "{got}");
+
+    // A person pauses one AI from its page: no passkey, an event, an alert, and only that AI.
+    let id: String = sqlx::query_scalar("SELECT id FROM identities WHERE name = 'Other'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    let at_page = format!("/identities/{id}");
+    let (_, fin) = owner
+        .step_up("identity.resume", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    let shown = page(&mut owner, &at_page).await;
+    at(&shown, "Pause Other");
+    let to = format!("{}/pause", at_page);
+    let r = owner.browser.post_form(&to, &[]).await.unwrap();
+    assert_eq!(r.location(), at_page);
+    let shown = page(&mut owner, &at_page).await;
+    at(&shown, "Paused: by the owner");
+    at(&shown, r#"id="resume""#);
+    assert!(!shown.contains(r#"id="pause""#));
+    assert_eq!(pauses.step().await.unwrap(), 1);
+    let got = alerts.recv().await.unwrap();
+    assert!(got.contains("Sam paused Other"), "{got}");
+    let r = other
+        .post("/api/v1/requests/new", &new_key_body(1))
+        .await
+        .unwrap();
+    assert!(r.body.contains("identity_paused"), "{}", r.body);
+
+    let (_, fin) = owner
+        .step_up("identity.resume", Some(&id), json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert_eq!(event_count(&s, "identity.resumed").await, 2);
+    // "Shut it all down" pauses every AI and sends no alert for each.
+    let r = owner.browser.post_json("/shutdown", &json!({})).await;
+    r.unwrap().ok_json().unwrap();
+    assert_eq!(pauses.step().await.unwrap(), 0);
 }

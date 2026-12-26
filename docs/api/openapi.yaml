@@ -41,7 +41,8 @@ info:
     Asking for a canary, or naming one in a read, also pauses the identity, takes back every loan it holds and
     cancels its requests. The pause is written with the refusal; the take-backs are queued and run after the
     answer is formed, so they do not change its timing. The agent learns of the trip only from its next call,
-    which gets `403 identity_paused`.
+    which gets `403 identity_paused`. Every refused request for a key takes at least 50 milliseconds, so the little
+    more that is written for a canary doesn't show.
 
     ## Lending can stop
 
@@ -2350,12 +2351,29 @@ components:
         scope:
           type: object
           required: [folders, keys]
-          description: The folders and keys it may ask for, with their names so a client can show them.
+          description: |
+            The folders and keys it may ask for, with their names so a client can show them. A folder lists the names
+            of its keys, never a value. Decoys are left out, and asking for one is answered as for any key that isn't
+            listed.
           properties:
             folders:
               type: array
               items:
-                $ref: "#/components/schemas/Named"
+                type: object
+                required: [id, name, keys, more_keys]
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  keys:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: string
+                  more_keys:
+                    type: boolean
+                    description: Whether the folder has more keys than are listed.
             keys:
               type: array
               items:

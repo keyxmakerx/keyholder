@@ -12,7 +12,7 @@
 <script src="/static/js/webauthn.js" defer></script>
 <script src="/static/js/pages.js" defer></script>
 </head>
-<body data-page="{{ c.page }}"{% if c.signed_in %} class="kh-signed-in"{% endif %}>
+<body data-page="{{ c.page }}"{% if c.in_app() %} class="kh-signed-in"{% endif %}>
 <a class="kh-skip" href="#main">Skip to content</a>
 <header class="kh-bar">
   <div class="kh-bar__in">
@@ -20,7 +20,7 @@
       <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" d="M6 9h14l7 7-7 7H6z"/><circle cx="11" cy="16" r="2.4" fill="currentColor"/></svg>
       Keyholder
     </a>
-    {% if c.signed_in %}
+    {% if c.in_app() %}
     <button class="kh-halt" type="button" id="halt" aria-describedby="halt-hint"><span>Shut it all down</span></button>
     <p id="halt-hint" class="kh-visually-hidden">Hold for two seconds to take back every loan, pause every identity and seal the vault.</p>
     {% else %}
@@ -28,7 +28,7 @@
     {% endif %}
   </div>
 </header>
-{% if c.signed_in %}
+{% if c.in_app() %}
 <div class="kh-shell">
 <nav class="kh-menu" aria-label="Main">
   <a href="/"{% if c.page == "home" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18"/></svg>Now</a>
@@ -51,6 +51,6 @@
 {% block content %}{% endblock %}
 <noscript><p class="kh-flag">Keyholder needs JavaScript for passkeys.</p></noscript>
 </main>
-{% if c.signed_in %}</div>{% endif %}
+{% if c.in_app() %}</div>{% endif %}
 </body>
 </html>

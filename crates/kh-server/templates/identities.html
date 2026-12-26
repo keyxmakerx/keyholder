@@ -3,42 +3,42 @@
 <div class="kh-flag" role="alert" id="error" hidden></div>
 <div class="kh-stack">
   <h1>AI identities</h1>
-  <p class="kh-muted">Each AI that may ask for keys has its own identity, token and ceiling.</p>
+  <p class="kh-muted">Each AI that may ask for keys has its own identity, token and limits.</p>
 </div>
 
+{% if identities.is_empty() %}
+<p class="kh-muted">No identities yet.</p>
+{% else %}
+<section class="kh-rows kh-rows--ids" aria-label="AI identities" id="identities">
+  <div class="kh-rows__head" aria-hidden="true"><span>Name</span><span>State</span><span>Token</span><span>Out now</span><span>Last seen</span></div>
+  <ul>
+    {% for i in identities %}
+    <li{% if i.paused || i.token.needs %} class="kh-needs"{% endif %}>
+      <div class="kh-rows__name">
+        <a href="{{ i.href }}">{{ i.name }}</a>
+        <span>At most {{ i.ceiling }}</span>
+      </div>
+      <div><span class="kh-rows__l">State</span><span class="kh-status{% if i.paused %} kh-status--paused{% endif %}">{{ i.status }}</span></div>
+      <div><span class="kh-rows__l">Token</span>{{ i.token.line }}</div>
+      <div><span class="kh-rows__l">Out now</span>{{ i.open }} keys{% if i.pending > 0 %}<br><a href="/requests">{{ i.pending }} waiting</a>{% endif %}</div>
+      <div><span class="kh-rows__l">Last seen</span>{{ i.last_seen }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 {% if let Some(e) = error %}<div class="kh-flag" role="alert"><p>{{ e }}</p></div>{% endif %}
-<form method="post" action="/identities" class="kh-row" id="add-identity">
+<form method="post" action="/identities" class="kh-panel" id="add-identity" aria-labelledby="add-h">
   <input type="hidden" name="_csrf" value="{{ c.csrf }}">
+  <h2 id="add-h">Add an AI</h2>
   <div class="kh-field">
     <label for="new-name">New identity's name</label>
     <span class="kh-inline">
       <input type="text" id="new-name" name="name" maxlength="64" required placeholder="CI bot">
       <button type="submit" class="kh-btn">Add identity</button>
     </span>
-    <p class="kh-hint">It starts with a closed ceiling and no token. You set both on its page, with your passkey.</p>
+    <p class="kh-hint">It starts with nothing allowed and no token. You set both on its page, with your passkey.</p>
   </div>
 </form>
-
-{% if identities.is_empty() %}
-<p class="kh-muted">No identities yet.</p>
-{% else %}
-<div class="kh-table-wrap" tabindex="0" role="region" aria-label="AI identities">
-  <table class="kh-table">
-    <thead><tr><th scope="col">Identity</th><th scope="col">Status</th><th scope="col">Token</th><th scope="col">Open loans</th><th scope="col">Waiting</th><th scope="col">Loans, 30 days</th><th scope="col">Last seen</th></tr></thead>
-    <tbody>
-      {% for i in identities %}
-      <tr{% if i.paused || i.token.needs %} class="kh-needs"{% endif %}>
-        <th scope="row"><span class="kh-keyname"><a href="{{ i.href }}">{{ i.name }}</a><span>Ceiling: {{ i.ceiling }}</span></span></th>
-        <td>{{ i.status }}</td>
-        <td>{{ i.token.line }}</td>
-        <td class="kh-num">{{ i.open }}</td>
-        <td class="kh-num">{{ i.pending }}</td>
-        <td class="kh-num">{{ i.loans_30d }}</td>
-        <td class="kh-date">{{ i.last_seen }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-{% endif %}
 {% endblock %}

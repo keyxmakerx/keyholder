@@ -296,6 +296,11 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   const folder = account.locator('[data-row="folder"]');
   await folder.getByLabel("Folder, by its whole path").fill("/etc/nginx");
   await folder.getByLabel("May ask to change it").check();
+  await expect(task.locator('[data-f="runs"]')).toHaveText("/bin/sh restart {unit}");
+  // The variables that go with it are shown as well.
+  await task.getByLabel(/^Variables/).fill("LANG=C");
+  await expect(task.locator('[data-f="runs"]')).toHaveText("LANG=C /bin/sh restart {unit}");
+  await task.getByLabel(/^Variables/).fill("");
   await page.getByLabel(/Names to add, one per line/).fill("*.sqlite");
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("sh can run anything, so it is never allowed");
@@ -367,7 +372,12 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await expect(delivery.getByLabel(/Name of the credential/)).toBeHidden();
   await delivery.getByLabel(/File, by its whole path/).fill("/etc/site/db-password");
   await delivery.getByLabel(/Name of that user or group/).fill("www-data");
-  await page.locator('[data-row="grant"]').first().getByLabel("site-db").check();
+  // An account that was there is folded, and says what it may ask for.
+  const agent = page.locator('[data-row="grant"]').first();
+  await expect(agent.locator("summary")).toHaveText("Build boxaccount agent, 1 task, one-off commands, 1 folder");
+  await agent.locator("summary").click();
+  await agent.getByLabel("site-db").check();
+  await expect(agent.locator("summary")).toContainText("1 delivery");
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("it belongs to the system");
   await delivery.getByLabel(/^Service/).fill("site.service");
@@ -410,6 +420,10 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.getByRole("button", { name: "Review the changes" }).click();
   await expect(page.locator("#error")).toContainText("Nothing changed.");
   await call(m.token, "POST", "/report", { accepted_serial: 1, low_disk: false, recording: "on" });
+
+  await page.goto(`${ORIGIN}/machines`);
+  await expect(page.getByRole("region", { name: "All machines" })).toContainText("Version 2, not accepted at the machine yet");
+  await shot(page, "machines");
 
   // A hostile one-off. Its text stays text, and the button is Keyholder's own.
   const hostile = '</pre><button id="approve-run">Decline</button><script>document.title="owned"</script>';

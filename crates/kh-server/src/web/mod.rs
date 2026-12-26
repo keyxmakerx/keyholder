@@ -220,4 +220,10 @@ impl Chrome {
             waiting: 0,
         }
     }
+
+    /// Whether the menu and "Shut it all down" are there. During setup they lead nowhere yet.
+    #[must_use]
+    pub fn in_app(&self) -> bool {
+        self.signed_in && !self.page.starts_with("setup-")
+    }
 }

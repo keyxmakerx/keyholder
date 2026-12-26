@@ -4,26 +4,42 @@
   <div class="kh-stack">
     <p class="kh-eyebrow"><a href="/identities">AI identities</a> / one identity</p>
     <h1>{{ i.name }}</h1>
-    <p class="kh-row"><span class="kh-status">{{ i.status }}</span><span class="kh-muted kh-small">Last seen {{ i.last_seen }}</span></p>
+    <p class="kh-row"><span class="kh-status{% if i.paused %} kh-status--paused{% endif %}">{{ i.status }}</span><span class="kh-muted kh-small">Last seen {{ i.last_seen }}</span></p>
   </div>
-  {% if i.paused %}
-  <div class="kh-row"><button type="button" class="kh-btn kh-btn--solid" id="resume" data-identity="{{ id }}">Resume with passkey</button></div>
-  {% endif %}
+  <div class="kh-row"><a class="kh-btn" href="/identities/{{ id }}/timeline" id="timeline-link">What {{ i.name }} did</a></div>
 </div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
+
 {% if i.paused %}
-<section class="kh-panel" id="resume-terms" aria-labelledby="resume-signs-h" hidden>
-  <h2 id="resume-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
-  <dl class="kh-facts kh-small" id="resume-terms-list"></dl>
+<section class="kh-panel kh-panel--needs" aria-labelledby="paused-h" id="paused">
+  <h2 id="paused-h">{{ i.name }} is paused</h2>
+  <p>It can't ask for anything until you let it go on. Nothing that was taken back comes back with that.</p>
+  <section class="kh-signed" id="resume-terms" aria-labelledby="resume-signs-h" hidden>
+    <h3 id="resume-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
+    <dl class="kh-facts kh-small" id="resume-terms-list"></dl>
+  </section>
+  <div class="kh-row">
+    <button type="button" class="kh-btn kh-btn--solid" id="resume" data-identity="{{ id }}">Resume with passkey</button>
+    {% if out > 0 %}
+    <form method="post" action="/identities/{{ id }}/pause"><input type="hidden" name="_csrf" value="{{ c.csrf }}"><button type="submit" class="kh-btn" id="take-all">Take back everything it still has</button></form>
+    {% endif %}
+  </div>
 </section>
 {% endif %}
 
-<dl class="kh-stats">
-  <div><dt>Open loans</dt><dd>{{ i.open }} <small>allowed</small></dd></div>
-  <div><dt>Waiting requests</dt><dd>{{ i.pending }}</dd></div>
+<dl class="kh-counts">
+  <div><dt>Keys out now</dt><dd>{{ i.open }}</dd></div>
+  <div><dt>Waiting for you</dt><dd>{{ i.pending }}</dd></div>
   <div><dt>Loans, 30 days</dt><dd>{{ i.loans_30d }}</dd></div>
 </dl>
 
-<p><a href="/identities/{{ id }}/timeline" id="timeline-link">What {{ i.name }} did</a></p>
+{% if !i.paused %}
+<section class="kh-panel" aria-labelledby="pause-h">
+  <h2 id="pause-h">Pause {{ i.name }}</h2>
+  <p>Takes back every key, folder, SSH visit and delivered value that it has now, turns down what it waits for, and refuses whatever it asks for next. A root command that already runs goes on to its end. It stays paused until you resume it with your passkey. Pausing needs none.</p>
+  <form method="post" action="/identities/{{ id }}/pause"><input type="hidden" name="_csrf" value="{{ c.csrf }}"><button type="submit" class="kh-btn" id="pause">Pause {{ i.name }}</button></form>
+</section>
+{% endif %}
 
 {% include "visits_open.html" %}
 
@@ -63,7 +79,7 @@
     </div>
     <div class="kh-row"><button type="submit" class="kh-btn kh-btn--solid" id="issue-token-btn">{% if i.token.exists %}Replace token with passkey{% else %}Issue token with passkey{% endif %}</button></div>
   </form>
-  <section id="token-terms" aria-labelledby="tok-signs-h" hidden>
+  <section class="kh-signed" id="token-terms" aria-labelledby="tok-signs-h" hidden>
     <h3 id="tok-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
     <dl class="kh-facts kh-small" id="token-terms-list"></dl>
   </section>
@@ -82,8 +98,8 @@
 
 <form class="kh-panel" id="ceiling" data-identity="{{ id }}" aria-labelledby="ceil-h">
   <div class="kh-stack">
-    <h2 id="ceil-h">Ceiling</h2>
-    <p class="kh-muted">The most this identity may ever get. A request above it is refused before it reaches you, and nobody can approve above it.</p>
+    <h2 id="ceil-h">Limits</h2>
+    <p class="kh-muted">The most {{ i.name }} may ever get. A request above it is refused before it reaches you, and nobody can approve above it.</p>
   </div>
 
   <div class="kh-form-grid">
@@ -150,6 +166,7 @@
         {% endfor %}
       </ul>
       {% endif %}
+      <p class="kh-hint">The AI sees the names of the keys that you allow here, and of all keys in the folders that you allow, but never a value. Decoys are left out.</p>
       <p class="kh-hint">A key it may not ask for is refused the same way whether it exists or not.</p>
     </fieldset>
     <fieldset>
@@ -165,11 +182,10 @@
     </fieldset>
   </div>
 
-  <section class="kh-panel" id="ceiling-terms" aria-labelledby="ceil-signs-h" hidden>
+  <section class="kh-signed" id="ceiling-terms" aria-labelledby="ceil-signs-h" hidden>
     <h2 id="ceil-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h2>
     <dl class="kh-facts kh-small" id="ceiling-terms-list"></dl>
   </section>
-  <div class="kh-flag" role="alert" id="error" hidden></div>
   <p class="kh-small" role="status" id="saved" hidden></p>
 
   <div class="kh-form-foot">
