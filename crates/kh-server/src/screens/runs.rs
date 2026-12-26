@@ -119,7 +119,6 @@ pub struct File {
     pub name: String,
     pub path: String,
     pub size: u64,
-    pub sha256: String,
     pub lines: usize,
     pub contents: String,
 }
@@ -158,7 +157,7 @@ fn arguments(doc: &RunDoc, section: Option<&Section>) -> Vec<Arg> {
                 .and_then(|t| t.split_once('{'))
                 .and_then(|(_, n)| n.strip_suffix('}'));
             let note = match (file, input) {
-                (Some(f), _) => Some(format!("the file “{f}”, shown whole below")),
+                (Some(f), _) => Some(format!("the file “{f}”, shown whole here")),
                 (None, Some(n)) => Some(format!("the AI chose the “{n}” in this")),
                 (None, None) if a.is_empty() => Some("empty".into()),
                 (None, None) => None,
@@ -210,7 +209,7 @@ fn flags(doc: &RunDoc, files: &[File], before: i64) -> Vec<Flag> {
     if !files.is_empty() {
         out.push(flag(
             "It uses files that the AI wrote.".into(),
-            "Read them below. If one names another file or program, check that the AI can't change that one.",
+            "Read them whole on this page. If one names another file or program, check that the AI can't change that one.",
         ));
     }
     let texts = || {
@@ -278,23 +277,39 @@ fn run_view(doc: &RunDoc, section: Option<&Section>, contents: Vec<(String, Stri
         .filter(|(k, v)| base.get(*k) != Some(*v))
         .collect();
     let fact = |dt, dd: String, muted: Option<String>| Fact { dt, dd, muted };
-    let hash = |s: &str| format!("SHA-256 {s}");
-    let mut details = vec![
-        fact("Program file", hash(&doc.program.sha256), None),
-        fact("Rules", format!("version {}", doc.serial), None),
-        fact("Request", doc.id.to_string(), None),
-        fact("Machine", doc.host.to_string(), None),
-        fact("AI identity", doc.identity.to_string(), None),
-    ];
-    if let Some(i) = &doc.program.interpreter {
-        details.insert(1, fact("Interpreter", hash(&i.sha256), None));
+    let hash = |dt, s: &str| Fact::new(dt, format!("SHA-256 {s}"));
+    let pairs = |m: &mut dyn Iterator<Item = (&String, &String)>| {
+        m.map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>()
+    };
+    let mut details = vec![Fact::new("Task", doc.task.as_str())];
+    if !doc.inputs.is_empty() {
+        let filled = pairs(&mut doc.inputs.iter()).join(", ");
+        details.push(Fact::new("The AI filled in", filled));
     }
+    details.push(hash("Program file", &doc.program.sha256));
+    if let Some(i) = &doc.program.interpreter {
+        details.push(hash("Interpreter", &i.sha256));
+    }
+    for (name, f) in &doc.files {
+        details.push(hash("File", &format!("{} {name}", f.sha256)));
+    }
+    let every = pairs(&mut doc.env.iter().filter(|(k, _)| !extra.contains_key(k)));
+    details.extend([
+        Fact::new("Variables that every run gets", every.join(" ")),
+        Fact::new("Rules", format!("version {}", doc.serial)),
+        Fact::new("Request", doc.id.to_string()),
+        Fact::new("Machine", doc.host.to_string()),
+        Fact::new("AI identity", doc.identity.to_string()),
+        Fact::new("AI's account", format!("{} ({})", doc.account, doc.uid)),
+        Fact::new("One-time number", doc.nonce.as_str()),
+        Fact::new("Form", format!("version {}", doc.v)),
+    ]);
     RunView {
         program: doc.program.asked.clone(),
         real: (doc.program.path != doc.program.asked).then(|| doc.program.path.clone()),
         interpreter: doc.program.interpreter.as_ref().map(|i| i.path.clone()),
         args: arguments(doc, section),
-        env: extra.iter().map(|(k, v)| format!("{k}={v}")).collect(),
+        env: pairs(&mut extra.iter().map(|(k, v)| (*k, *v))),
         files: contents
             .into_iter()
             .map(|(name, contents)| {
@@ -302,7 +317,6 @@ fn run_view(doc: &RunDoc, section: Option<&Section>, contents: Vec<(String, Stri
                 File {
                     path: file_path(doc.id, &name),
                     size: known.map_or(0, |f| f.size),
-                    sha256: known.map(|f| f.sha256.clone()).unwrap_or_default(),
                     lines: contents.lines().count(),
                     name,
                     contents,

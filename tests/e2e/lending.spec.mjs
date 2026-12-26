@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import http from "node:http";
+import { approveReading, canRead } from "./signed.mjs";
 
 const VAULT_ADDR = process.env.KH_E2E_VAULT_ADDR;
 const VAULT_TOKEN_FILE = process.env.KH_E2E_VAULT_TOKEN_FILE;
@@ -212,10 +213,10 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await shot(page, "now-asking");
   await page.getByRole("link", { name: /Build box asks for/ }).click();
   await expect(page).toHaveURL(`${ORIGIN}/requests/${asked.json.id}`);
-  await expect(page.getByRole("heading", { name: "What Keyholder knows" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What you sign" })).toBeVisible();
   await expect(page.getByText("Asks for a key that does not exist yet.")).toBeVisible();
   await expect(page.locator(".kh-claim blockquote")).toHaveText(REASON);
-  const factsY = (await page.getByRole("heading", { name: "What Keyholder knows" }).boundingBox()).y;
+  const factsY = (await page.getByRole("heading", { name: "What you sign" }).boundingBox()).y;
   const claimY = (await page.locator(".kh-claim").boundingBox()).y;
   const approveY = (await page.getByRole("button", { name: "Approve with passkey" }).boundingBox()).y;
   expect(claimY).toBeLessThan(approveY);
@@ -227,7 +228,10 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   await page.locator("#t-for").fill("5");
   await page.getByLabel("Hosts").fill("service.example");
   await page.getByLabel("Value", { exact: true }).fill(VALUE);
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await canRead(page, ["5", "2", "API key", "grafana/api_key", "service.example", "GET HEAD /**", "Bearer token", asked.json.id, "Build box i_"]);
+  await canRead(page, [REASON, "Grafana", "read-only"], ".kh-claim");
+  const signed = await approveReading(page, "#card-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
+  expect([signed.duration_secs, signed.uses, signed.new_key_name, signed.reason]).toEqual(["300", "2", "grafana/api_key", REASON]);
   await expect(page).toHaveURL(`${ORIGIN}/`);
   await expect(page.getByRole("heading", { name: "Out now" })).toBeVisible();
   await expect(page.locator(".kh-keytag")).toContainText("grafana/api_key");
@@ -317,11 +321,16 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   expect(forge.status).toBe(201);
   await page.goto(`${ORIGIN}/requests/${forge.json.id}`);
   // The card says where it goes and that it can change things.
-  await expect(page.locator(".kh-req-facts")).toContainText("forge.example");
-  await expect(page.locator(".kh-req-facts")).toContainText("git-push /me/app");
+  await expect(page.locator(".kh-signed")).toContainText("forge.example");
+  await expect(page.locator(".kh-signed")).toContainText("git-push /me/app");
   await expect(page.getByText("It can change things there, not only read them.")).toBeVisible();
   await shot(page, "request-destination");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  // Before the tap, in words: all of it but the reason stands inside the corners.
+  await canRead(page, ["e2e/forge", "API key", "Brokered", "forge.example", "GET HEAD /**", "git-push /me/app", "GET /admin/**", "One request, which is one vault read", forge.json.id, "Build box i_", "0 of 1 allowed", "10 min, 2 uses"]);
+  await canRead(page, [REASON], ".kh-claim");
+  const [boxed] = await page.locator(".kh-signed").allInnerTexts();
+  const terms = await approveReading(page, "#card-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
+  for (const k of ["request", "identity", "key", "destination_sha256"]) expect(boxed).toContain(terms[k]);
   await expect(page).toHaveURL(`${ORIGIN}/`);
   expect(await signs()).toBe(before + 6);
   const fresh = await ai.post("/api/v1/read", { key: "e2e/forge", reason: REASON });
@@ -343,8 +352,9 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   expect(again.status, again.text).toBe(201);
   await page.reload();
   await page.getByRole("link", { name: /Build box asks for/ }).click();
+  await page.getByText("Add a note if you decline").click();
   await page.getByLabel("A note for the agent (optional)").fill("Not tonight.");
-  await page.getByRole("button", { name: "Decline this request" }).click();
+  await page.getByRole("button", { name: "Decline", exact: true }).click();
   await expect(page).toHaveURL(`${ORIGIN}/`);
   const declined = await ai.get(`/api/v1/requests/${again.json.id}`);
   expect(declined.json.state).toBe("declined");

@@ -363,7 +363,7 @@ fn flags(d: &FolderDoc) -> Vec<Flag> {
     if !d.included.is_empty() {
         flag(
             "The AI asks for files that look like secrets.",
-            "They are listed below. If you approve, count what is in them as seen, and change those passwords afterwards.",
+            "They are listed on this page. If you approve, count what is in them as seen, and change those passwords afterwards.",
         );
     }
     if d.already_open {
@@ -469,20 +469,46 @@ impl DocView {
         Self {
             facts,
             lists: lists.into_iter().flatten().collect(),
-            details: vec![
-                fact("Rules", format!("version {}", d.serial), None),
-                fact("Request", d.id.to_string(), None),
-                fact("Machine", d.host.to_string(), None),
-                fact("AI identity", d.identity.to_string(), None),
-                fact(
-                    "The folder itself",
-                    format!("inode {} on device {}", d.inode, d.dev),
-                    None,
-                ),
-            ],
+            details: details(d),
             minutes: d.minutes,
         }
     }
+}
+
+/// The rest of the document, so that everything the passkey signs can be read.
+fn details(d: &FolderDoc) -> Vec<Fact> {
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    let mut out = vec![
+        Fact::new("A Git repository", yes(d.git)),
+        Fact::new("Open to its account already", yes(d.already_open)),
+    ];
+    for (dt, n) in [
+        ("Secrets that it asks for", d.included.len()),
+        ("Secrets that stay closed", d.left_out.count as usize),
+        (
+            "Files that start programs",
+            d.starts_programs.count as usize,
+        ),
+    ] {
+        if n == 0 {
+            out.push(Fact::new(dt, "none found"));
+        }
+    }
+    out.extend([
+        Fact::new("Size of all files", format!("{} bytes", d.bytes)),
+        Fact::new(
+            "The folder itself",
+            format!("inode {} on device {}", d.inode, d.dev),
+        ),
+        Fact::new("Rules", format!("version {}", d.serial)),
+        Fact::new("Request", d.id.to_string()),
+        Fact::new("Machine", d.host.to_string()),
+        Fact::new("AI identity", d.identity.to_string()),
+        Fact::new("AI's account", format!("{} ({})", d.account, d.uid)),
+        Fact::new("One-time number", d.nonce.as_str()),
+        Fact::new("Form", format!("version {}", d.v)),
+    ]);
+    out
 }
 
 /// What the machine counted when a loan ended.

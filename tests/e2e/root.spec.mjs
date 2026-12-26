@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import http from "node:http";
+import { approveReading, canRead, canReadDocument } from "./signed.mjs";
 import { notesOnly } from "./vault.mjs";
 
 // Nothing here reads a key, so a vault that only keeps Keyholder's note is enough. The token file lives
@@ -110,6 +111,9 @@ function newId(kind) {
   return `${kind}_${out}`;
 }
 
+/** Every document asked for, by its id: what the owner's passkey would sign. */
+const documents = {};
+
 /** Asks for a run. The fields stand in the order the helper writes them in. */
 async function ask(m, { task, inputs = {}, program, args, files = {}, why, timeout }) {
   const section = JSON.parse((await call(m.token, "GET", "/policy")).policy.section);
@@ -135,6 +139,7 @@ async function ask(m, { task, inputs = {}, program, args, files = {}, why, timeo
     timeout_secs: timeout,
   };
   await call(m.token, "POST", "/requests", { run: JSON.stringify(run), reason: why, files });
+  documents[id] = run;
   return id;
 }
 
@@ -168,6 +173,7 @@ async function askFolder(m, { path, why, minutes, leftOut, included }) {
     already_open: false,
   };
   await call(m.token, "POST", "/folders", { folder: JSON.stringify(folder), reason: why });
+  documents[id] = folder;
   return id;
 }
 
@@ -384,6 +390,9 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(hidden).toBe(0);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "run", documents[bad]);
+  await canRead(page, [WHY], ".kh-claim");
+  await canRead(page, [hostile, "listen 80;"], ".kh-file pre");
   await shot(page, "run-one-off");
   await page.getByRole("button", { name: "Decline" }).last().click();
   await expect(page).toHaveURL(`${ORIGIN}/requests`);
@@ -399,8 +408,9 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     timeout: 90,
   });
   await page.goto(`${ORIGIN}/runs/${good}`);
+  await canReadDocument(page, "run", documents[good]);
   await shot(page, "run-task");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#run-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#outcome")).toContainText("Approved, not started yet.");
   const answer = await call(m.token, "GET", `/requests/${good}`);
   expect(answer.state).toBe("approved");
@@ -433,12 +443,15 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(hidden).toBe(0);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "folder", documents[lent]);
   await shot(page, "folder-asked");
   await page.getByLabel("Minutes, 120 at most").fill("121");
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page.locator("#error")).toContainText("from 1 to 120");
   await page.getByLabel("Minutes, 120 at most").fill("45");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await canRead(page, ["45"]);
+  const given = await approveReading(page, "#folder-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
+  expect(given.minutes).toBe("45");
   await expect(page.locator("#outcome")).toContainText("Approved, not open yet.");
   expect((await call(m.token, "GET", `/folders/${lent}?wait=0&known=wait`)).minutes).toBe(45);
   await call(m.token, "POST", `/folders/${lent}/start`, {});
@@ -480,12 +493,13 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "visit", doc);
   await shot(page, "visit-asked");
   await page.getByLabel("Minutes, 60 at most").fill("61");
   await page.getByRole("button", { name: "Approve with passkey" }).click();
   await expect(page.locator("#error")).toContainText("from 1 to 60");
   await page.getByLabel("Minutes, 60 at most").fill("30");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#visit-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#outcome")).toContainText("Approved, waiting for the machine.");
   const [work] = (await call(m.token, "GET", "/ssh/work")).work;
   expect([work.order, work.minutes]).toEqual(["open", 30]);
@@ -537,8 +551,9 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await canReadDocument(page, "delivery", goes);
   await shot(page, "delivery-asked");
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#delivery-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#outcome")).toContainText("Approved, waiting for the machine.");
   const signed = await call(m.token, "GET", `/deliveries/${goes.id}?wait=0`);
   expect(signed.order).toBe("fetch");
@@ -582,11 +597,14 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  const box = `[data-ready="${next.id}"] .kh-signed`;
+  await canReadDocument(page, "delivery", next, box);
+  await canRead(page, [sha256(JSON.stringify(next))], box);
   await shot(page, "again-ready");
   await page.getByRole("link", { name: "Now" }).click();
   await shot(page, "now-again");
   await page.getByRole("link", { name: /You changed site\/db-password/ }).click();
-  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await approveReading(page, "#again-terms-list", () => page.getByRole("button", { name: "Approve with passkey" }).click());
   await expect(page.locator("#places")).toContainText("approved, waiting for the machine");
   expect((await call(m.token, "GET", `/deliveries/${next.id}?wait=0`)).order).toBe("fetch");
   fetched(next.id);

@@ -591,6 +591,13 @@ pub(super) fn facts(r: &DeliveryRow, d: &DeliveryDoc) -> Vec<Fact> {
 }
 
 pub(super) fn details(d: &DeliveryDoc) -> Vec<Fact> {
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    let ports: Vec<String> = d.service.ports.iter().map(u16::to_string).collect();
+    let ports = if ports.is_empty() {
+        "none".to_owned()
+    } else {
+        ports.join(", ")
+    };
     let ids = [
         ("Rule", format!("{}, version {}", d.delivery, d.serial)),
         ("Request", d.id.to_string()),
@@ -599,7 +606,12 @@ pub(super) fn details(d: &DeliveryDoc) -> Vec<Fact> {
         ("AI's account", format!("{} ({})", shown(&d.account), d.uid)),
         ("Key", d.rule.key.to_string()),
         ("Service's account number", d.service.uid.to_string()),
+        ("Restart when it arrives", yes(d.rule.restart).to_owned()),
+        ("Kept encrypted", yes(d.encrypted).to_owned()),
+        ("Ports it listens on", ports),
         ("Sealed to", d.seal_to.clone()),
+        ("One-time number", d.nonce.clone()),
+        ("Form", format!("version {}", d.v)),
     ];
     let hashes = d.service.programs.iter().chain(&d.service.unit);
     let hashes = hashes.map(|f| ("SHA-256", format!("{} {}", shown(&f.path), f.sha256)));

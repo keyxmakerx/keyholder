@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% import "q.html" as q %}
 {% block page_mod %} kh-req{% endblock %}
 {% block content %}
 {% include "halt.html" %}
 <section class="kh-req-top" aria-labelledby="visit-h">
   <p class="kh-eyebrow">{{ eyebrow }}</p>
-  <h1 id="visit-h">{{ who }} asks to log in to {{ machine }}</h1>
+  <h1 id="visit-h">{% if pending %}Let {{ who }} log in to {{ machine }}?{% else %}{{ who }} asked to log in to {{ machine }}{% endif %}</h1>
   <p class="kh-muted kh-small">{{ asked }}</p>
 </section>
 
@@ -25,36 +26,27 @@
 
 <div class="kh-req-grid">
 <div class="kh-req-facts">
-<section class="kh-panel" aria-labelledby="facts-h">
-  <div class="kh-panel__head">
-    <h2 id="facts-h" class="kh-eyebrow">What it gets</h2>
-  </div>
+<section class="{% if pending %}kh-signed{% else %}kh-panel{% endif %}" aria-labelledby="facts-h">
+  <h2 id="facts-h" class="kh-eyebrow">What it gets</h2>
   <p class="kh-key" id="account">{{ account }} on {{ machine }}</p>
-  <dl class="kh-facts">
-    {% for f in facts %}
-    <div>
-      <dt>{{ f.dt }}</dt>
-      <dd>{{ f.dd }}{% if let Some(m) = f.muted %} <span class="kh-muted">{{ m }}</span>{% endif %}</dd>
-    </div>
-    {% endfor %}
-  </dl>
+  {% if pending %}
+  <div class="kh-term">
+    <label for="minutes">Minutes, {{ minutes }} at most</label>
+    <div class="kh-term__val"><input class="kh-term__long" id="minutes" type="number" inputmode="numeric" min="1" max="{{ minutes }}" step="1" value="{{ minutes }}"><span>minutes</span></div>
+    <p class="kh-hint">You can give less time, never more.</p>
+  </div>
+  {% endif %}
+  {% call q::facts(facts) %}{% endcall %}
+  {% call q::also(details, pending) %}{% endcall %}
 </section>
+</div>
+
+<div class="kh-req-side">
 <section class="kh-claim" aria-labelledby="claim-h">
   <h2 id="claim-h" class="kh-claim__label">The AI's reason. This is its claim; Keyholder has not checked it.</h2>
   <blockquote>{{ reason }}</blockquote>
 </section>
 {% include "said.html" %}
-</div>
-
-<div class="kh-req-side">
-{% if !details.is_empty() %}
-<details class="kh-more">
-  <summary>Request details</summary>
-  <dl class="kh-facts kh-small">
-    {% for f in details %}<div><dt>{{ f.dt }}</dt><dd><code>{{ f.dd }}</code></dd></div>{% endfor %}
-  </dl>
-</details>
-{% endif %}
 
 {% if pending %}
 <div class="kh-flag" role="alert" id="error" hidden></div>
@@ -64,8 +56,7 @@
 <div class="kh-decide">
   <p>Count everything that this account can read there as seen. Ending the visit doesn't take that back.</p>
   <p class="kh-small">The machine records the programs that the AI starts, not what a script does inside. At the end it closes the way in and ends every program of this account.</p>
-  <label class="kh-field"><span class="kh-legend">Minutes, {{ minutes }} at most</span><input id="minutes" type="number" inputmode="numeric" min="1" max="{{ minutes }}" step="1" value="{{ minutes }}"></label>
-  <p class="kh-small kh-muted">Your passkey signs exactly what is shown here. The machine {{ machine }} checks that signature itself. The time starts when the AI can log in, and you can take it back earlier.</p>
+  <p class="kh-small kh-muted">Your passkey signs exactly what is inside the corners. The machine {{ machine }} checks that signature itself. The time starts when the AI can log in, and you can take it back earlier.</p>
   <section id="visit-terms" aria-labelledby="visit-signs-h" hidden>
     <h2 id="visit-signs-h" class="kh-eyebrow">The signed document</h2>
     <dl class="kh-facts kh-small" id="visit-terms-list"></dl>
