@@ -219,12 +219,24 @@ impl std::error::Error for BadMessage {}
 ///
 /// [`BadMessage`] if it is over [`MAX_MESSAGE`].
 pub fn encode<T: Serialize>(message: &T) -> Result<Zeroizing<Vec<u8>>, BadMessage> {
+    encode_up_to(message, MAX_MESSAGE)
+}
+
+/// [`encode`] with another limit, for a channel with longer messages.
+///
+/// # Errors
+///
+/// [`BadMessage`] if it is over the limit.
+pub fn encode_up_to<T: Serialize>(
+    message: &T,
+    most: usize,
+) -> Result<Zeroizing<Vec<u8>>, BadMessage> {
     // Sized up front so that growing the buffer leaves no copy of a token behind.
-    let mut out = Zeroizing::new(Vec::with_capacity(MAX_MESSAGE + 4));
+    let mut out = Zeroizing::new(Vec::with_capacity(most + 4));
     out.extend_from_slice(&[0; 4]);
     serde_json::to_writer(&mut *out, message).map_err(|_| BadMessage)?;
     let len = out.len() - 4;
-    if len > MAX_MESSAGE {
+    if len > most {
         return Err(BadMessage);
     }
     let len = u32::try_from(len).map_err(|_| BadMessage)?;
@@ -238,9 +250,18 @@ pub fn encode<T: Serialize>(message: &T) -> Result<Zeroizing<Vec<u8>>, BadMessag
 ///
 /// [`BadMessage`] if it is over [`MAX_MESSAGE`].
 pub fn message_len(prefix: [u8; 4]) -> Result<usize, BadMessage> {
+    message_len_up_to(prefix, MAX_MESSAGE)
+}
+
+/// [`message_len`] with another limit.
+///
+/// # Errors
+///
+/// [`BadMessage`] if it is over the limit.
+pub fn message_len_up_to(prefix: [u8; 4], most: usize) -> Result<usize, BadMessage> {
     usize::try_from(u32::from_be_bytes(prefix))
         .ok()
-        .filter(|n| *n <= MAX_MESSAGE)
+        .filter(|n| *n <= most)
         .ok_or(BadMessage)
 }
 

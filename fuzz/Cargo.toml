@@ -88,3 +88,10 @@ path = "fuzz_targets/audit_records.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "review_answer"
+path = "fuzz_targets/review_answer.rs"
+test = false
+doc = false
+bench = false

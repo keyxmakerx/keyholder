@@ -59,6 +59,7 @@ zeroize = "1.9.2"
 tempfile = "3.27.0"
 http-body-util = "0.1.5"
 kh-testkit = { version = "0.2.0-beta.3", path = "../kh-testkit" }
+kh-watcher = { version = "0.2.0-beta.3", path = "../kh-watcher" }
 p256 = { version = "0.14", features = ["ecdsa"] }
 serde_cbor_2 = "0.13.0"
 serde_norway = "0.9.42"
