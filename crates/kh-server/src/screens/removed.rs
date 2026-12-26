@@ -35,7 +35,7 @@ impl StillOut {
     }
 
     /// What this person's removed passkeys approved.
-    pub async fn load(pool: &SqlitePool, person: &PersonId) -> AppResult<Self> {
+    pub async fn load(pool: &SqlitePool, person: &PersonId, offset: i32) -> AppResult<Self> {
         let Ids {
             keys: loans,
             folders: lent,
@@ -58,7 +58,8 @@ impl StillOut {
             found.visits = Open::all(pool, now, |r| visits.contains(&r.id)).await?;
         }
         if !deliveries.is_empty() {
-            found.deliveries = Standing::all(pool, now, |r| deliveries.contains(&r.id)).await?;
+            found.deliveries =
+                Standing::all(pool, (now, offset), |r| deliveries.contains(&r.id)).await?;
         }
         Ok(found)
     }

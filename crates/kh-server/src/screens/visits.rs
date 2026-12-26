@@ -166,6 +166,7 @@ impl Ask {
             href: format!("/visits/{}", r.id),
             who: r.identity.clone(),
             what: r.machine.clone(),
+            verb: "asks for",
             line: format!(
                 "SSH access as {} · {} · waiting {}",
                 shown(&r.account),

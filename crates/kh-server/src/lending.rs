@@ -5,6 +5,7 @@
 //! [`connect`] builds the real one from the vault settings: the vault client, the seal watcher, the
 //! token files and the background sweep.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -295,6 +296,24 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
         conn: &'a mut SqliteConnection,
         id: DeliveryId,
     ) -> R<'a, (DeliveryView, DeliveryDoc)>;
+    /// Asks the machines to deliver a key's new value where the old one is. How many deliveries that is.
+    fn delivery_renew_ask(&self, key: KeyId, by: PersonId) -> R<'_, usize>;
+    /// The deliveries of a key's new value that a passkey is about to approve, if all of them can be.
+    fn delivery_renewable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+        ids: &'a BTreeSet<DeliveryId>,
+    ) -> R<'a, Vec<(DeliveryView, DeliveryDoc)>>;
+    /// Their approval with one signature, inside the step-up's finish transaction.
+    fn delivery_renew_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        key: KeyId,
+        ids: &'a BTreeSet<DeliveryId>,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()>;
     /// The approval of a delivery, inside the step-up's finish transaction.
     fn delivery_approve_in<'a>(
         &'a self,
@@ -649,6 +668,27 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
         id: DeliveryId,
     ) -> R<'a, (DeliveryView, DeliveryDoc)> {
         Box::pin(Lender::delivery_approvable(self, conn, id))
+    }
+    fn delivery_renew_ask(&self, key: KeyId, by: PersonId) -> R<'_, usize> {
+        Box::pin(Lender::delivery_renew_ask(self, key, by))
+    }
+    fn delivery_renewable<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        key: KeyId,
+        ids: &'a BTreeSet<DeliveryId>,
+    ) -> R<'a, Vec<(DeliveryView, DeliveryDoc)>> {
+        Box::pin(Lender::delivery_renewable(self, conn, key, ids))
+    }
+    fn delivery_renew_in<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        key: KeyId,
+        ids: &'a BTreeSet<DeliveryId>,
+        by: PersonId,
+        proof_id: &'a str,
+    ) -> R<'a, ()> {
+        Box::pin(Lender::delivery_renew_in(self, tx, key, ids, by, proof_id))
     }
     fn delivery_approve_in<'a>(
         &'a self,
