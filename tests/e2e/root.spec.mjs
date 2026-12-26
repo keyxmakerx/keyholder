@@ -543,10 +543,13 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   const signed = await call(m.token, "GET", `/deliveries/${goes.id}?wait=0`);
   expect(signed.order).toBe("fetch");
   // There is no broker here, so this sets the mark of the one fetch. crates/kh-noleak/tests/root_helper.rs has them all.
-  const db = new DatabaseSync(join(DATA, "keyholder.sqlite3"));
-  db.exec("PRAGMA busy_timeout = 5000");
-  db.prepare("INSERT INTO deliveries (request_id, fetched_at) VALUES (?, ?)").run(goes.id, Date.now());
-  db.close();
+  const fetched = (id) => {
+    const db = new DatabaseSync(join(DATA, "keyholder.sqlite3"));
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare("INSERT INTO deliveries (request_id, fetched_at) VALUES (?, ?)").run(id, Date.now());
+    db.close();
+  };
+  fetched(goes.id);
   await call(m.token, "POST", `/deliveries/${goes.id}/report`, { state: "written", restarted: true });
   await page.getByRole("link", { name: "Now" }).click();
   await expect(page.locator("#deliveries")).toContainText("delivered just now");
@@ -555,11 +558,49 @@ test("add a machine, write its rules, decline a hostile request, approve a task"
   await page.reload();
   await expect(page.locator("#deliveries")).toContainText("Something other than the service read the value");
   await shot(page, "now-delivery-read");
+
+  // So the owner changes the key, and one tap delivers the new value. The page finds the machine's answer by itself.
+  await page.goto(`${ORIGIN}/keys/${goes.rule.key}/replace`);
+  await page.getByLabel("New value").fill("e2e-new-value-to-deliver");
+  await page.getByRole("button", { name: "Replace with passkey" }).click();
+  await expect(page).toHaveURL(`${ORIGIN}/keys/${goes.rule.key}/deliveries`);
+  await expect(page.locator("#places")).toContainText("asking the machine");
+  await shot(page, "again-asking");
+  expect((await call(m.token, "GET", "/deliveries/work?wait=0")).work).toEqual([{ order: "renew", id: goes.id }]);
+  const next = {
+    ...goes,
+    id: newId("d"),
+    nonce: randomBytes(32).toString("hex"),
+    service: { ...goes.service, programs: [{ path: "/usr/bin/site", owner: 0, sha256: sha256("a newer version") }] },
+  };
+  await call(m.token, "POST", "/deliveries", { delivery: JSON.stringify(next), renews: goes.id });
+  await expect(page.locator("#places")).toContainText("waiting for you", { timeout: 10000 });
+  await expect(page.locator(`[data-ready="${next.id}"]`)).toContainText("The program that site.service starts isn't the one");
+  await expect(page.locator(`[data-ready="${next.id}"]`)).toContainText(sha256(JSON.stringify(next)));
+  for (const w of [1280, 390]) {
+    await page.setViewportSize({ width: w, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await shot(page, "again-ready");
+  await page.getByRole("link", { name: "Now" }).click();
+  await shot(page, "now-again");
+  await page.getByRole("link", { name: /You changed site\/db-password/ }).click();
+  await page.getByRole("button", { name: "Approve with passkey" }).click();
+  await expect(page.locator("#places")).toContainText("approved, waiting for the machine");
+  expect((await call(m.token, "GET", `/deliveries/${next.id}?wait=0`)).order).toBe("fetch");
+  fetched(next.id);
+  await call(m.token, "POST", `/deliveries/${next.id}/report`, { state: "written", restarted: true });
+  await call(m.token, "POST", `/deliveries/${goes.id}/report`, { state: "removed", why: "replaced" });
+  await page.reload();
+  await expect(page.locator("#places")).toContainText("delivered just now");
+  await shot(page, "again-done");
+  await page.getByRole("link", { name: "Now", exact: true }).click();
   await page.getByRole("button", { name: /Take back site\/db-password for site.service/ }).click();
   await expect(page.locator("#deliveries")).toContainText("being removed");
-  expect((await call(m.token, "GET", "/deliveries/work?wait=0")).work).toEqual([{ order: "remove", id: goes.id }]);
-  await call(m.token, "POST", `/deliveries/${goes.id}/report`, { state: "removed", why: "taken_back" });
-  await page.goto(`${ORIGIN}/deliveries/${goes.id}`);
+  expect((await call(m.token, "GET", "/deliveries/work?wait=0")).work).toEqual([{ order: "remove", id: next.id }]);
+  await call(m.token, "POST", `/deliveries/${next.id}/report`, { state: "removed", why: "taken_back" });
+  await page.goto(`${ORIGIN}/deliveries/${next.id}`);
   await expect(page.locator("#outcome")).toContainText("Removed: taken back, just now.");
   await shot(page, "delivery-over");
   await page.goto(`${ORIGIN}/folders/${lent}`);

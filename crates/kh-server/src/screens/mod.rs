@@ -16,6 +16,7 @@ pub mod machines;
 pub mod now;
 pub mod query;
 pub mod removed;
+pub mod renewals;
 pub mod requests;
 pub mod root_query;
 pub mod runs;
@@ -62,6 +63,10 @@ pub fn routes() -> Router<AppState> {
         .route("/loans/{id}/retry", post(now::invite_retry))
         .route("/keys/new", get(keys::new_form))
         .route("/keys/{id}/replace", get(keys::replace_page))
+        .route(
+            "/keys/{id}/deliveries",
+            get(renewals::show).post(renewals::ask),
+        )
         .route("/keys/{id}/destination", get(destination::edit_page))
         .route("/keys/destination/check", post(destination::check))
         .route("/shutdown", post(now::shut_down))
@@ -115,7 +120,9 @@ pub async fn chrome(
               + (SELECT count(*) FROM root_requests WHERE state = 'pending')
               + (SELECT count(*) FROM folder_requests WHERE state = 'pending')
               + (SELECT count(*) FROM ssh_requests WHERE state = 'pending' AND visit_doc IS NOT NULL)
-              + (SELECT count(*) FROM delivery_requests WHERE state = 'pending')",
+              + (SELECT count(*) FROM delivery_requests WHERE state = 'pending' AND renews IS NULL)
+              + (SELECT count(DISTINCT json_extract(delivery_doc, '$.rule.key')) FROM delivery_requests
+                  WHERE state = 'pending' AND renews IS NOT NULL)",
     )
     .fetch_one(app.store.pool())
     .await?;

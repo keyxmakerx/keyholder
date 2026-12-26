@@ -787,7 +787,17 @@ impl StepUpAction for KeyReplaceValue {
                     }
                     e => app_error(e),
                 })?;
-            Ok(json!({ "key": key.to_string(), "replaced": true }))
+            // The services that have the old value: their machines are asked now, and the owner sees what they would do.
+            // The value is changed whether this works or not, and the page can ask again.
+            let mut reply = json!({ "key": key.to_string(), "replaced": true });
+            let asked = l.delivery_renew_ask(key, ctx.person).await;
+            if let Err(e) = &asked {
+                tracing::warn!(error = %e, "the machines weren't asked to deliver a changed value");
+            }
+            if !matches!(asked, Ok(0)) {
+                reply["next"] = json!(format!("/keys/{key}/deliveries"));
+            }
+            Ok(reply)
         })
     }
 }

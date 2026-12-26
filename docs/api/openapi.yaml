@@ -1348,7 +1348,8 @@ paths:
       summary: Wait for a delivered value that has to go
       description: |
         The answer names every delivery that this machine fetched and hasn't removed. One that stands there and isn't
-        named has to go too. The call is held open while there is only `keep` to say.
+        named has to go too. The call is held open while there is only `keep` to say. `renew` is said for 15 minutes at most,
+        and until the machine has passed on a new document or a refusal.
       security:
         - hostToken: []
       parameters:
@@ -1380,7 +1381,8 @@ paths:
       summary: Wait for the owner's decision about a delivery
       description: |
         Once approved, the answer carries the owner's signature. The helper builds the signed terms from its own
-        delivery document and never from this answer. Then it fetches the value from the broker, with
+        delivery document and never from this answer. For a delivery with `renews`, the owner signs one list with the
+        SHA-256 of every document that they approve at once. Then it fetches the value from the broker, with
         `POST /deliveries/{id}` there, sealed to the key in the document. That works once.
       security:
         - hostToken: []
@@ -1764,15 +1766,25 @@ components:
     DeliveryAsk:
       type: object
       additionalProperties: false
-      required: [delivery, reason]
+      required: [delivery]
       properties:
         delivery: { type: string, maxLength: 32768 }
-        reason: { $ref: "#/components/schemas/Reason" }
+        reason:
+          description: The agent's. Required, unless `renews` is there. Then it isn't used.
+          $ref: "#/components/schemas/Reason"
+        renews:
+          description: |
+            The delivery that this one takes the place of, after `renew` was the order for it. No agent asks for it, and it
+            doesn't count towards the brakes.
+          $ref: "#/components/schemas/DeliveryId"
     DeliveryRefused:
       type: object
       additionalProperties: false
-      required: [id, account, delivery, reason, rule]
+      required: [id, account, delivery, rule]
       properties:
+        renews:
+          description: The delivery that it would have taken the place of, after `renew` was the order for it.
+          $ref: "#/components/schemas/DeliveryId"
         id: { $ref: "#/components/schemas/DeliveryId" }
         account: { type: string, maxLength: 32 }
         delivery: { type: string, description: What the agent typed. Cut at 64 characters. }
@@ -1805,7 +1817,13 @@ components:
             type: object
             required: [order, id]
             properties:
-              order: { type: string, enum: [keep, remove] }
+              order:
+                type: string
+                enum: [keep, renew, remove]
+                description: |
+                  `renew`: the key's value was changed and the owner wants the new one there. Look at the service again and
+                  pass on a new document, as for an agent's request but with `renews`. The old value stays until the new
+                  one is written.
               id: { $ref: "#/components/schemas/DeliveryId" }
     DeliveryReport:
       type: object

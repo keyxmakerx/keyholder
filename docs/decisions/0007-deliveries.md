@@ -173,6 +173,24 @@ certificate has to come from the authority that the machine pinned for Keyholder
 - **Rotating the key** in Keyholder lists the deliveries of the old value. Each is delivered again when the owner
   approves it, in one passkey step for all of them. The old value is removed.
 
+## When the key changes
+
+1. Replacing the value asks every machine that has the old one, over its waiting call. No AI takes part, and no brake
+   counts it. The machine checks the service and the account as for a new request, makes a new one-time key and writes a
+   new delivery document. If it refuses, the owner sees why and the old value stays.
+2. The page lists each machine, service and key on a line of its own, then what each machine found, what changed there
+   since the last approval, and the SHA-256 of its document.
+3. One step-up, `delivery.renew`, covers all that are ready, 64 at most. It signs the key's id and the sorted list of
+   those hashes. Each helper builds the terms itself, and delivers only if its own document's hash is in the list and the
+   key is the document's. It never takes this signature for an AI's own request.
+4. The rest is as above. The new value takes the old one's place, and until it is written the old one stays. If the
+   writing fails after it took that place, for example because systemd's drop-in can't be written, both are gone and the page
+   says so.
+
+Each document is good for 15 minutes, counted by the machine's own clock since its start, also while it sleeps. After
+that, or after a restart, the helper has forgotten the one-time key, so an old signature is worth nothing. A machine that
+is off for longer isn't asked any more, and the owner can ask it again from the page.
+
 ## Taking it back
 
 On **Take back**, a removed rule, a paused or removed identity, "Shut it all down", or a removed machine, the helper
@@ -198,8 +216,8 @@ says that something is left, and names the folder's number in its journal. Once 
 | --- | --- |
 | Migrations | 0090-0099 |
 | Ids | `d_` |
-| Step-up | `delivery.approve`. Taking back needs no passkey |
-| Events | `delivery.requested`, `delivery.refused`, `delivery.approved`, `delivery.declined`, `delivery.fetched`, `delivery.written`, `delivery.read_by_other`, `delivery.removed`, `delivery.stuck` |
+| Step-up | `delivery.approve`, and `delivery.renew` after the key changed. Taking back needs no passkey |
+| Events | `delivery.requested`, `delivery.refused`, `delivery.approved`, `delivery.declined`, `delivery.fetched`, `delivery.written`, `delivery.read_by_other`, `delivery.removed`, `delivery.stuck`, `delivery.renew_asked` |
 | Broker | `POST /deliveries/{id}`, machine token only, answers once |
 
 No answer to an agent holds the value, its hash or its length. The no-leak suite gets a marker value delivered and

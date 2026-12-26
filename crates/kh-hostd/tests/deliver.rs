@@ -8,9 +8,9 @@ mod common;
 use common::{Key, ORIGIN, approval, host};
 use kh_core::id::{DeliveryId, IdentityId, KeyId};
 use kh_core::root::Section;
-use kh_core::root::delivery::{DeliveryDoc, DeliveryRule, Reader};
+use kh_core::root::delivery::{DeliveryDoc, DeliveryRule, Reader, renewal_list};
 use kh_core::root::talk::Delivered;
-use kh_hostd::deliver::keeper::{self, Deliveries};
+use kh_hostd::deliver::keeper::{self, Deliveries, Tap};
 use kh_hostd::deliver::{Ai, Around, Found, ReaderId, Systemd, check_reader};
 use kh_hostd::folders::survey::Refusal;
 use kh_hostd::recording::files::Files;
@@ -925,9 +925,12 @@ impl Desk {
             .write_doc(&self.trust, &[], (id, &self.ai), "site-db", key)
     }
 
-    fn signed(&mut self, doc: &DeliveryDoc) -> kh_hostd::records::Approval {
+    fn signed(&mut self, doc: &DeliveryDoc) -> Tap {
         let t = self.key.terms("delivery.approve");
-        approval(self.key.sign(&t.with("delivery", doc.text()).text()))
+        Tap {
+            approval: approval(self.key.sign(&t.with("delivery", doc.text()).text())),
+            list: None,
+        }
     }
 
     fn deliver(&mut self, n: u8, value: &[u8]) -> Result<Delivered, Refusal> {
@@ -1045,7 +1048,7 @@ fn a_credential_is_written_looked_after_and_removed() {
     // A new helper knows of it, and it stands without Keyholder.
     k.again(&w, w.s.clone());
     k.net.away.store(true, Ordering::SeqCst);
-    assert!(!k.d.follow(&k.net));
+    assert_eq!(k.d.follow(&k.net), None);
     for _ in 0..20 {
         later(60);
         k.tick();
@@ -1069,11 +1072,16 @@ fn a_credential_is_written_looked_after_and_removed() {
         order: order.to_owned(),
     };
     *k.net.work.lock().unwrap() = vec![task("keep")];
-    assert!(k.d.follow(&k.net));
+    assert_eq!(k.d.follow(&k.net), Some(Vec::new()));
+    k.tick();
+    assert!(kept.exists());
+    // What the owner wants again stays until the new value is there.
+    *k.net.work.lock().unwrap() = vec![task("renew")];
+    assert_eq!(k.d.follow(&k.net), Some(k.stand()));
     k.tick();
     assert!(kept.exists());
     *k.net.work.lock().unwrap() = vec![task("remove")];
-    assert!(k.d.follow(&k.net));
+    assert_eq!(k.d.follow(&k.net), Some(Vec::new()));
     w.ran();
     k.tick();
     assert!(!kept.exists() && !w.dropin().exists() && !w.at("units/site.service.d").exists());
@@ -1081,12 +1089,12 @@ fn a_credential_is_written_looked_after_and_removed() {
     assert_eq!(k.hears(), gone("taken_back"));
     assert_eq!(k.hears(), []);
     // One that it takes for delivered and that isn't here.
-    assert!(k.d.follow(&k.net));
+    assert_eq!(k.d.follow(&k.net), Some(Vec::new()));
     assert_eq!(k.hears(), gone("not_here"));
 
     k.deliver(3, VALUE).unwrap();
     k.net.unknown.store(true, Ordering::SeqCst);
-    assert!(!k.d.follow(&k.net));
+    assert_eq!(k.d.follow(&k.net), None);
     k.tick();
     assert!(!kept.exists());
 }
@@ -1388,6 +1396,36 @@ fn nothing_is_written_without_the_owners_signature_and_the_right_value() {
     let e = k.d.deliver(&k.trust, &[], doc, a, key, never).unwrap_err();
     assert_eq!(e.rule, "approval_not_valid");
     assert_eq!(k.hears(), gone("approval_not_valid"));
+
+    // One signature may cover several that the owner wants again, if it says so and names this one.
+    for (action, key_of, named, covered) in [
+        ("delivery.renew", 3, true, true),
+        ("delivery.renew", 2, true, true),
+        ("delivery.renew", 3, false, true),
+        ("delivery.renew", 3, true, false),
+        ("delivery.approve", 3, true, true),
+    ] {
+        let key = OneTimeKey::generate();
+        let doc = k.doc(9, &key).unwrap();
+        let list = |named: bool| {
+            let this = if named { doc.text() } else { "one".into() };
+            renewal_list([this.as_str(), "another"])
+        };
+        let of = KeyId::from_parts(1, [key_of; 10]).unwrap();
+        let right = (action, of, named, covered) == ("delivery.renew", doc.rule.key, true, true);
+        let t = k.key.terms(action).with("key", of.to_string());
+        let tap = Tap {
+            approval: approval(k.key.sign(&t.with("deliveries", list(named)).text())),
+            list: Some(list(covered)),
+        };
+        let mut fetched = false;
+        let e = k.d.deliver(&k.trust, &[], doc, tap, key, &mut || {
+            fetched = true;
+            Ok(Vec::new())
+        });
+        assert_eq!((fetched, e.is_err()), (right, true), "{action} {key_of}");
+        k.hears();
+    }
 
     // The program changed since the owner was asked.
     let key = OneTimeKey::generate();

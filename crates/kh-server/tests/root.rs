@@ -2141,6 +2141,11 @@ async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_ser
         at(&body, "Delivery on web, not to the AI");
         assert!(!body.contains("data-delivery"), "nothing is there yet");
     }
+    // It arrives while nothing is recorded there, which the card says before.
+    let off = "Recording is stopped on that machine now";
+    assert!(!card.contains(off));
+    m.report("off").await.unwrap().ok_json().unwrap();
+    at(&w.page(&card_at).await, off);
     let approve = async |w: &mut World, id: &str| {
         let (_, r) = w
             .owner
@@ -2162,6 +2167,10 @@ async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_ser
     let card = w.page(&card_at).await;
     at(&card, "Delivered just now.");
     at(&card, "couldn&#39;t restart site.service");
+    at(&card, "Reads aren&#39;t watched right now");
+    m.report("on").await.unwrap().ok_json().unwrap();
+    let gap = "Reads weren&#39;t watched from 20";
+    at(&w.page("/").await, gap);
     let listed = format!("data-delivery=\"{id}\"");
     for p in ["/", &machine, &format!("/identities/{}", w.bot)] {
         let body = w.page(p).await;
@@ -2195,13 +2204,26 @@ async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_ser
     m.report("off").await.unwrap().ok_json().unwrap();
     at(&w.page("/").await, "Reads aren&#39;t watched right now");
     m.report("on").await.unwrap().ok_json().unwrap();
-    at(&w.page("/").await, "Recording was off there for a time");
+    for page in ["/", "/settings", &card_at] {
+        let body = w.page(page).await;
+        at(&body, gap);
+        at(&body, "because recording was off there");
+        assert!(!body.contains("before, because"), "{page}");
+    }
+    for _ in 0..4 {
+        m.report("off").await.unwrap().ok_json().unwrap();
+        m.report("on").await.unwrap().ok_json().unwrap();
+    }
+    at(&w.page("/").await, ", and 3 times before, because");
     report(&id, json!({ "state": "read_by_other", "uid": 1234 })).await;
     let body = w.page("/").await;
     at(&body, "Something other than the service read the value");
     at(&body, "kh-panel--needs\" data-delivery=");
     at(&body, "1 needs a look");
     at(&w.page(&card_at).await, "account number 1234");
+    let body = w.page("/settings").await;
+    at(&body, "kh-panel--needs\" data-delivery=");
+    at(&body, "account number 1234");
 
     // Twice is as good as once.
     for (from, back) in [("", "/"), ("settings", "/settings#removed-lent")] {
@@ -2249,4 +2271,278 @@ async fn the_delivery_pages_follow_a_value_and_the_rules_form_asks_about_its_ser
     at(&card, "Refused: the AI could change what the service does");
     assert!(!card.contains("<i>db") && !card.contains("approve-delivery"));
     assert!(!w.page("/").await.contains("delivered-value-7c1e"));
+}
+
+#[tokio::test]
+async fn a_changed_keys_new_value_goes_to_every_machine_with_one_signature() {
+    let mut w = world().await;
+    let machines = [w.machine("web").await, w.machine("shop").await];
+    let key = stored_key(&mut w, "db-password").await;
+    let page_at = format!("/keys/{key}/deliveries");
+    let mut mine = serde_json::Map::new();
+    for m in &machines {
+        let rules = with_delivery(rules(w.bot, false), key);
+        mine.insert(m.answer.host.to_string(), rules);
+    }
+    let input = json!({ "machines": mine, "after": 0 });
+    let (_, r) = w
+        .owner
+        .step_up("root.policy", None, input, None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let doc = async |m: &Machine, program: &str| {
+        let section = m.section().await.unwrap();
+        let mut doc = m.delivery(&section, "agent", "site-db", &[7; 32]).unwrap();
+        doc.service.programs[0].sha256 = program.repeat(32);
+        doc
+    };
+    let send = async |m: &Machine, body: Value| {
+        let r = m.api.post("/api/v1/root/deliveries", &body).await.unwrap();
+        r.ok_json().unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let fetched = async |w: &World, id: &str| {
+        sqlx::query("INSERT INTO deliveries (request_id, fetched_at) VALUES (?, ?)")
+            .bind(id)
+            .bind(kh_store::now_ms())
+            .execute(w.store.pool())
+            .await
+            .unwrap();
+    };
+    let report = async |m: &Machine, id: &str, body: Value| {
+        let to = format!("/api/v1/root/deliveries/{id}/report");
+        m.api.post(&to, &body).await.unwrap().ok_json().unwrap();
+    };
+    let work = async |m: &Machine| {
+        let r = m.api.get("/api/v1/root/deliveries/work").await.unwrap();
+        r.ok_json().unwrap()["work"].clone()
+    };
+    let replace = async |w: &mut World| {
+        // A delivery and a change in the same millisecond wouldn't say which came first.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let (id, value) = (key.to_string(), Some("another-value-9d02"));
+        let (_, r) = w
+            .owner
+            .step_up("key.replace_value", Some(&id), json!({}), value)
+            .await
+            .unwrap();
+        r.ok_json().unwrap()
+    };
+
+    // Nothing is delivered, so nobody has to be told where the new value goes.
+    assert_eq!(replace(&mut w).await["next"], Value::Null);
+    at(
+        &w.page(&page_at).await,
+        "No service has its old value from Keyholder",
+    );
+
+    let mut old = Vec::new();
+    for m in &machines {
+        let d = doc(m, "ab").await;
+        let id = send(
+            m,
+            json!({ "delivery": d.text(), "reason": "the site needs it" }),
+        )
+        .await;
+        let (_, r) = w
+            .owner
+            .step_up("delivery.approve", Some(&id), json!({}), None)
+            .await
+            .unwrap();
+        r.ok_json().unwrap();
+        fetched(&w, &id).await;
+        report(m, &id, json!({ "state": "written", "restarted": true })).await;
+        old.push(id);
+    }
+    assert_eq!(replace(&mut w).await["next"], json!(page_at));
+    let body = w.page(&page_at).await;
+    at(&body, "asking the machine");
+    at(&body, "id=\"asking\"");
+    assert!(!body.contains("approve-again") && !body.contains("ask-again"));
+    for (m, old) in machines.iter().zip(&old) {
+        assert_eq!(work(m).await, json!([{ "order": "renew", "id": old }]));
+    }
+
+    // The machines answer, one with a service that isn't as it was.
+    let mut new = Vec::new();
+    let mut hashes = Vec::new();
+    for ((m, old), program) in machines.iter().zip(&old).zip(["ab", "cd"]) {
+        let mut d = doc(m, program).await;
+        // What the helper added there for the first one is no change that the owner has to know of.
+        let mut added = d.service.unit[0].clone();
+        added.path = "/etc/systemd/system/site.service.d/60-keyholder-site-db.conf".to_owned();
+        d.service.unit.push(added);
+        new.push(send(m, json!({ "delivery": d.text(), "renews": old })).await);
+        hashes.push(kh_core::root::delivery::renewal_list([d.text().as_str()]));
+        assert_eq!(work(m).await, json!([{ "order": "keep", "id": old }]));
+    }
+    let body = w.page(&page_at).await;
+    for (name, hash) in ["web", "shop"].iter().zip(&hashes) {
+        at(&body, &format!("db-password for site.service on {name}"));
+        at(&body, hash);
+    }
+    assert_eq!(
+        body.matches("The program that site.service starts").count(),
+        1
+    );
+    assert!(!body.contains("The settings of site.service"), "{body}");
+    at(&body, "these 2 deliveries");
+    assert!(!body.contains("id=\"asking\"") && !body.contains("ask-again"));
+    // It is one thing to answer, and no AI asked for it.
+    for p in ["/", "/requests"] {
+        let body = w.page(p).await;
+        let asks = format!("href=\"{page_at}\"");
+        let links = format!("<a {asks}>Deliver the new value");
+        let n = body.matches(&asks).count() - body.matches(&links).count();
+        assert_eq!(n, 1);
+        at(&body, "You changed <code>db-password</code>");
+        assert!(!body.contains("not to the AI"));
+    }
+    let line = format!("/identities/{}/timeline?kind=delivery", w.bot);
+    let asked = "Asked to have db-password for site.service delivered";
+    assert_eq!(w.page(&line).await.matches(asked).count(), 2);
+    // Its own card leads to the page for all of them, and its own approval doesn't work.
+    let card = format!("/deliveries/{}", new[0]);
+    let r = w.owner.browser.get(&card).await.unwrap();
+    assert_eq!(r.location(), page_at);
+    let one = w
+        .owner
+        .step_up("delivery.approve", Some(&new[0]), json!({}), None)
+        .await;
+    assert!(one.map_or(true, |(_, r)| !r.status.is_success()));
+
+    let id = key.to_string();
+    for wrong in [
+        json!({ "deliveries": [] }),
+        json!({ "deliveries": [old[0]] }),
+        json!({}),
+    ] {
+        let r = w
+            .owner
+            .step_up("delivery.renew", Some(&id), wrong, None)
+            .await;
+        assert!(r.map_or(true, |(_, r)| !r.status.is_success()));
+    }
+    let (terms, r) = w
+        .owner
+        .step_up(
+            "delivery.renew",
+            Some(&id),
+            json!({ "deliveries": new }),
+            None,
+        )
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let mut sorted = hashes.clone();
+    sorted.sort();
+    let names: Vec<&str> = terms
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t[0].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["action", "person", "key", "deliveries"]);
+    assert_eq!(terms[3][1], json!(sorted.join(" ")));
+    for (m, id) in machines.iter().zip(&new) {
+        let at = format!("/api/v1/root/deliveries/{id}");
+        let r = m.api.get(&at).await.unwrap().ok_json().unwrap();
+        assert_eq!(r["order"], "fetch");
+        let signed: Value = serde_json::from_str(r["proof"]["terms"].as_str().unwrap()).unwrap();
+        assert_eq!(signed, terms);
+    }
+    fetched(&w, &new[0]).await;
+    report(
+        &machines[0],
+        &new[0],
+        json!({ "state": "written", "restarted": true }),
+    )
+    .await;
+    report(
+        &machines[0],
+        &old[0],
+        json!({ "state": "removed", "why": "replaced" }),
+    )
+    .await;
+    let body = w.page(&page_at).await;
+    at(&body, "delivered just now");
+    at(&body, "approved, waiting for the machine");
+    assert!(!body.contains("approve-again") && !body.contains("ask-again"));
+    at(&w.page(&card).await, "No AI asked for this one");
+    at(
+        &w.page("/").await,
+        "You asked for it, after you changed the key",
+    );
+
+    // The other machine couldn't, says why, and can be asked again.
+    report(
+        &machines[1],
+        &new[1],
+        json!({ "state": "removed", "why": "fetch_failed" }),
+    )
+    .await;
+    let body = w.page(&page_at).await;
+    at(&body, "couldn&#39;t fetch the value");
+    at(&body, "id=\"ask-again\"");
+    let r = w.owner.browser.post_form(&page_at, &[]).await.unwrap();
+    assert_eq!(r.location(), page_at);
+    let refusal = json!({ "id": kh_core::id::DeliveryId::from_parts(1, [3; 10]).unwrap(), "account": "agent",
+        "delivery": "site-db", "rule": "user_is_shared", "renews": old[1] });
+    let r = machines[1]
+        .api
+        .post("/api/v1/root/deliveries/refusals", &refusal)
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    at(
+        &w.page(&page_at).await,
+        "something else there runs as the same user",
+    );
+    // One that nobody asked for isn't taken.
+    let d = doc(&machines[1], "ab").await;
+    let body = json!({ "delivery": d.text(), "renews": old[1] });
+    let r = machines[1]
+        .api
+        .post("/api/v1/root/deliveries", &body)
+        .await
+        .unwrap();
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // The way back to that page is wherever the old value is shown.
+    let host = machines[1].answer.host;
+    let card = format!("/deliveries/{}", old[1]);
+    for p in ["/", &format!("/machines/{host}"), &card] {
+        at(&w.page(p).await, &format!("<a href=\"{page_at}\">"));
+    }
+    // Once the old value is taken back, or gone, the new one doesn't come: neither while it waits nor after the approval.
+    let r = w.owner.browser.post_form(&page_at, &[]).await.unwrap();
+    assert_eq!(r.location(), page_at);
+    let d = doc(&machines[1], "ac").await;
+    let next = send(
+        &machines[1],
+        json!({ "delivery": d.text(), "renews": old[1] }),
+    )
+    .await;
+    let input = json!({ "deliveries": [next.clone()] });
+    let (_, r) = w
+        .owner
+        .step_up("delivery.renew", Some(&id), input.clone(), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let back = format!("/deliveries/{}/take-back", old[1]);
+    let r = w.owner.browser.post_form(&back, &[]).await.unwrap();
+    assert!(r.status.is_redirection(), "{}", r.body);
+    let look = format!("/api/v1/root/deliveries/{next}?wait=0");
+    let r = machines[1].api.get(&look).await.unwrap().ok_json().unwrap();
+    assert_eq!(r["order"], "remove", "{r}");
+    at(
+        &w.page(&format!("/deliveries/{next}")).await,
+        "Never delivered: taken back",
+    );
+    assert!(
+        !w.page(&card)
+            .await
+            .contains(&format!("<a href=\"{page_at}\">"))
+    );
 }

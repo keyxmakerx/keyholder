@@ -199,12 +199,14 @@ pub enum Call {
         /// How many were ended.
         programs_ended: u32,
     },
-    /// Pass on that an account asks for a delivery.
+    /// Pass on that an account asks for a delivery, or that this machine is ready for one that the owner wants again.
     DeliveryAsk {
         /// The delivery document's exact text.
         delivery: String,
-        /// The agent's reason.
+        /// The agent's reason. Empty if the owner wants it again.
         reason: String,
+        /// The delivery that it takes the place of, if the owner wants it again.
+        renews: Option<DeliveryId>,
     },
     /// Record a delivery that was refused here.
     DeliveryRefused {
@@ -214,10 +216,12 @@ pub enum Call {
         account: String,
         /// The rule that it named.
         delivery: String,
-        /// The agent's reason.
+        /// The agent's reason. Empty if the owner wants it again.
         reason: String,
         /// The rule.
         rule: String,
+        /// The delivery that it would have taken the place of.
+        renews: Option<DeliveryId>,
     },
     /// Wait for the owner's decision, up to 25 seconds.
     DeliveryWait {
@@ -252,7 +256,7 @@ pub enum Call {
 pub struct DeliveryTask {
     /// The delivery.
     pub id: DeliveryId,
-    /// `keep` or `remove`.
+    /// `keep`, `renew` or `remove`.
     pub order: String,
 }
 

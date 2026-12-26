@@ -301,7 +301,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
 
 /// Looks after the delivered values, with a thread for each part so that none holds up another.
 fn look_after_deliveries(service: &Arc<Service<NetProcess>>) -> io::Result<()> {
-    let every = |part: fn(&Service<NetProcess>)| {
+    let every = |part: fn(&Arc<Service<NetProcess>>)| {
         let service = service.clone();
         std::thread::Builder::new().spawn(move || {
             loop {
@@ -310,11 +310,24 @@ fn look_after_deliveries(service: &Arc<Service<NetProcess>>) -> io::Result<()> {
             }
         })
     };
-    every(Service::keep_deliveries)?;
+    every(|s| s.keep_deliveries())?;
     every(|s| s.deliveries.tell(&s.net))?;
     every(|s| {
-        if !(matches!(s.trust.exists(), Ok(true)) && s.deliveries.follow(&s.net)) {
+        let again = match s.trust.exists() {
+            Ok(true) => s.deliveries.follow(&s.net),
+            _ => None,
+        };
+        let Some(again) = again else {
             std::thread::sleep(ASK_AGAIN);
+            return;
+        };
+        for id in again {
+            // It waits for the owner, so it can't hold up the others.
+            let s = s.clone();
+            let begun = std::thread::Builder::new().spawn(move || s.deliver_again(id));
+            if let Err(e) = begun {
+                eprintln!("kh-hostd: {id} can't be delivered again now: {e}");
+            }
         }
     })?;
     Ok(())

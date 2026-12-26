@@ -63,13 +63,17 @@ async fn view(app: &AppState, r: &DeliveryView, order: DeliveryOrder) -> ApiResu
 #[serde(deny_unknown_fields)]
 struct AskBody {
     delivery: String,
+    /// An agent's reason. Empty for one that the owner wants again.
+    #[serde(default)]
     reason: String,
+    renews: Option<String>,
 }
 
 async fn ask(State(app): State<AppState>, m: Machine, Body(b): Body<AskBody>) -> ApiResult {
     let ask = DeliveryAsk {
         delivery_doc: b.delivery,
         reason: b.reason,
+        renews: b.renews.as_deref().map(delivery_id).transpose()?,
     };
     let r = m
         .lending
@@ -85,8 +89,10 @@ struct RefusalBody {
     id: String,
     account: String,
     delivery: String,
+    #[serde(default)]
     reason: String,
     rule: String,
+    renews: Option<String>,
 }
 
 /// The helper refused an agent before writing a document. The answer is that refusal, once it is stored.
@@ -97,6 +103,7 @@ async fn refused(State(app): State<AppState>, m: Machine, Body(b): Body<RefusalB
         delivery: b.delivery,
         reason: b.reason,
         rule: b.rule,
+        renews: b.renews.as_deref().map(delivery_id).transpose()?,
     };
     let r = m
         .lending

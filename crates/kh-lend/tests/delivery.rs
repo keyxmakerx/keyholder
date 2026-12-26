@@ -15,7 +15,8 @@ use kh_core::event::Actor;
 use kh_core::id::{DeliveryId, HostId, IdentityId, KeyId, PersonId};
 use kh_core::model::{ExposureTier, KeyKind};
 use kh_core::root::delivery::{
-    DELIVERY_APPROVE_ACTION, DELIVERY_VERSION, DeliveryDoc, ServiceFact, ServiceFile,
+    DELIVERY_APPROVE_ACTION, DELIVERY_RENEW_ACTION, DELIVERY_VERSION, DeliveryDoc, ServiceFact,
+    ServiceFile, renewal_list,
 };
 use kh_core::root::policy::Section;
 use kh_lend::{
@@ -198,6 +199,7 @@ impl World {
         let ask = DeliveryAsk {
             delivery_doc: doc.text(),
             reason: WHY.into(),
+            renews: None,
         };
         Ok(self.lender.delivery_ask(self.host, ask).await?.id)
     }
@@ -223,6 +225,61 @@ impl World {
         tx.commit().await.unwrap();
         self.lender.root_decided();
         Ok(())
+    }
+
+    /// The key's value is changed, a minute later.
+    async fn rotate(&self) {
+        self.at(self.clock.load(Ordering::SeqCst) + MIN);
+        sqlx::query("UPDATE keys SET rotated_at = ? WHERE id = ?")
+            .bind(self.clock.load(Ordering::SeqCst))
+            .bind(self.key.to_string())
+            .execute(self.store.pool())
+            .await
+            .unwrap();
+        self.clock.fetch_add(1000, Ordering::SeqCst);
+    }
+
+    async fn renew(&self, doc: &DeliveryDoc, old: DeliveryId) -> Result<DeliveryId, LendError> {
+        let ask = DeliveryAsk {
+            delivery_doc: doc.text(),
+            reason: String::new(),
+            renews: Some(old),
+        };
+        Ok(self.lender.delivery_ask(self.host, ask).await?.id)
+    }
+
+    /// One signature over these documents, for these requests.
+    async fn approve_all(
+        &self,
+        signed: &[&DeliveryDoc],
+        ids: &[DeliveryId],
+    ) -> Result<(), LendError> {
+        let texts: Vec<String> = signed.iter().map(|d| d.text()).collect();
+        let list = renewal_list(texts.iter().map(String::as_str));
+        let proof = common::store_proof_as(
+            &self.store,
+            DELIVERY_RENEW_ACTION,
+            &self.key.to_string(),
+            self.person,
+            &[("deliveries", list)],
+            None,
+        )
+        .await;
+        let mut tx = self.store.begin_write().await.unwrap();
+        let ids = ids.iter().copied().collect();
+        self.lender
+            .delivery_renew_in(&mut tx, self.key, &ids, self.person, proof.as_str())
+            .await?;
+        tx.commit().await.unwrap();
+        self.lender.root_decided();
+        Ok(())
+    }
+
+    async fn work(&self) -> Vec<(DeliveryId, DeliveryOrder)> {
+        self.lender
+            .delivery_work(self.host, Duration::ZERO)
+            .await
+            .unwrap()
     }
 
     async fn fetch(&self, id: DeliveryId) -> Result<Delivery, LendError> {
@@ -416,6 +473,7 @@ async fn what_the_rules_dont_allow() {
         delivery: "si\u{202e}te".into(),
         reason: WHY.into(),
         rule: rule.into(),
+        renews: None,
     };
     let r = w.lender.delivery_refused(w.host, refusal("No Rule")).await;
     assert!(matches!(r, Err(LendError::BadInput(_))));
@@ -665,4 +723,180 @@ async fn declines_and_floods_pause_the_ai() {
         matches!(last, Err(LendError::IdentityPaused { .. })),
         "{last:?}"
     );
+}
+
+#[tokio::test]
+async fn a_changed_key_is_delivered_again_with_one_signature() {
+    let w = World::new().await;
+    w.at(T0 + MIN);
+    let old = w.written().await;
+    // The machine has read it, so the key isn't out and can be changed.
+    let out = "SELECT count(*) FROM loans WHERE state <> 'ended'";
+    assert_eq!(w.one::<i64>(out).await, 0);
+    let renew_ask = async || w.lender.delivery_renew_ask(w.key, w.person).await.unwrap();
+    // The value is the newest, and nobody asked, so a machine can't say that the owner did.
+    assert_eq!(renew_ask().await, 0);
+    let r = w.renew(&w.doc(), old).await;
+    assert!(matches!(r, Err(LendError::BadInput(_))));
+
+    w.rotate().await;
+    let r = w.renew(&w.doc(), old).await;
+    assert!(matches!(r, Err(LendError::BadInput(_))));
+    assert_eq!(renew_ask().await, 1);
+    assert_eq!(w.work().await, [(old, DeliveryOrder::Renew)]);
+    let doc = w.doc();
+    let new = w.renew(&doc, old).await.unwrap();
+    // It is asked for once, and the old value stands meanwhile.
+    assert_eq!(w.work().await, [(old, DeliveryOrder::Keep)]);
+    assert_eq!(renew_ask().await, 0);
+    let (view, _) = w.lender.delivery_order(w.host, new).await.unwrap();
+    assert!(view.renews == Some(old) && view.reason.contains("its owner"));
+
+    // The card for an AI's request doesn't approve it, and a signature over something else does neither.
+    assert!(matches!(w.approve(new).await, Err(LendError::NotFound)));
+    let other = w.doc();
+    for signed in [&[&other][..], &[&doc, &other]] {
+        let r = w.approve_all(signed, &[new]).await;
+        assert!(matches!(r, Err(LendError::TermsChanged)));
+    }
+    assert!(matches!(
+        w.approve_all(&[&doc], &[new, old]).await,
+        Err(LendError::RequestDecided)
+    ));
+    w.approve_all(&[&doc], &[new]).await.unwrap();
+    w.fetch(new).await.unwrap();
+    w.report(new, DeliveryReport::Written { restarted: false })
+        .await
+        .unwrap();
+    w.report(old, removed("replaced")).await.unwrap();
+    assert_eq!(w.work().await, [(new, DeliveryOrder::Keep)]);
+    assert_eq!(renew_ask().await, 0);
+    assert_eq!(
+        w.events(old).await.last().map(String::as_str),
+        Some("delivery.removed")
+    );
+    assert!(
+        w.events(old)
+            .await
+            .contains(&"delivery.renew_asked".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn one_signature_for_many_gives_each_its_own_proof() {
+    let w = World::new().await;
+    // Two rules, one after the other, so that both stand.
+    let mut two = w.section(2, true);
+    let mut second = two.deliveries["site-db"].clone();
+    second.service = "shop.service".into();
+    two.deliveries.insert("shop-db".into(), second.clone());
+    let may = &mut two.accounts.get_mut("agent").unwrap().deliveries;
+    may.insert("shop-db".into());
+    two.check().unwrap();
+    for (sql, text) in [
+        (
+            "INSERT INTO root_policies (serial, set_by, proof_id, created_at) VALUES (2, ?, 'policy-2', 1)",
+            w.person.to_string(),
+        ),
+        (
+            "INSERT INTO root_policy_sections (serial, host_id, section, sha256) SELECT 2, host_id, ?, zeroblob(32) FROM root_policy_sections",
+            two.text(),
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(text)
+            .execute(w.store.pool())
+            .await
+            .unwrap();
+    }
+    let doc = |shop: bool| {
+        let mut d = w.doc();
+        d.serial = 2;
+        if shop {
+            d.delivery = "shop-db".into();
+            d.rule = second.clone();
+        }
+        d
+    };
+    let mut old = Vec::new();
+    for shop in [false, true] {
+        let id = w.ask(&doc(shop)).await.unwrap();
+        w.approve(id).await.unwrap();
+        w.fetch(id).await.unwrap();
+        w.report(id, DeliveryReport::Written { restarted: false })
+            .await
+            .unwrap();
+        old.push(id);
+    }
+    w.rotate().await;
+    assert_eq!(
+        w.lender.delivery_renew_ask(w.key, w.person).await.unwrap(),
+        2
+    );
+    // One can't take the other's place.
+    let r = w.renew(&doc(false), old[1]).await;
+    assert!(r.is_err());
+    let docs = [doc(false), doc(true)];
+    let mut new = Vec::new();
+    for (d, old) in docs.iter().zip(&old) {
+        new.push(w.renew(d, *old).await.unwrap());
+    }
+    w.approve_all(&[&docs[0], &docs[1]], &new).await.unwrap();
+    let proofs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT p.id, p.terms_text FROM delivery_requests r JOIN step_up_proofs p ON p.id = r.proof_id
+          WHERE r.renews IS NOT NULL ORDER BY p.id",
+    )
+    .fetch_all(w.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(proofs.len(), 2);
+    assert!(proofs[0].0 != proofs[1].0 && proofs[0].1 == proofs[1].1);
+    for id in new {
+        assert_eq!(w.order(id).await, DeliveryOrder::Fetch);
+    }
+}
+
+#[tokio::test]
+async fn delivering_again_says_nothing_about_the_ai_and_does_not_wait_for_ever() {
+    let w = World::new().await;
+    let old = w.written().await;
+    w.rotate().await;
+    let ask = async || {
+        w.clock.fetch_add(1000, Ordering::SeqCst);
+        w.lender.delivery_renew_ask(w.key, w.person).await.unwrap()
+    };
+    for _ in 0..=Config::default().flood_requests + Config::default().decline_streak {
+        assert_eq!(ask().await, 1);
+        let new = w.renew(&w.doc(), old).await.unwrap();
+        w.lender.delivery_decline(new, w.person).await.unwrap();
+    }
+    assert_eq!(
+        w.one::<i64>("SELECT count(*) FROM identities WHERE paused_at IS NOT NULL")
+            .await,
+        0
+    );
+    // The machine refused, and the owner sees why. It isn't asked again and again.
+    ask().await;
+    let refusal = DeliveryRefusal {
+        id: w.doc().id,
+        account: "agent".into(),
+        delivery: "site-db".into(),
+        reason: String::new(),
+        rule: "user_is_shared".into(),
+        renews: Some(old),
+    };
+    let r = w.lender.delivery_refused(w.host, refusal).await;
+    assert_eq!(rule(r), "user_is_shared");
+    assert_eq!(w.work().await, [(old, DeliveryOrder::Keep)]);
+    // A machine that was off doesn't come with it when nobody expects it any more.
+    ask().await;
+    assert_eq!(w.work().await, [(old, DeliveryOrder::Renew)]);
+    w.at(w.clock.load(Ordering::SeqCst) + ROOT_TTL_MS);
+    assert_eq!(w.work().await, [(old, DeliveryOrder::Keep)]);
+    assert!(w.renew(&w.doc(), old).await.is_err());
+    // Nor does one that was taken back meanwhile.
+    ask().await;
+    w.lender.delivery_take_back(old, w.person).await.unwrap();
+    assert_eq!(w.work().await, [(old, DeliveryOrder::Remove)]);
+    assert!(w.renew(&w.doc(), old).await.is_err());
 }
