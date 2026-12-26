@@ -2,7 +2,8 @@
 # Keyholder publishes no image with Claude Code in it: you build this one yourself, and get Claude Code from Anthropic,
 # under its own terms.
 #
-#   docker compose -f deploy/compose.yaml -f deploy/claude-code/compose.yaml --profile watcher build watcher
+#   CLAUDE_CODE_VERSION=<version> \
+#     docker compose -f deploy/compose.yaml -f deploy/claude-code/compose.yaml --profile watcher build watcher
 
 # The Keyholder image that you run, by digest if it is a release. It gives the watcher itself.
 ARG KEYHOLDER=keyholder:local
@@ -12,6 +13,9 @@ FROM debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9ce
 # Anthropic's signing key, from https://code.claude.com/docs/en/setup. The build stops if the key that it gets is
 # another one, or more than one. apt checks each package with it.
 ARG CLAUDE_SIGNER=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+# The version of Claude Code. There is no default, so that nobody gets another one without choosing it. Without it the
+# build stops, and lists the versions there are.
+ARG CLAUDE_CODE_VERSION=
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl gpg; \
@@ -21,7 +25,11 @@ RUN set -eu; \
     echo 'deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main' \
       > /etc/apt/sources.list.d/claude-code.list; \
     apt-get update; \
-    apt-get install -y --no-install-recommends claude-code; \
+    there="$(apt-cache madison claude-code | awk '{ print $3 }' | head -n 10 | paste -sd ' ')"; \
+    [ -n "$CLAUDE_CODE_VERSION" ] || { echo "Set CLAUDE_CODE_VERSION to one of these versions: $there" >&2; exit 1; }; \
+    apt-get install -y --no-install-recommends "claude-code=$CLAUDE_CODE_VERSION" \
+      || { echo "No Claude Code $CLAUDE_CODE_VERSION. There are these versions: $there" >&2; exit 1; }; \
+    echo "Installed Claude Code $(dpkg-query -W -f '${Version}' claude-code)"; \
     apt-get purge -y --auto-remove curl gpg; \
     rm -rf /var/lib/apt/lists/*; \
     install -d -m 0700 -o 65531 -g 65531 /claude /watcher

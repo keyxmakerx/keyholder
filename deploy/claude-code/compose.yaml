@@ -10,6 +10,8 @@ services:
       args:
         # The same image as in the main file. For a release, its digest.
         KEYHOLDER: ${KEYHOLDER_IMAGE:-keyholder:local}
+        # You choose it for each build. Without it the build stops, and lists the versions there are.
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-}
     volumes:
       # Claude Code's own login, which only you make and remove. No other service mounts it.
       - kh-watcher-claude:/claude

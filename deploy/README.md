@@ -266,29 +266,30 @@ machines and keys, addresses and values replaced. Keys, file contents and what p
 | OpenAI and services that work like it | that service's `https` address, a key and the name of a model | that service. One of your own is fine too, on a private address |
 | Claude Code on this server | Claude Code in the watcher's container, signed in by you, as below | Anthropic. It counts towards your Claude plan |
 
-Keyholder tries the service with made-up lines before it connects it. One of them is bad, and the model has to point at it. The key is kept in the watcher's own volume,
-`kh-watcher-key`, and in nothing else. If your service's certificate is from a CA of your own, mount the CA's certificate
-and set `KEYHOLDER_WATCHER_CA_FILE`, as `compose.yaml` shows.
+Keyholder tries the service with made-up lines before it connects it. One of them is bad, and the model has to point at
+it. The key is kept in the watcher's own volume, `kh-watcher-key`, and in nothing else. If your service's certificate is
+from a CA of your own, mount the CA's certificate and set `KEYHOLDER_WATCHER_CA_FILE`, as `compose.yaml` shows.
 
 **Claude Code on this server.** Keyholder's image doesn't have Claude Code in it. You build a small image that takes it
 from Anthropic's own package source and checks Anthropic's signing key, and then sign in yourself:
 
 ```sh
 alias kw='docker compose -f deploy/compose.yaml -f deploy/claude-code/compose.yaml --profile app --profile watcher'
-kw build watcher
+CLAUDE_CODE_VERSION=2.1.352 kw build watcher
 kw run --rm -it --entrypoint claude watcher auth login
 kw up -d
 ```
 
-If you run a release, build with `KEYHOLDER_IMAGE=ghcr.io/keyxmakerx/keyholder@sha256:<digest>` in front.
+You choose the version of Claude Code. Without `CLAUDE_CODE_VERSION`, or with one that isn't there any more, the build
+stops and lists those there are, the newest first. It prints the version that it installed. If you run a release, put
+`KEYHOLDER_IMAGE=ghcr.io/keyxmakerx/keyholder@sha256:<digest>` in front as well.
 
 - The login is in a volume of its own, `kh-watcher-claude`. Keyholder never reads it or shows it. Use this login for
   nothing else.
 - For each review, Claude Code is started with no tools, no settings, no MCP servers and an empty folder. It has to say
   that it has none, and is stopped if it doesn't or if it uses one. It gets the same copy as any other service, and adds
   a few facts of its own, such as the date and the version of the server's Linux.
-- It doesn't update by itself. To update it, build again with `--no-cache --pull` and start it again. Do that now and
-  then.
+- It never updates by itself. Now and then, build again with a newer version and `--no-cache --pull`, and start it again.
 - **Disconnect** on the page stops the reviews, but doesn't delete this login. For that, run
   `kw run --rm --entrypoint claude watcher auth logout`.
 

@@ -159,8 +159,14 @@ jobs:
           # Another user is turned away, so the check above says something.
           watcher 65533:65533 keyholder:check || true
           grep -q 'could not ask for work\|Permission denied' watcher.log
-          docker build --build-arg KEYHOLDER=keyholder:check -t kh-claude-code:check deploy/claude-code
-          docker run --rm --read-only --cap-drop ALL --tmpfs /tmp --entrypoint claude kh-claude-code:check --version
+          # Without a version the build stops and lists what there is, the newest first.
+          recipe() { docker build --progress plain --build-arg KEYHOLDER=keyholder:check "$@" -t kh-claude-code:check deploy/claude-code; }
+          if recipe > claude.log 2>&1; then exit 1; fi
+          version="$(sed -n 's/.*one of these versions: \([0-9][^ ]*\).*/\1/p' claude.log | head -n 1)"
+          grep 'one of these versions: [0-9]' claude.log || { cat claude.log; exit 1; }
+          recipe --build-arg CLAUDE_CODE_VERSION="$version"
+          docker run --rm --read-only --cap-drop ALL --tmpfs /tmp --entrypoint claude kh-claude-code:check --version \
+            | tee /dev/stderr | grep -F "${version%%-*} "
           watcher 65531:65531 kh-claude-code:check
           if grep 'could not ask for work' watcher.log; then exit 1; fi
           docker rm -f kh-server
