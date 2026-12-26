@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 # Only the suite that decision 0007 names.
 hpke = { version = "0.15.3", default-features = false, features = ["alloc", "chacha", "getrandom", "hkdfsha2", "x25519"] }
-kh-core = { version = "0.2.0-beta.3", path = "../kh-core" }
+kh-core = { version = "0.2.0-beta.4", path = "../kh-core" }
 zeroize = "1.9.2"
 
 [dev-dependencies]
