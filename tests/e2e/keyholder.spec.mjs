@@ -191,7 +191,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await page.getByRole("link", { name: "Identities" }).click();
   await page.getByLabel("New identity's name").fill("Build bot");
   await page.getByRole("button", { name: "Add identity" }).click();
-  await expect(page.getByRole("heading", { name: "Build bot" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Build bot", exact: true })).toBeVisible();
   await page.getByLabel("Works only from this address").fill("192.0.2.7");
   await page.getByRole("button", { name: "Issue token with passkey" }).click();
   await expect(page.locator("#enrollment-token")).toHaveText(/^kh_[\w-]{43}$/);

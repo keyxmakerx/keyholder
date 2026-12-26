@@ -566,7 +566,7 @@ details.kh-more[open] > summary::before { content: "\2212"; }
 .kh-field { display: flex; flex-direction: column; gap: var(--kh-s1); }
 .kh-field > label, .kh-legend, legend { font-weight: 650; color: var(--kh-ink); }
 .kh-field .kh-hint { margin-top: 2px; }
-input[type="text"], input[type="url"], input[type="number"], input[type="time"], input[type="date"],
+input[type="text"], input[type="search"], input[type="url"], input[type="number"], input[type="time"], input[type="date"],
 select, textarea {
   font: inherit; font-size: 16px;
   min-height: var(--kh-hit);
@@ -621,7 +621,7 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-counts dd { margin: 0; font: 700 var(--kh-t-2xl)/1.15 var(--kh-mono); color: var(--kh-ink); }
 .kh-counts .kh-needs dd { color: var(--kh-accent); }
 .kh-counts .kh-out dd { color: var(--kh-ok); }
-@media (max-width: 420px) { .kh-counts { gap: var(--kh-s2); } .kh-counts > div { padding: var(--kh-s2) var(--kh-s3); } }
+@media (max-width: 420px) { .kh-counts { gap: var(--kh-s2); } .kh-counts > div { padding: var(--kh-s2) var(--kh-s3); } .kh-counts dd { font-size: var(--kh-t-lg); } }
 
 /* What isn't working, in one list. */
 .kh-fixes { background: var(--kh-surface); border: 1px solid var(--kh-accent-line); border-radius: var(--kh-r2); }
@@ -707,6 +707,44 @@ legend { padding: 0; margin-bottom: var(--kh-s2); }
 .kh-keyname code { color: var(--kh-ink); font-size: var(--kh-t-sm); }
 .kh-keyname span { color: var(--kh-muted); font-size: var(--kh-t-xs); }
 .kh-table tr.kh-needs > :first-child { border-left: 3px solid var(--kh-accent); }
+
+/*
+ * A list with columns. On a computer the names of the columns stand on top; on a phone each value has its name beside
+ * it, so nothing scrolls sideways.
+ */
+.kh-rows { background: var(--kh-surface); border: 1px solid var(--kh-line); border-radius: var(--kh-r2); }
+.kh-rows ul { list-style: none; margin: 0; padding: 0; }
+.kh-rows li { padding: var(--kh-s4); border-top: 1px solid var(--kh-line); display: flex; flex-direction: column; gap: var(--kh-s2); font-size: var(--kh-t-sm); overflow-wrap: anywhere; }
+.kh-rows li[hidden] { display: none; }
+.kh-rows > ul > li:first-child { border-top: 0; }
+.kh-rows li.kh-needs { border-left: 4px solid var(--kh-accent); }
+.kh-rows__head { display: none; }
+.kh-rows__l { display: inline-block; min-width: 7.5em; color: var(--kh-muted); }
+.kh-rows h2 { padding: var(--kh-s3) var(--kh-s4); font: 650 var(--kh-t-sm)/1.4 var(--kh-font); background: var(--kh-bg); border-top: 1px solid var(--kh-line); }
+.kh-rows > section:first-of-type h2 { border-top: 0; }
+.kh-rows h2 span { color: var(--kh-muted); font-weight: 400; margin-left: var(--kh-s2); }
+.kh-rows__name { display: flex; flex-direction: column; gap: var(--kh-s1); }
+.kh-rows__name > code, .kh-rows__name > a { font: 600 var(--kh-t-md)/1.4 var(--kh-mono); color: var(--kh-ink); }
+.kh-rows__name > a { padding: 6px 0; margin: -6px 0; }
+.kh-rows__name > span { color: var(--kh-muted); }
+.kh-rows__tags { display: flex; flex-wrap: wrap; gap: var(--kh-s2); }
+.kh-rows__do { display: flex; flex-wrap: wrap; gap: var(--kh-s2); }
+.kh-tag--out { border-color: var(--kh-ok-line); background: var(--kh-ok-soft); color: var(--kh-ok); }
+.kh-find { max-width: 26em; }
+/* On a phone, the words that wrap stay clear of their label. */
+@media (max-width: 1099px) {
+  .kh-rows li > div:has(> .kh-rows__l) { padding-left: 7.5em; }
+  .kh-rows__l { margin-left: -7.5em; }
+}
+@media (min-width: 1100px) {
+  .kh-rows li, .kh-rows__head { display: grid; gap: var(--kh-s4); align-items: center; }
+  .kh-rows li { padding-block: var(--kh-s3); }
+  .kh-rows--keys li, .kh-rows--keys .kh-rows__head { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) 6.5em 7.5em 9.5em; }
+  .kh-rows--ids li, .kh-rows--ids .kh-rows__head { grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, 1.6fr) 7em 7em; }
+  .kh-rows__head { padding: var(--kh-s3) var(--kh-s4); font-size: var(--kh-t-sm); font-weight: 600; color: var(--kh-ink); background: var(--kh-sunk); }
+  .kh-rows__l { position: absolute; width: 1px; height: 1px; min-width: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .kh-rows li > div { position: relative; }
+}
 
 /* ---------- Setup wizard ---------- */
 

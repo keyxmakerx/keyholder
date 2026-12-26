@@ -1,7 +1,7 @@
-//! Tells the owner when Keyholder pauses an AI by itself: it asked for a decoy key, asked too
-//! often, or was declined too many times in a row. The lending core writes the pause and its
-//! event in one transaction, so this follows the event log and never tells of a pause that did
-//! not happen. A pause by a person sends nothing.
+//! Tells the owner when an AI is paused: by Keyholder itself, because it asked for a decoy key, asked too often or was
+//! declined too many times in a row, or by a person on its page. The lending core writes the pause and its event in one
+//! transaction, so this follows the event log and never tells of a pause that did not happen. "Shut it all down" pauses
+//! every AI at once and sends nothing for each.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,14 +13,21 @@ const POLL: Duration = Duration::from_secs(2);
 
 /// The title of an alert for a decoy.
 pub const DECOY: &str = "Keyholder: an AI asked for a decoy key";
-/// The title of an alert for any other automatic pause.
+/// The title of an alert for any other pause.
 pub const PAUSED: &str = "Keyholder: an AI was paused";
 
 const NEXT: &str =
     "It stays paused until you resume it with your passkey, on its page under Identities.";
 
-/// An event's number and kind, the identity's and the key's names, and the pause's reason.
-type Row = (i64, String, Option<String>, Option<String>, Option<String>);
+/// An event's number and kind, the identity's and the key's names, the pause's reason, and the person who paused it.
+type Row = (
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// Follows the log from where it was when this was made.
 #[derive(Debug)]
@@ -53,7 +60,7 @@ impl Pauses {
         })
     }
 
-    /// Sends an alert for each automatic pause since the last call, and says how many there were.
+    /// Sends an alert for each pause since the last call, and says how many there were.
     ///
     /// # Errors
     ///
@@ -61,23 +68,26 @@ impl Pauses {
     pub async fn step(&mut self) -> sqlx::Result<usize> {
         // Every trip pauses too, so the pause it causes is left out.
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT e.seq, e.kind, i.name, k.name, json_extract(e.data, '$.reason')
+            "SELECT e.seq, e.kind, i.name, k.name, json_extract(e.data, '$.reason'), p.display_name
                  FROM events e
                  LEFT JOIN identities i ON i.id = e.subject
+                 LEFT JOIN persons p ON e.actor = 'person:' || p.id
                  LEFT JOIN keys k ON k.id = json_extract(e.data, '$.key')
                  WHERE e.seq > ?
                    AND (e.kind = 'canary.tripped'
                         OR (e.kind = 'identity.paused' AND e.actor = ?
-                            AND json_extract(e.data, '$.reason') <> ?))
+                            AND json_extract(e.data, '$.reason') <> ?)
+                        OR (e.kind = 'identity.paused' AND json_extract(e.data, '$.reason') = ?))
                  ORDER BY e.seq",
         )
         .bind(self.seen)
         .bind(kh_core::event::Actor::System.to_string())
         .bind(kh_lend::CANARY_PAUSE)
+        .bind(kh_lend::OWNER_PAUSE)
         .fetch_all(self.store.pool())
         .await?;
         let n = rows.len();
-        for (seq, kind, who, key, reason) in rows {
+        for (seq, kind, who, key, reason, person) in rows {
             let who = who.unwrap_or_else(|| "An AI".into());
             let (title, message) = if kind == "canary.tripped" {
                 let key = key.unwrap_or_else(|| "a decoy key".into());
@@ -87,6 +97,12 @@ impl Pauses {
                         "{who} asked for {key}, a decoy that nothing should ask for. Keyholder paused it and is \
                          taking back everything it had. Look at what it was doing. {NEXT}"
                     ),
+                )
+            } else if reason.as_deref() == Some(kh_lend::OWNER_PAUSE) {
+                let person = person.unwrap_or_else(|| "Someone".into());
+                (
+                    PAUSED,
+                    format!("{person} paused {who} and took back everything it had. {NEXT}"),
                 )
             } else {
                 let reason = reason.unwrap_or_default();

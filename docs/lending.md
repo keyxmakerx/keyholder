@@ -135,7 +135,7 @@ so a value the vault does not take leaves no key row and no `key.created` event.
 **A decoy** is the "It is a decoy" choice on the same form (`keys.canary`). It has no destination and a random
 value, and it is never lent or listed to an agent. Asking for it is answered like any key the identity may not ask
 for, but pauses the identity and takes back everything it has. The server follows the event log (`pauses.rs`) and
-sends an alert for this and for every other pause Keyholder makes by itself. A vault read of a decoy is an audit
+sends an alert for this and for every other pause, also one that an owner makes on the page of an identity. A vault read of a decoy is an audit
 mismatch like any other read with no loan.
 
 **Replace value** (`GET /keys/{id}/replace`) is the `key.replace_value` step-up, because a swapped value can

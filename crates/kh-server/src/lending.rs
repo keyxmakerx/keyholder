@@ -106,6 +106,8 @@ pub trait Lending: Send + Sync + std::fmt::Debug + 'static {
     fn take_back(&self, loan: LoanId, by: PersonId) -> R<'_, (LoanView, Revocation)>;
     /// "Shut it all down".
     fn shut_down(&self, by: Actor) -> R<'_, ShutdownReport>;
+    /// The same for one identity. Says whether it was paused now.
+    fn shut_down_one(&self, identity: IdentityId, by: PersonId) -> R<'_, bool>;
     /// Lets lending start again after a shut-down, inside the step-up's finish transaction.
     fn reopen_in<'a>(&'a self, tx: &'a mut WriteTx, by: PersonId) -> R<'a, bool>;
     /// Resumes a paused identity, inside the step-up's finish transaction.
@@ -419,6 +421,9 @@ impl<B: Backend + std::fmt::Debug> Lending for Lender<B> {
     }
     fn shut_down(&self, by: Actor) -> R<'_, ShutdownReport> {
         Box::pin(Lender::shut_down(self, by))
+    }
+    fn shut_down_one(&self, identity: IdentityId, by: PersonId) -> R<'_, bool> {
+        Box::pin(Lender::shut_down_one(self, identity, by))
     }
     fn reopen_in<'a>(&'a self, tx: &'a mut WriteTx, by: PersonId) -> R<'a, bool> {
         Box::pin(Lender::reopen_in(self, tx, by))

@@ -79,6 +79,7 @@ pub fn routes() -> Router<AppState> {
         .route("/identities/{id}", get(identities::show))
         .route("/identities/{id}/timeline", get(timeline::show))
         .route("/identities/{id}/ceiling", post(identities::lower))
+        .route("/identities/{id}/pause", post(identities::pause))
         .route(
             "/identities/{id}/token/revoke",
             post(identities::revoke_token),

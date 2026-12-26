@@ -336,6 +336,23 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Keys: narrow the list while typing. Everything stays on the page.
+  if (page === "keys" && $("find")) {
+    const rows = [...document.querySelectorAll("#keys [data-find]")];
+    const text = rows.map((r) => r.dataset.find.toLowerCase());
+    $("find-field").hidden = false;
+    $("find").addEventListener("input", () => {
+      const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean);
+      let n = 0;
+      rows.forEach((r, i) => {
+        r.hidden = !words.every((w) => text[i].includes(w));
+        if (!r.hidden) n += 1;
+      });
+      for (const g of document.querySelectorAll("#keys [data-group]")) g.hidden = !g.querySelector("[data-find]:not([hidden])");
+      $("find-says").textContent = words.length ? `${n} of ${rows.length} keys` : "";
+    });
+  }
+
   if (page === "key-new") {
     // Show only the value fields that fit the kind and where the value comes from.
     const kind = $("k-kind");
