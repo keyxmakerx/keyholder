@@ -61,6 +61,8 @@
           {% if let Some(l) = e.link %}<a href="{{ l }}">{{ e.what }}</a>{% else %}{{ e.what }}{% endif %}
           {% if let Some(t) = e.text %}<br><code>{{ t }}</code>{% endif %}
           {% if !e.notes.is_empty() %}<br><small class="kh-muted">{{ e.notes }}</small>{% endif %}
+          {% if let Some(s) = e.said %}{% if let Some(l) = s.line %}<br><small class="kh-muted">{{ l }}</small>{% endif %}{% if !s.points.is_empty() %}<br><small class="kh-muted">The AI says that it used it for:</small>
+          <ul class="kh-args">{% for p in s.points %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}{% endif %}
         </td>
       </tr>
       {% endfor %}

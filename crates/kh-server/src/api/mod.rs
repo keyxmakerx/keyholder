@@ -55,6 +55,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/ssh/key", post(set_ssh_key))
         .route("/v1/loans/{id}/return", post(return_loan))
         .route("/v1/loans/{id}/report", post(report_loan))
+        .route("/v1/used/{id}", post(say_used))
         .route("/v1/client", get(client))
         .route("/v1/openapi.json", get(openapi))
         .merge(crate::root::visits::agent_routes())
@@ -144,6 +145,7 @@ fn text_problem(e: &TextError, argv_index: Option<usize>) -> Value {
         TextField::AccessWanted => "access",
         TextField::KeyRef => "key",
         TextField::Note => "note",
+        TextField::Point => "point",
     };
     let mut v = match *e {
         TextError::TooShort { field: f, .. } => {
@@ -497,7 +499,8 @@ async fn status(a: Agent) -> ApiResult {
     } else {
         None
     };
-    Ok(ok(json::status(&s, c.as_ref())))
+    let unsaid = a.lending.unsaid(a.identity).await.map_err(lend_error)?;
+    Ok(ok(json::status(&s, c.as_ref(), &unsaid)))
 }
 
 #[derive(Deserialize)]
@@ -695,6 +698,22 @@ async fn report_loan(a: Agent, Path(id): Path<String>, Body16(b): Body16<ReportB
         }
         Err(e) => Err(lend_error(e)),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaidBody {
+    points: Vec<String>,
+}
+
+async fn say_used(a: Agent, Path(id): Path<String>, Body16(b): Body16<SaidBody>) -> ApiResult {
+    let id = kh_lend::AccessId::parse(&id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "not found"))?;
+    a.lending
+        .say_used(a.identity, id, b.points)
+        .await
+        .map_err(lend_error)?;
+    Ok(ok(json!({ "id": id.to_string(), "said": true })))
 }
 
 /// One `kh` build of this release.

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use super::now::Ask;
 use super::removed::From;
 use super::requests::{Decided, Fact, Flag, state_words};
+use super::said::{self, SaidView};
 use super::{chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
@@ -541,6 +542,7 @@ struct CardPage {
     asked: String,
     pending: bool,
     outcome: Option<String>,
+    said: Option<SaidView>,
     /// What the end of the loan came to.
     counts: Vec<String>,
     /// The account, if a program from before the recording keeps folders there closed.
@@ -636,6 +638,7 @@ pub async fn card(
             " The machine keeps trying. If it is on and connected, look at its log: journalctl -u kh-hostd",
         );
     }
+    let said = said::of(pool, &r.id, now).await?;
     page(&CardPage {
         c: chrome(
             &app,
@@ -662,6 +665,7 @@ pub async fn card(
         } else {
             format!("Asked at {clock}, {}.", fmt::ago(r.created_at, now))
         },
+        said,
         outcome: (!pending).then_some(outcome),
         counts: counts.as_ref().map(counted).unwrap_or_default(),
         old_program,

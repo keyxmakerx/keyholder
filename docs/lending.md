@@ -114,6 +114,16 @@ failed loan (`retry_of`, `failed_loan`, `failed_duration_secs`, `failed_uses`, `
 `failed_note`) and what changed since it was made (`ceiling_changed_since`, `key_rotated_since`,
 `changed_since`). The database refuses any second use, any change to an invitation or report, and any delete.
 
+## What it was used for
+
+`POST /api/v1/used/{id}` with `{"points": […]}` takes what an AI says that it used an access for, once the access is
+over: a loan, a folder, a visit over SSH or a root run (`kh_lend::used`, migration 0067). `kh` asks for it politely when
+an access ends, and `GET /api/v1/status` lists what ended by itself. One to three points of at most 80 characters, once,
+within an hour. Nothing depends on an answer. The points lose the same secret shapes as a note and stay in their row: the
+`activity.said` event holds their SHA-256, and the pages say so if the two no longer fit. The owner sees them as the AI's
+claim, beside what was recorded, never in place of it. A key that was never used or that was reported as not working
+isn't asked about. Neither are deliveries, because there a service uses the value and not the AI.
+
 ## Adding keys and replacing values
 
 **Add a key** (`GET /keys/new`, `POST /keys`) is a plain form with no passkey, because nothing is lent without

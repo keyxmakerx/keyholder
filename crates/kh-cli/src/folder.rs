@@ -142,6 +142,10 @@ fn words(say: &Say) -> String {
         Say::Received => "the root helper has the request".to_owned(),
         Say::FolderWaiting { id } => format!("{id} is waiting for the owner's approval"),
         Say::Starting => "approved, and opening the folder".to_owned(),
+        Say::EndsAll => {
+            "the helper can't pause this account's programs here, so closing the folder ends all of them, this one too"
+                .to_owned()
+        }
         Say::Lent { folder } => format!(
             "open, {}, for {} minutes. Files that look like secrets are left out. Give it back with: kh folder done \
              {}. It is at:",

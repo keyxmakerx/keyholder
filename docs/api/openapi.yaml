@@ -380,6 +380,64 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /api/v1/used/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: A loan (`l_`), a folder (`g_`), a visit over SSH (`s_`) or a root run (`x_`).
+        schema:
+          $ref: "#/components/schemas/AccessId"
+    post:
+      tags: [loans]
+      operationId: sayUsed
+      summary: Say what an access was used for, once it is over
+      description: |
+        Keyholder asks for this politely and nothing depends on it: not answering blocks nothing and raises no
+        alert. The owner sees the points as the AI's claim, beside what was recorded, and they change nothing
+        there. `GET /api/v1/status` lists what can still be answered in `say_what_for`.
+
+        One answer for each access, from the identity that had it, within an hour of its end. Text that looks like
+        a password is removed before it is kept. Works while the identity is paused and while lending is halted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaidBody"
+            example:
+              points: [Pushed release tag v0.4.1, Checked the build status]
+      responses:
+        "200":
+          description: It was kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, said]
+                properties:
+                  id:
+                    $ref: "#/components/schemas/AccessId"
+                  said:
+                    type: boolean
+                    enum: [true]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/InvalidText"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/LendingHalted"
+
   /api/v1/ssh/key:
     post:
       tags: [identity]
@@ -1696,6 +1754,8 @@ components:
         `request_decided` (cancel of a decided request; `request` holds it),
         `loan_ended` (return of an ended loan, or a report on a loan that ended over an hour ago; `loan` holds it),
         `already_reported` (a second report on the same loan; `loan` holds it),
+        `not_over`, `too_late`, `already_said` (what an access was for: it isn't over, it ended over an hour ago, or
+        it was already said),
         `retry_not_invited` (a `retry_of` with no open invitation for this identity),
         `no_usable_loan` (a read naming a key with no active loan with uses left),
         `recording_stopped` (a start on a machine that isn't known to record),
@@ -2128,6 +2188,9 @@ components:
     LoanId:
       type: string
       pattern: "^l_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    AccessId:
+      type: string
+      pattern: "^[lgsx]_[0-7][0-9a-hjkmnp-tv-z]{25}$"
     UseId:
       type: string
       pattern: "^u_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -2716,7 +2779,7 @@ components:
 
     Status:
       type: object
-      required: [paused, lending, requests, loans]
+      required: [paused, lending, requests, loans, say_what_for]
       properties:
         paused:
           oneOf:
@@ -2734,6 +2797,41 @@ components:
           description: Open loans by expiry, then loans ended in the last hour, newest first.
           items:
             $ref: "#/components/schemas/Loan"
+        say_what_for:
+          type: array
+          maxItems: 20
+          description: |
+            Accesses that ended in the last hour and that the identity has said nothing about, newest first. Please
+            answer with `POST /api/v1/used/{id}`. A key that was never used or was reported as not working isn't here.
+          items:
+            type: object
+            required: [id, kind, name, ended_at]
+            properties:
+              id:
+                $ref: "#/components/schemas/AccessId"
+              kind:
+                type: string
+                enum: [key, folder, visit, root]
+              name:
+                type: string
+                description: The key's name, the folder's path, the machine's name or the task's.
+              ended_at:
+                $ref: "#/components/schemas/Time"
+
+    SaidBody:
+      type: object
+      additionalProperties: false
+      required: [points]
+      properties:
+        points:
+          type: array
+          minItems: 1
+          maxItems: 3
+          description: Very short points, in the agent's words. One line each, the same rules as `reason`. Never a value.
+          items:
+            type: string
+            minLength: 3
+            maxLength: 80
 
     ReturnResult:
       type: object
@@ -2794,7 +2892,7 @@ components:
       properties:
         field:
           type: string
-          enum: [key, reason, command_line, service, access, note]
+          enum: [key, reason, command_line, service, access, note, point]
         problem:
           type: string
           enum: [too_short, too_long, edge_whitespace, forbidden, combining_run, whitespace_run]
@@ -2830,6 +2928,9 @@ components:
                 - request_decided
                 - loan_ended
                 - already_reported
+                - not_over
+                - too_late
+                - already_said
                 - retry_not_invited
                 - no_usable_loan
                 - loan_not_usable

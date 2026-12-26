@@ -15,6 +15,7 @@ use kh_core::root::shown::has_lookalike_risk;
 use super::now::Ask;
 use super::requests::{Decided, Fact, Flag, state_words, times};
 use super::root_query::{self, RunRow};
+use super::said::{self, SaidView};
 use super::{chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
@@ -246,6 +247,7 @@ struct CardPage {
     asked: String,
     pending: bool,
     outcome: Option<String>,
+    said: Option<SaidView>,
     title: String,
     /// The run document's parts. `None` when the machine refused before it wrote one.
     run: Option<RunView>,
@@ -403,6 +405,7 @@ pub async fn card(
             |t| t.title.clone(),
         );
     let left = r.created_ms + kh_lend::ROOT_TTL_MS - now;
+    let said = said::of(pool, &r.id, now).await?;
     page(&CardPage {
         c: chrome(&app, format!("{} asks for root", r.identity), "run", &s).await?,
         halt: halt_note(&app).await,
@@ -426,6 +429,7 @@ pub async fn card(
                 fmt::ago(r.created_ms, now)
             )
         },
+        said,
         outcome: (!pending).then(|| outcome(&r, now)),
         pending,
         title,

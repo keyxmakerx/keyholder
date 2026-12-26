@@ -284,6 +284,15 @@ impl Api {
         )?)
     }
 
+    /// `POST /api/v1/used/{id}`: what an access that is over was used for.
+    ///
+    /// # Errors
+    /// Any refusal or transport failure.
+    pub fn used(&self, id: &str, points: &[String]) -> Result<Value, Error> {
+        let body = to_body(&serde_json::json!({ "points": points }))?;
+        Ok(self.json(Method::POST, &format!("api/v1/used/{id}"), Some(body))?)
+    }
+
     fn request_call(
         &self,
         method: Method,

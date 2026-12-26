@@ -1,0 +1,7 @@
+{% if let Some(s) = said %}
+<section class="kh-claim" aria-labelledby="said-h" id="said">
+  <h2 id="said-h" class="kh-claim__label">What the AI says it used this for. This is its claim; Keyholder has not checked it.</h2>
+  {% if !s.points.is_empty() %}<ul class="kh-args">{% for p in s.points %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
+  {% if let Some(l) = s.line %}<p>{{ l }}</p>{% endif %}
+</section>
+{% endif %}

@@ -12,6 +12,7 @@ use crate::account::{self, gid_of, group_names, tool, uid_of};
 use crate::folders::holders::Uids;
 use crate::folders::survey::{Refusal, check_file_system};
 use crate::paths::{Who, could_change};
+use crate::procs;
 use crate::trust::Trust;
 use kh_core::root::Section;
 use kh_core::root::delivery::{DeliveryRule, Reader, ServiceFact, Target};
@@ -234,7 +235,7 @@ impl Systemd {
             creds: tool("systemd-creds").map_err(unclear)?,
             dropins: PathBuf::from("/etc/systemd/system"),
             units: unit::places(),
-            cgroups: PathBuf::from("/sys/fs/cgroup"),
+            cgroups: procs::cgroups().map_err(unclear)?,
             credstore: PathBuf::from(CREDSTORE),
         })
     }

@@ -518,3 +518,40 @@ fn ssh_is_not_started_unless_the_visit_is_open() {
     assert!(!v.kh(&m, &ASK).status.success());
     assert!(v.started().is_none() && !v.at("ssh/web.hosts").exists());
 }
+
+#[test]
+fn asks_politely_what_a_loan_was_for_and_sends_the_answer() {
+    let m = Mock::start(common::behaviour());
+    let question = format!("kh used {LOAN_ID} 'point' 'point'");
+    for args in [&["return", LOAN_ID][..], &["status"]] {
+        let out = m.kh(args);
+        assert!(out.status.success());
+        let err = text(&out.stderr);
+        assert!(err.contains("If you don't mind") && err.contains(&question));
+        assert!(
+            !err.contains('\u{202E}') && !err.contains("rm -rf"),
+            "{err}"
+        );
+        assert!(!text(&out.stdout).contains("If you don't mind"));
+        // A program that reads JSON finds it in the status.
+        let mut json = vec!["--json"];
+        json.extend(args);
+        assert_eq!(text(&m.kh(&json).stderr), "");
+    }
+    let before = m.calls().len();
+    for bad in [
+        &["used", LOAN_ID][..],
+        &["used", LOAN_ID, "a b c", "b c d", "c d e", "d e f"],
+        &["used", REQUEST_ID, "Pushed the tag"],
+        &["used", LOAN_ID, "Used password=hunter2 there"],
+    ] {
+        assert_eq!(m.kh(bad).status.code(), Some(2), "{bad:?}");
+    }
+    assert_eq!(m.calls().len(), before);
+    let out = m.kh(&["used", LOAN_ID, "Pushed the tag", "Checked the build"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        m.calls()[before].body,
+        json!({"points": ["Pushed the tag", "Checked the build"]})
+    );
+}

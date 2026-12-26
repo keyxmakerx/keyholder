@@ -130,6 +130,8 @@ pub enum Say {
         /// The request.
         id: DeliveryId,
     },
+    /// The folder closes now, and every program of the account ends with it, the caller's too.
+    EndsAll,
     /// Approved, checked again, and about to start.
     Starting,
     /// The end: the folder is open.
@@ -195,6 +197,7 @@ impl Say {
                 | Self::Waiting { .. }
                 | Self::FolderWaiting { .. }
                 | Self::DeliveryWaiting { .. }
+                | Self::EndsAll
                 | Self::Starting
         )
     }

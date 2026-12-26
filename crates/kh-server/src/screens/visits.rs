@@ -13,6 +13,7 @@ use sqlx::SqlitePool;
 use super::now::Ask;
 use super::removed::From;
 use super::requests::{Decided, Fact, state_words};
+use super::said::{self, SaidView};
 use super::{chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
@@ -203,6 +204,7 @@ fn rule_words(rule: &str) -> String {
         "helper_restarted" => "the root helper there restarted",
         "keyholder_unreachable" => "the machine couldn't reach Keyholder for 5 minutes",
         "not_open" => "it couldn't be opened",
+        "machine" => "something went wrong on the machine. Its journal says what: journalctl -u kh-hostd",
         "rules_changed" => "your rules changed",
         "account_not_allowed" => "your rules don't let it in there",
         "time_too_long" => "your rules allow a shorter time",
@@ -321,6 +323,7 @@ struct CardPage {
     /// Whether an answer can be given now.
     pending: bool,
     outcome: Option<String>,
+    said: Option<SaidView>,
     ended_programs: Option<String>,
     take_back: bool,
     /// Where to read what ran in it, once it was open.
@@ -437,6 +440,7 @@ pub async fn card(
             " The machine didn't say that all of it is over. If it is on, end it there: sudo kh-hostd ssh end all",
         );
     }
+    let said = said::of(pool, &r.id, now).await?;
     page(&CardPage {
         c: chrome(
             &app,
@@ -461,6 +465,7 @@ pub async fn card(
         } else {
             format!("Asked at {clock}, {}.", fmt::ago(r.created_at, now))
         },
+        said,
         outcome: (!pending).then_some(outcome),
         ended_programs: r.programs_ended.filter(|n| *n > 0).map(|n| {
             let s = if n == 1 { "" } else { "s" };
