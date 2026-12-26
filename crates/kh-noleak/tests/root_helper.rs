@@ -280,7 +280,7 @@ impl Drop for SiteUser {
 
 /// A stand-in for systemd, with one service. `scripts/test-deliver-systemd.sh` has the real one.
 fn systemd(dir: &Path, user: &str) -> Systemd {
-    for d in ["units", "cgroups", "etc", "app"] {
+    for d in ["units", "cgroups", "app"] {
         fs::create_dir(dir.join(d)).unwrap();
     }
     let unit = dir.join("units/site.service");
@@ -381,7 +381,7 @@ async fn deliver(
     let m = fs::metadata(file).unwrap();
     assert_eq!((m.uid(), m.mode() & 0o777), (SiteUser::UID, 0o400));
     assert_eq!(
-        fs::read_to_string(file.parent().unwrap().parent().unwrap().join("ran")).unwrap(),
+        fs::read_to_string(place.state.with_file_name("ran")).unwrap(),
         "try-restart --no-block -- site.service\n"
     );
     delivery_is(w, "written").await;
@@ -569,6 +569,13 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
     for p in ["", "notes", ".env"] {
         chown(sams.path().join(p), Some(SAM), Some(SAM)).unwrap();
     }
+    // Not beside the programs: in the Alpine container those are on an overlay, where the helper writes no value.
+    let kept = tempfile::Builder::new()
+        .prefix("kh-helper-test-")
+        .tempdir_in("/srv")
+        .unwrap();
+    fs::set_permissions(kept.path(), Permissions::from_mode(0o755)).unwrap();
+    let db = kept.path().join("db");
     let folders = json!({ sams.path().to_str().unwrap(): { "write": true, "max_minutes": 60 } });
     let rules = json!({
         "accounts": { "nobody": {
@@ -577,7 +584,7 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
             "inputs": { "who": { "type": "name" } }, "timeout_secs": 20 } },
         "alarms": [],
         "deliveries": { "site-db": { "key": key, "key_name": "db-password", "service": "site.service",
-            "to": { "as": "file", "path": dir.path().join("etc/db"), "reader": { "user": site.0 } },
+            "to": { "as": "file", "path": db, "reader": { "user": site.0 } },
             "restart": true } },
     });
     save_policy(&mut w, &host, &rules).await;
@@ -670,7 +677,6 @@ async fn a_root_command_goes_all_the_way_and_its_output_stays() {
         "{used:?}"
     );
 
-    let db = dir.path().join("etc/db");
     deliver(&mut w, &mut h, &agent, &place, &db, value.value()).await;
 
     owner_looks(&mut w, &place, in_file.value()).await;
