@@ -9,6 +9,7 @@
 //! - [`Owner`]: runs the setup wizard (setup code, owner passkey, a test alert to a local webhook,
 //!   the recovery sheet, identities), then approves requests and sets ceilings with real step-ups.
 //! - [`Agent`]: calls `/api/v1` with an identity's token.
+//! - [`ai::StandIn`]: a stand-in for the AI service that reviews, over TLS.
 //! - [`FakeVault`]: an in-memory [`kh_lend::Backend`], for servers under test without a vault.
 //!
 //! The server binary has no seeding or approval shortcut; this crate is the only way tests get
@@ -16,6 +17,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod ai;
 mod fake;
 pub mod machine;
 
@@ -34,6 +36,18 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 pub use fake::FakeVault;
+
+/// Writes a script that can be started. Another process writes it: a file that this one has open for writing can't be
+/// started, and a test beside this one may just have copied the open file into a process of its own.
+pub fn program(path: &std::path::Path, text: &str) {
+    let done = std::process::Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 700 "$1""#, "sh"])
+        .arg(path)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(done.success());
+}
 
 fn b64url(b: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(b)

@@ -57,6 +57,8 @@ pub struct App {
     pub vault_setup: Option<Arc<crate::setup::vault::VaultSetup>>,
     /// What machines answered to the owner's signatures lately. It may hold what is in the owner's files.
     pub answers: crate::root::looks::Answers,
+    /// What is known of `kh-watcher`, and a new service on its way there.
+    pub watcher: crate::watch::desk::Watcher,
 }
 
 pub type AppState = Arc<App>;
@@ -128,6 +130,7 @@ impl App {
             clients,
             vault_setup: None,
             answers: crate::root::looks::Answers::default(),
+            watcher: crate::watch::desk::Watcher::default(),
         })
     }
 }
@@ -216,5 +219,11 @@ impl Chrome {
             signed_in: s.person().is_some(),
             waiting: 0,
         }
+    }
+
+    /// Whether the menu and "Shut it all down" are there. During setup they lead nowhere yet.
+    #[must_use]
+    pub fn in_app(&self) -> bool {
+        self.signed_in && !self.page.starts_with("setup-")
     }
 }

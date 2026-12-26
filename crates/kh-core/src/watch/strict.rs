@@ -156,11 +156,12 @@ impl Strict {
             return length(path);
         }
         // In a path from the current folder, `home` is more often a part of a program.
-        let whole = path.starts_with('/') || path.starts_with("..");
-        let mut before: Vec<&str> = Vec::new();
+        let whole = path.starts_with(['/', '~']) || path.split('/').any(|p| p == "..");
+        // `~` lies beside the homes of others.
+        let mut before: Vec<&str> = path.strip_prefix('~').map(|_| "home").into_iter().collect();
         let mut out = Vec::new();
         for p in path.split('/') {
-            let named = !matches!(p, "" | "." | ".." | "*") && p != MARK;
+            let named = !matches!(p, "" | "." | ".." | "*") && !p.starts_with('~') && p != MARK;
             out.push(if named && whole && holds_accounts(&before) {
                 self.account(p)
             } else {
@@ -229,6 +230,8 @@ impl Strict {
         for w in split(line).into_iter().skip(1) {
             let hidden = std::mem::replace(&mut hide, hides_next(base_name(program), &w));
             if w == MARK || w == "--" || w == "-" {
+                // What comes after `--` is the value still.
+                hide = hidden && w == "--";
                 out.push(w);
             } else if hidden && !is_option(&w) {
                 out.push(self.hidden(&w));
@@ -441,7 +444,10 @@ const CREDENTIALS: &[&str] = &["--access", "--login", "--owner", "--user", "--us
 fn is_credential(option: &str) -> bool {
     const WORDS: &[&str] = &["auth", "cred", "key", "pass", "pwd", "secret", "token"];
     let lower = option.to_ascii_lowercase();
-    CREDENTIALS.contains(&option) || WORDS.iter().any(|w| lower.contains(w))
+    CREDENTIALS.contains(&option)
+        || WORDS.iter().any(|w| lower.contains(w))
+        // Too short to look for inside other words, such as `--mapping`.
+        || lower.split(['-', '_']).any(|w| matches!(w, "pin" | "otp" | "pw"))
 }
 
 /// Whether the word after this one is a password, a key or a name.
@@ -684,10 +690,10 @@ const ENDS: &[&str] = &[
     "bak", "bin", "c", "cfg", "conf", "cpp", "crt", "css", "csv", "db", "deb", "diff", "env",
     "example", "exe", "gif", "go", "gz", "h", "hpp", "html", "ico", "ini", "ipynb", "jar", "java",
     "jpeg", "jpg", "js", "json", "jsonl", "jsx", "key", "kt", "lock", "log", "lua", "md", "mjs",
-    "mts", "o", "patch", "pdf", "pem", "php", "pid", "png", "proto", "py", "pyc", "rb", "rlib",
-    "rpm", "rs", "sample", "scss", "service", "sh", "so", "sock", "socket", "sql", "sqlite", "svg",
-    "swift", "tar", "template", "tf", "tgz", "timer", "tmp", "toml", "ts", "tsx", "txt", "wasm",
-    "xml", "xz", "yaml", "yml", "zip", "zst",
+    "mts", "o", "patch", "pcap", "pdf", "pem", "php", "pid", "png", "proto", "py", "pyc", "rb",
+    "rlib", "rpm", "rs", "sample", "scss", "service", "sh", "so", "sock", "socket", "sql",
+    "sqlite", "svg", "swift", "tar", "template", "tf", "tgz", "timer", "tmp", "toml", "ts", "tsx",
+    "txt", "wasm", "xml", "xz", "yaml", "yml", "zip", "zst",
 ];
 
 fn has_known_end(w: &str) -> bool {
@@ -1579,6 +1585,10 @@ mod tests {
             ("/home/./alice/x", "/home/./[account 1]/x"),
             ("../../home/alice/x", "../../home/[account 1]/x"),
             ("/home/bob/../alice", "/home/[account 2]/../[account 1]"),
+            ("./../home/alice", "./../home/[account 1]"),
+            ("x/../../home/alice", "x/../../home/[account 1]"),
+            ("~/../alice/x", "~/../[account 1]/x"),
+            ("~/x/y", "~/x/y"),
             // And these are none.
             ("../src/x.rs", "../src/x.rs"),
             ("src/app.module.test.ts", "src/app.module.test.ts"),
@@ -1610,6 +1620,14 @@ mod tests {
             ),
             ("x --key=/quietriver a.txt", "--key=[11 characters] a.txt"),
             ("x --secret=/quietriver", "[20 characters]"),
+            (
+                "x --secret -- /quietriver /srv",
+                "[8 characters] -- [11 characters] /srv",
+            ),
+            (
+                "x --pin /quietriver --mapping /srv",
+                "[5 characters] [11 characters] [9 characters] /srv",
+            ),
             ("x -p /hunter2", "-p [8 characters]"),
             ("x -p ./hunter2", "-p [9 characters]"),
             ("x -u agent /srv", "-u [account 1] /srv"),

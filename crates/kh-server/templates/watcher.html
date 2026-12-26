@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-stack">
+  <p class="kh-eyebrow"><a href="/findings">Findings</a></p>
+  <h1>The AI review</h1>
+  <p>You can have an AI service of your choice read what your AIs do, once an hour, and point out what looks wrong. It is optional. The fixed rules work without it.</p>
+  <p class="kh-muted">It only tells you. It can't stop, approve or change anything. It will miss things, and nobody has measured how many.</p>
+</div>
+<div class="kh-flag" role="alert" id="error" hidden></div>
+
+{% if let Some(s) = service %}
+{% if s.lost %}<div class="kh-flag" role="status" id="lost"><p>Nothing is reviewed: the watcher has lost the service's key. Connect the service again below.</p></div>
+{% else if !here %}<div class="kh-flag" role="status" id="away"><p>Nothing is reviewed: the watcher's own service isn't running.</p><p>“The AI review” in deploy/README.md says how to start it.</p></div>
+{% else if s.full %}<div class="kh-flag" role="status" id="full"><p>The limit for 24 hours is reached. Reviews go on when there is room again.</p></div>{% endif %}
+<section class="kh-panel" aria-labelledby="service-h" id="service">
+  <h2 id="service-h" class="kh-h">Connected to {{ s.host }}</h2>
+  <dl class="kh-facts kh-small">
+    <div><dt>Address</dt><dd><code>{{ s.url }}</code></dd></div>
+    <div><dt>Asked as</dt><dd>{{ s.asked_as }}</dd></div>
+    <div><dt>Model</dt><dd><code>{{ s.model }}</code></dd></div>
+    <div><dt>Since</dt><dd>{{ s.since }}</dd></div>
+    <div><dt>Reviews in 24 hours</dt><dd>{{ s.reviews }} of {{ s.reviews_a_day }}</dd></div>
+    <div><dt>Tokens in 24 hours</dt><dd>{{ s.tokens }} of {{ s.tokens_a_day }}</dd></div>
+  </dl>
+  {% if owner %}
+  <div class="kh-row"><button type="button" class="kh-btn" id="disconnect-btn">Disconnect with passkey</button><span class="kh-small kh-muted">Stops the reviews at once. The watcher deletes the key within seconds. If it isn't running, the key stays on its disk until it runs again.</span></div>
+  <section id="disconnect-terms" aria-labelledby="disconnect-signs-h" hidden>
+    <h3 id="disconnect-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
+    <dl class="kh-facts kh-small" id="disconnect-terms-list"></dl>
+  </section>
+  {% endif %}
+</section>
+
+<section class="kh-stack" aria-labelledby="ais-h" id="ais">
+  <h2 id="ais-h">How far each AI was reviewed</h2>
+  {% if ais.is_empty() %}
+  <p class="kh-muted">You have no AIs yet.</p>
+  {% else %}
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="ais-h">
+    <table class="kh-table">
+      <thead><tr><th scope="col">AI</th><th scope="col">Reviewed up to</th><th scope="col">Missing</th></tr></thead>
+      <tbody>{% for a in ais %}<tr><th scope="row"><a href="/identities/{{ a.id }}">{{ a.name }}</a></th><td>{{ a.until }}</td><td>{{ a.missing }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if owner %}
+{% if !here && service.is_none() %}
+<section class="kh-stack" aria-labelledby="start-h" id="start">
+  <h2 id="start-h">Connect a service</h2>
+  <p>{{ not_here }}</p>
+</section>
+{% else if here %}
+<section class="kh-stack" aria-labelledby="connect-h" id="connect-box">
+  <h2 id="connect-h">{% if service.is_some() %}Connect another service in its place{% else %}Connect a service{% endif %}</h2>
+  <p>From then on it gets what your AIs do, in a copy where names, addresses and values are replaced. It still learns which programs ran and when, and most names of folders and files. Nothing from before is sent. <a href="/findings#copies">Look at such a copy</a> first.</p>
+  <p class="kh-muted">Pick a service that you trust with that, and read there how long it keeps what it gets. Each review costs money there, or counts towards your plan.</p>
+  <form id="connect" class="kh-form-grid" autocomplete="off">
+    <div class="kh-field kh-field--full">
+      <label for="w-format">Service</label>
+      <select id="w-format">{% for f in formats %}<option value="{{ f.0 }}" data-url="{{ f.2 }}">{{ f.1 }}</option>{% endfor %}</select>
+      <p class="kh-hint" id="w-claude-code" hidden>Claude Code runs in the watcher's container with a login of its own, which you make there once. Keyholder never sees that login. It gets no tools, so it can only read the copy and answer, and it sends the copy to Anthropic. Set it up first: “The AI review” in deploy/README.md says how.</p>
+    </div>
+    <div class="kh-field" id="w-url-field">
+      <label for="w-url">Address</label>
+      <input id="w-url" type="url" class="kh-mono" value="{{ formats[0].2 }}" maxlength="300" autocapitalize="off" spellcheck="false" required>
+      <p class="kh-hint">Without the part after the version, such as https://api.example.com/v1.</p>
+    </div>
+    <div class="kh-field">
+      <label for="w-model">Model</label>
+      <input id="w-model" type="text" class="kh-mono" maxlength="100" autocapitalize="off" spellcheck="false" required>
+      <p class="kh-hint">Its name as the service writes it.</p>
+    </div>
+    <div class="kh-field" id="w-key-field">
+      <label for="w-key">The service's key</label>
+      <input id="w-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4096" required>
+      <p class="kh-hint">Make one for this alone, with a spending limit there. Only the watcher keeps it.</p>
+    </div>
+    <div class="kh-field">
+      <label for="w-reviews">At most this many reviews in 24 hours</label>
+      <input id="w-reviews" type="number" min="1" max="1000" value="50" required>
+      <p class="kh-hint">One AI that is busy all day needs 24. The last quarter is kept for AIs that had less than their share.</p>
+    </div>
+    <div class="kh-field">
+      <label for="w-tokens">At most this many tokens in 24 hours</label>
+      <input id="w-tokens" type="number" min="10000" max="1000000000" value="1000000" required>
+      <p class="kh-hint">A full review reads about 70,000. The last one of a day can go over the limit.</p>
+    </div>
+    <div class="kh-row kh-field--full"><button type="submit" class="kh-btn kh-btn--solid" id="connect-btn">Connect with passkey</button><span class="kh-small kh-muted" id="connect-wait" role="status" hidden>Trying the service with made-up lines. This can take a minute.</span></div>
+  </form>
+  <section id="connect-terms" aria-labelledby="connect-signs-h" hidden>
+    <h3 id="connect-signs-h" class="kh-eyebrow">Your passkey signs these exact terms</h3>
+    <dl class="kh-facts kh-small" id="connect-terms-list"></dl>
+  </section>
+</section>
+{% endif %}
+{% endif %}
+
+{% if !reviews.is_empty() %}
+<section class="kh-stack" aria-labelledby="reviews-h" id="reviews">
+  <h2 id="reviews-h">The last reviews</h2>
+  <p class="kh-muted">Open one to see exactly what was sent.</p>
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="reviews-h">
+    <table class="kh-table">
+      <thead><tr><th scope="col">Review</th><th scope="col">Lines</th><th scope="col">How it went</th></tr></thead>
+      <tbody>{% for r in reviews %}<tr><th scope="row"><a href="/reviews/{{ r.id }}">{{ r.who }}, {{ r.when }}</a></th><td class="kh-num">{{ r.lines }}</td><td>{{ r.state }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

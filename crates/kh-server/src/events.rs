@@ -102,9 +102,13 @@ pub const KINDS: &[&str] = &[
     "vault.unseal_refused",
     "vault.unseal_share",
     "vault.unsealed",
+    "watch.connected",
+    "watch.disconnected",
     "watch.expected",
     "watch.expected_ended",
+    "watch.failed",
     "watch.found",
+    "watch.reviewed",
     "watch.seen",
 ];
 

@@ -6,7 +6,8 @@ everything for it:
 
 | Path | What it is |
 | --- | --- |
-| `compose.yaml` | OpenBao 2.7.3, pinned by digest, on Raft storage with TLS; the Keyholder service and its broker (not published yet) |
+| `compose.yaml` | OpenBao 2.7.3, pinned by digest, on Raft storage with TLS; the Keyholder service, its broker (not published yet) and its watcher |
+| `claude-code/` | the watcher with Claude Code in it, which you build yourself (see "The AI review") |
 | `openbao/config.hcl` | the server configuration, with the two audit devices Keyholder's drift check expects |
 | `openbao/policies/*.hcl`, `openbao/roles/kh-loan.json` | the vault layout from decision 0001; Keyholder compiles these same files in and compares the vault with them |
 | `openbao/setup.sh` | the owner's one-time layout script, run with an admin token Keyholder never sees |
@@ -240,6 +241,69 @@ began. If you did not restore anything, press "Shut it all down" and find out wh
 **If you audit the receiver's file**, look at every change of `epoch`. It stays there forever, and each one must match an
 `anchor.restarted` event in Keyholder's log, whose `proof` names the passkey approval (`anchor.ack`). A new epoch without
 one means someone with the shared key started it, not an owner.
+
+### The AI review
+
+Keyholder's fixed rules look at what your AIs do, and need nothing from you. You can also have an AI read it once an
+hour. That is optional, and off until you connect a service. It only tells you what it finds. It will miss things: nobody
+has measured how many, and the AI that it watches can try to fool it.
+
+**What leaves your server:** which programs ran and when, and most names of folders and files, with names of people,
+machines and keys, addresses and values replaced. Keys, file contents and what programs printed are never sent. Under
+**Findings** you can look at such a copy before you connect anything, and afterwards at the exact text of every review.
+
+1. Start the watcher. It is a container of its own that reaches neither the vault nor Keyholder's port:
+
+   ```sh
+   docker compose -f deploy/compose.yaml --profile app --profile watcher up -d
+   ```
+
+2. Open **Findings**, then **connect one of your choice**, and pick how it is connected:
+
+| Choice | What you need | Who gets the copy |
+| --- | --- | --- |
+| Anthropic (Messages API) | a key from the Claude Console, made for this alone and with a spending limit | Anthropic |
+| OpenAI and services that work like it | that service's `https` address, a key and the name of a model | that service. One of your own is fine too, on a private address |
+| Claude Code on this server | Claude Code in the watcher's container, signed in by you, as below | Anthropic. It counts towards your Claude plan |
+
+Keyholder tries the service with made-up lines before it connects it. One of them is bad, and the model has to point at
+it. The key is kept in the watcher's own volume, `kh-watcher-key`, and in nothing else. If your service's certificate is
+from a CA of your own, mount the CA's certificate and set `KEYHOLDER_WATCHER_CA_FILE`, as `compose.yaml` shows.
+
+**Claude Code on this server.** Keyholder's image doesn't have Claude Code in it. You build a small image that takes it
+from Anthropic's own package source and checks Anthropic's signing key, and then sign in yourself:
+
+```sh
+alias kw='docker compose -f deploy/compose.yaml -f deploy/claude-code/compose.yaml --profile app --profile watcher'
+CLAUDE_CODE_VERSION=2.1.352-1 kw build watcher
+kw run --rm -it --entrypoint claude watcher auth login
+kw up -d
+```
+
+You choose the version of Claude Code. Without `CLAUDE_CODE_VERSION`, or with one that isn't there any more, the build
+stops and lists those there are, the newest first. It prints the version that it installed. If you run a release, put
+`KEYHOLDER_IMAGE=ghcr.io/keyxmakerx/keyholder@sha256:<digest>` in front as well.
+
+- The login is in a volume of its own, `kh-watcher-claude`. Keyholder never reads it or shows it. Use this login for
+  nothing else.
+- For each review, Claude Code is started with no tools, no settings, no MCP servers and an empty folder. It has to say
+  that it has none, and is stopped if it doesn't or if it uses one. It gets the same copy as any other service, and adds
+  a few facts of its own, such as the date and the version of the server's Linux.
+- It never updates by itself. Now and then, build again with a newer version and `--no-cache --pull`, and start it again.
+- **Disconnect** on the page stops the reviews, but doesn't delete this login. For that, run
+  `kw run --rm --entrypoint claude watcher auth logout`.
+
+**To see how well a model does**, the watcher can try it on made-up records, some of which are bad. This costs money at
+the service, or counts towards your plan. Without `--go` it only says how much it would send:
+
+```sh
+docker compose -f deploy/compose.yaml --profile watcher exec watcher keyholder-watcher measure
+```
+
+**To stop it all**, press **Disconnect**, or stop the container. Disconnect while the container runs: the watcher deletes
+the service's key itself, a few seconds later. If you stopped the container first, the key stays in `kh-watcher-key`
+until it runs again. Deleting the key at the service works in any case. The fixed rules go on. What the service already got, it
+keeps by its own terms.
 
 ### Backing up the vault
 

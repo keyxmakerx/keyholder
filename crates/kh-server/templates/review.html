@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kh-stack">
+  <p class="kh-eyebrow"><a href="/findings">Findings</a> / <a href="/watcher">The AI review</a></p>
+  <h1>A review of <a href="/identities/{{ ai }}">{{ who }}</a></h1>
+  <p id="state">{{ state }}</p>
+</div>
+
+<section class="kh-panel" aria-labelledby="facts-h">
+  <h2 id="facts-h" class="kh-h">{% if sent %}What was sent, and where{% else %}Not sent{% endif %}</h2>
+  <dl class="kh-facts kh-small">
+    <div><dt>Service</dt><dd>{{ service }}</dd></div>
+    <div><dt>Model</dt><dd><code>{{ model }}</code></dd></div>
+    <div><dt>Made</dt><dd>{{ when }}</dd></div>
+    <div><dt>Handed out</dt><dd>{% if tries == 0 %}never{% else if tries == 1 %}once{% else %}{{ tries }} times{% endif %}</dd></div>
+    <div><dt>Lines</dt><dd>{{ lines }}{% if more > 0 %}, and {{ more }} more that didn't fit and weren't sent{% endif %}</dd></div>
+    <div><dt>Tokens</dt><dd>{{ tokens }}</dd></div>
+    <div><dt>SHA-256 of the lines</dt><dd><code>{{ sha256 }}</code></dd></div>
+  </dl>
+</section>
+
+{% if !found.is_empty() %}
+<section class="kh-stack" aria-labelledby="found-h" id="found">
+  <h2 id="found-h">What it found</h2>
+  <ul>{% for f in found %}<li><a href="/findings/{{ f.0 }}">{{ who }} {{ f.1 }}</a></li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+<section class="kh-stack" aria-labelledby="text-h" id="sent">
+  <h2 id="text-h">The lines</h2>
+  {% if let Some(t) = text %}
+  <p class="kh-muted">This is the whole text, character for character. Keyholder made up the marked line, which {{ who }} never did. A model that doesn't point it out hasn't read the text, and the review counts as failed.</p>
+  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="text-h"><pre>{% for l in t %}{% if l.1 %}<mark id="planted">{{ l.0 }}</mark>{% else %}{{ l.0 }}{% endif %}
+{% endfor %}</pre></div>
+  {% else %}
+  <p class="kh-muted">Removed, together with the first of the records that it was made from.</p>
+  {% endif %}
+  <details class="kh-more">
+    <summary>What the model was told before the lines</summary>
+    <p class="kh-small kh-muted">Claude Code, if you chose that, adds a few facts of its own, such as the date, its folder and the version of the server's Linux.</p>
+    <pre id="told">{{ instructions }}</pre>
+  </details>
+</section>
+
+{% if !names.is_empty() %}
+<section class="kh-panel" aria-labelledby="names-h" id="names">
+  <h2 id="names-h" class="kh-h">What the markers stand for</h2>
+  <p class="kh-small">Only you see this list. The service doesn't get it.</p>
+  <dl class="kh-facts kh-small">{% for n in names %}<div><dt>{{ n.0 }}</dt><dd>{{ n.1 }}</dd></div>{% endfor %}</dl>
+</section>
+{% endif %}
+{% endblock %}

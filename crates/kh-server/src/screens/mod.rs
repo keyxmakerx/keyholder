@@ -24,6 +24,7 @@ pub mod runs;
 pub mod said;
 pub mod timeline;
 pub mod visits;
+pub mod watcher;
 
 use std::sync::Arc;
 
@@ -81,6 +82,8 @@ pub fn routes() -> Router<AppState> {
         .route("/identities/{id}", get(identities::show))
         .route("/identities/{id}/timeline", get(timeline::show))
         .route("/identities/{id}/copy", get(findings::copy))
+        .route("/watcher", get(watcher::show))
+        .route("/reviews/{id}", get(watcher::review))
         .route("/findings", get(findings::list))
         .route("/findings/{id}", get(findings::show))
         .route("/findings/{id}/seen", post(findings::seen))

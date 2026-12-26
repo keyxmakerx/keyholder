@@ -80,6 +80,8 @@ services:
       # KEYHOLDER_TRUSTED_PROXIES: "172.18.0.2"
       # Where agents reach the broker below. It must not be Keyholder's own origin.
       KEYHOLDER_BROKER_ORIGIN: "http://localhost:8081"
+      # Where the watcher below asks for work. Without the watcher, nothing happens there.
+      KEYHOLDER_WATCHER_SOCKET: "/run/keyholder-watcher/desk.sock"
       # The outside copy of the event log, on a machine that shares no host and no account with this one. See
       # "The outside copy of the event log" in deploy/README.md. Set both, and mount the key file below.
       # KEYHOLDER_ANCHOR_URL: "http://10.0.0.9:8099"
@@ -93,6 +95,7 @@ services:
       - kh-snapshots:/snapshots
       - bao-audit:/vault-audit:ro
       - kh-broker:/run/keyholder-broker
+      - kh-watcher:/run/keyholder-watcher
       # - ./anchor-key:/run/keyholder/anchor-key:ro
     ports:
       - "127.0.0.1:8080:8080"
@@ -126,6 +129,30 @@ services:
       - "127.0.0.1:8081:8081"
     restart: unless-stopped
 
+  # The watcher (`--profile app --profile watcher`), optional: it carries what your AIs do, with names and values
+  # replaced, to an AI service that you connect in Keyholder, and nothing before that. The same image, another program
+  # and a third user. It keeps that service's key in a volume of its own, and has no vault token. See "The AI review" in
+  # deploy/README.md.
+  watcher:
+    profiles: ["watcher"]
+    image: keyholder:local
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/keyholder-watcher"]
+    user: "65531:65531"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits: { core: 0 } # no crash dumps: a secret is in memory
+    volumes:
+      - kh-watcher:/run/keyholder-watcher:ro
+      - kh-watcher-key:/watcher
+      # - ./ai-ca.crt:/ai-ca.crt:ro # with KEYHOLDER_WATCHER_CA_FILE: "/ai-ca.crt", for a service with its own CA
+    networks: [watcher] # it reaches the internet, and neither the vault nor Keyholder's port
+    restart: unless-stopped
+
+networks:
+  watcher:
+
 volumes:
   bao-raft:
   bao-audit:
@@ -133,3 +160,5 @@ volumes:
   kh-secrets:
   kh-snapshots:
   kh-broker:
+  kh-watcher:
+  kh-watcher-key:

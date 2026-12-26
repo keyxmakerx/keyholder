@@ -46,7 +46,7 @@ pub fn start(app: AppState, cfg: &BrokerConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn bind(path: &Path) -> anyhow::Result<UnixListener> {
+pub(crate) fn bind(path: &Path) -> anyhow::Result<UnixListener> {
     // A socket left by the last run is in the way. Anything else there is not ours to remove.
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path)?,
@@ -55,8 +55,8 @@ fn bind(path: &Path) -> anyhow::Result<UnixListener> {
         Err(e) => return Err(e).with_context(|| path.display().to_string()),
     }
     let l = UnixListener::bind(path)
-        .with_context(|| format!("cannot make the broker's socket at {}", path.display()))?;
-    // The broker runs as another user, so the mode lets anyone in the shared folder connect. The
+        .with_context(|| format!("cannot make the socket at {}", path.display()))?;
+    // The other end runs as another user, so the mode lets anyone in the shared folder connect. The
     // user check in `serve` is what decides.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     Ok(l)

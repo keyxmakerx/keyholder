@@ -234,6 +234,9 @@ async fn serve_on(cfg: config::Config, store: events::Store) -> anyhow::Result<(
     }
     root::watch(app.clone());
     watch::start(app.clone());
+    if let Some(w) = &app.cfg.watcher {
+        watch::desk::start(app.clone(), w)?;
+    }
     let db = app.store.clone();
     let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = axum::serve(

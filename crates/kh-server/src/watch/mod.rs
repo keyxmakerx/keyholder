@@ -1,11 +1,13 @@
 //! Watching what the AIs did (decision 0008): the fixed rules run over everything new in the record, and tell the
-//! owner. They only warn.
+//! owner. They only warn. [`reviews`] has the other reader, an AI service that the owner can connect.
 //!
 //! They follow the event log, and keep how far they have read in the database, so nothing is left out over a restart
 //! and nothing is counted twice.
 
 pub mod actions;
 pub mod copy;
+pub mod desk;
+pub mod reviews;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
