@@ -5,6 +5,7 @@
 //! settings, keys and agent count for nothing here.
 
 use std::fmt::Write as _;
+use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -295,12 +296,16 @@ struct Place {
     alias: String,
 }
 
-/// Whether `ssh` would take it for an address and nothing else, such as an option.
+/// Whether `ssh` would take it for an address and nothing else, such as an option. Only an IPv6 address has a colon: a
+/// name with a port isn't one.
 fn is_address(s: &str) -> bool {
+    if s.contains(':') {
+        return s.parse::<Ipv6Addr>().is_ok();
+    }
     (1..=253).contains(&s.len())
-        && (s.starts_with("::") || !s.starts_with(['-', '.', ':']))
+        && !s.starts_with(['-', '.'])
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 /// A public host key: one of the usual kinds, and base64.
@@ -379,7 +384,7 @@ impl Place {
         if let Some(a) = given {
             if !is_address(a) {
                 return Err(Error::Usage(
-                    "--at takes a host name or an address, without a port".into(),
+                    "--at takes a host name or an address, without a port: the machine says its port itself".into(),
                 ));
             }
             self.put("address", a)?;
@@ -484,13 +489,34 @@ mod tests {
         for good in ["web", "web.example", "192.0.2.10", "2001:db8::1", "::1"] {
             assert!(is_address(good), "{good}");
         }
-        for bad in ["", "-oX", "a b", "a\nb", "%h", ".", ":1", "$(x)"] {
+        for bad in [
+            "",
+            "-oX",
+            "a b",
+            "a\nb",
+            "%h",
+            ".",
+            ":1",
+            "$(x)",
+            "web:22",
+            "192.0.2.10:22",
+            "[::1]:22",
+        ] {
             assert!(!is_address(bad), "{bad}");
         }
         let p = Place::of(dir.path(), "web").unwrap();
         assert_eq!(p.address("web", None).unwrap(), "web");
         assert_eq!(p.address("web", Some("192.0.2.1")).unwrap(), "192.0.2.1");
         assert_eq!(p.address("web", None).unwrap(), "192.0.2.1", "remembered");
+        assert!(p.address("web", Some("192.0.2.2:22")).is_err());
+        assert_eq!(
+            p.address("web", None).unwrap(),
+            "192.0.2.1",
+            "not remembered"
+        );
+        // One that an earlier version remembered.
+        p.put("address", "192.0.2.2:22").unwrap();
+        assert_eq!(p.address("web", None).unwrap(), "web");
         assert!(quoted(Path::new("/a\"b")).is_err() && quoted(Path::new("/a%d")).is_err());
         assert!(
             Place::of(dir.path(), "two words")
