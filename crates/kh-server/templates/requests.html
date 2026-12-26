@@ -3,39 +3,26 @@
 <div class="kh-flag" role="alert" id="error" hidden></div>
 {% include "halt.html" %}
 <div class="kh-stack">
-  <h1>Requests</h1>
-  <p class="kh-muted">{% if asks.is_empty() %}Nothing is waiting for you.{% else %}Oldest first. A request for a key that nobody answers expires after a day, one for root, a folder, SSH access or a delivery after 15 minutes.{% endif %}</p>
+  <h1>{% if asks.is_empty() %}Nothing waits for you{% else if asks.len() == 1 %}1 waits for you{% else %}{{ asks.len() }} wait for you{% endif %}</h1>
+  <p class="kh-muted">{% if !asks.is_empty() %}The one that expires first is on top. {% endif %}A request for a key expires after a day without an answer, one for root, a folder, SSH access or a delivery after 15 minutes.</p>
 </div>
 
-{% for a in asks %}
-<a class="kh-ask" href="{{ a.href }}">
-  <span class="kh-ask__dot" aria-hidden="true"></span>
-  <span class="kh-ask__t">
-    <b>{{ a.who }} {{ a.verb }} <code>{{ a.what }}</code></b>
-    <span>{{ a.line }}</span>
-  </span>
-  <span class="kh-btn">Answer</span>
-</a>
-{% endfor %}
+{% for a in asks %}{% include "ask.html" %}{% endfor %}
 
 {% if !decided.is_empty() %}
 <section class="kh-stack" aria-labelledby="dec-h">
-  <h2 id="dec-h" class="kh-eyebrow">Decided this week</h2>
-  <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="dec-h">
-    <table class="kh-table">
-      <thead><tr><th scope="col">Asked for</th><th scope="col">Who</th><th scope="col">Outcome</th><th scope="col">When</th></tr></thead>
-      <tbody>
-        {% for d in decided %}
-        <tr>
-          <th scope="row"><a href="{{ d.href }}"><code>{{ d.what }}</code></a></th>
-          <td>{{ d.who }}</td>
-          <td>{{ d.state }}</td>
-          <td class="kh-date">{{ d.when }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  <h2 id="dec-h">Decided this week</h2>
+  <ul class="kh-tags">
+    {% for d in decided %}
+    <li class="kh-keytag">
+      <div class="kh-keytag__body">
+        <a class="kh-keytag__key" href="{{ d.href }}">{{ d.what }}</a>
+        <span class="kh-keytag__who">{{ d.who }} · {{ d.when }}</span>
+      </div>
+      <div class="kh-keytag__foot"><span class="kh-keytag__state">{{ d.state }}</span></div>
+    </li>
+    {% endfor %}
+  </ul>
 </section>
 {% endif %}
 {% endblock %}

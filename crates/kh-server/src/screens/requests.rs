@@ -25,7 +25,7 @@ use crate::web::session::Session;
 use crate::web::{AppState, Chrome, page, see_other};
 
 /// How long a request waits for a person before it expires (the lending core's default).
-fn ttl_secs() -> i64 {
+pub(super) fn ttl_secs() -> i64 {
     i64::from(kh_lend::Config::default().request_ttl_secs)
 }
 
