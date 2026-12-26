@@ -23,7 +23,7 @@
 <section class="kh-stack" aria-labelledby="lines-h" id="lines">
   <h2 id="lines-h">The record</h2>
   {% if lines.is_empty() %}
-  <p class="kh-muted">Keyholder keeps no single line for this finding. Lines older than 90 days are removed.{% if let Some(a) = ai %} <a href="{{ a }}/timeline">See everything {{ who }} did</a>.{% endif %}</p>
+  <p class="kh-muted">Keyholder has no line for this finding. It removes lines after 90 days, and an AI that does very much in a day has no room for more. The machine's own record may still have it.{% if let Some(a) = ai %} <a href="{{ a }}/timeline">See everything {{ who }} did</a>.{% endif %}</p>
   {% else %}
   <p class="kh-muted kh-small">Written by the AI, so don't take it as said by Keyholder.{% if more %} Not every time is listed.{% endif %}{% if let Some(a) = ai %} <a href="{{ a }}/timeline">See everything {{ who }} did</a>.{% endif %}</p>
   <div class="kh-table-wrap" tabindex="0" role="region" aria-labelledby="lines-h">

@@ -152,10 +152,30 @@ impl Strict {
 
     /// A path, with markers for its parts that are names, or that look long, random or secret.
     pub fn path(&mut self, path: &str) -> String {
-        path.split('/')
-            .map(|p| self.part(p))
-            .collect::<Vec<_>>()
-            .join("/")
+        if is_blob(path) {
+            return length(path);
+        }
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut out = Vec::new();
+        for (i, p) in parts.iter().enumerate() {
+            let named = !matches!(*p, "" | "." | ".." | "*") && *p != MARK;
+            out.push(
+                if named && path.starts_with('/') && holds_accounts(&parts[..i]) {
+                    self.account(p)
+                } else {
+                    self.part(p)
+                },
+            );
+        }
+        out.join("/")
+    }
+
+    /// A part of a path that is named after an account.
+    fn account(&mut self, p: &str) -> String {
+        match self.find(p) {
+            Some((at, marker)) if at == (0..p.len()) => marker,
+            _ => self.mark(Class::Account, p),
+        }
     }
 
     fn part(&mut self, p: &str) -> String {
@@ -173,8 +193,12 @@ impl Strict {
         if p.parse::<IpAddr>().is_ok() {
             return self.mark(Class::Address, p);
         }
-        if is_domain(p) && !has_known_end(p) {
-            return self.mark(Class::Host, p);
+        let inside = address_in(p)
+            .map(|(at, a)| (at, Class::Address, a))
+            .or_else(|| host_in(p).map(|at| (at.clone(), Class::Host, p[at].to_owned())));
+        if let Some((at, class, name)) = inside {
+            let (before, after) = (self.rest(&p[..at.start]), self.rest(&p[at.end..]));
+            return format!("{before}{}{after}", self.mark(class, &name));
         }
         if ordinary(p) { p.to_owned() } else { length(p) }
     }
@@ -194,9 +218,13 @@ impl Strict {
         // Such as `gh pr create`, and never a word after the first that isn't known.
         let mut commands = 2;
         let mut out = Vec::new();
+        let mut hide = false;
         for w in split(line).into_iter().skip(1) {
+            let hidden = std::mem::replace(&mut hide, hides_next(base_name(program), &w));
             if w == MARK || w == "--" || w == "-" {
                 out.push(w);
+            } else if hidden && !is_option(&w) {
+                out.push(self.hidden(&w));
             } else if w.starts_with('-') {
                 out.push(self.option(&w));
             } else if commands > 0 && known.contains(&w.as_str()) {
@@ -217,7 +245,21 @@ impl Strict {
             return w.to_owned();
         }
         match w.split_once('=') {
+            Some((name, value)) if CREDENTIALS.contains(&name) => {
+                format!("{name}={}", self.hidden(value))
+            }
             Some((name, value)) if is_option(name) => format!("{name}={}", self.value(value)),
+            _ => length(w),
+        }
+    }
+
+    /// What follows an option for a password, a key or a user. However it is written, it isn't shown.
+    fn hidden(&mut self, w: &str) -> String {
+        if w == MARK {
+            return w.to_owned();
+        }
+        match self.find(w) {
+            Some((at, marker)) if at == (0..w.len()) => marker,
             _ => length(w),
         }
     }
@@ -383,6 +425,162 @@ fn is_grouped_code(w: &str) -> bool {
         && groups[0].len() >= 4
         && groups.iter().all(|g| g.len() == groups[0].len());
     turns >= 3 || even
+}
+
+/// Options whose value is a password, a key or a name.
+const CREDENTIALS: &[&str] = &[
+    "--access",
+    "--key",
+    "--login",
+    "--owner",
+    "--password",
+    "--token",
+    "--user",
+    "--username",
+];
+
+/// Whether the word after this one is a password, a key or a name.
+fn hides_next(program: &str, option: &str) -> bool {
+    // For these, the short options are something else, and a path after them is worth seeing.
+    let other = match option {
+        "-p" => &["cargo", "cp", "install", "mkdir", "rsync", "tar", "unzip"][..],
+        "-u" => &[
+            "cp", "diff", "git", "mv", "python", "python3", "rsync", "sort",
+        ],
+        "-P" | "-U" | "-user" => &[],
+        _ => return CREDENTIALS.contains(&option),
+    };
+    !other.contains(&program)
+}
+
+/// Whether what comes after these parts of a path is named after an account.
+fn holds_accounts(before: &[&str]) -> bool {
+    matches!(
+        before,
+        [.., "home" | "Users"]
+            | [.., "var" | "spool", "mail"]
+            | [.., "spool", "cron"]
+            | [.., "cron", "crontabs" | "tabs"]
+            | [.., "run", "user"]
+            | [.., "sudoers.d" | "linger"]
+    )
+}
+
+/// Whether a word with slashes looks like base64, such as a key, and not like a path: capitals, small letters and digits
+/// take turns far more often than in names.
+fn is_blob(w: &str) -> bool {
+    let kind = |b: u8| match b {
+        b'a'..=b'z' => 1,
+        b'A'..=b'Z' => 2,
+        b'0'..=b'9' => 3,
+        _ => 0,
+    };
+    let inner = w.trim_end_matches('=');
+    let pairs = || {
+        inner
+            .as_bytes()
+            .windows(2)
+            .map(|p| (kind(p[0]), kind(p[1])))
+    };
+    // A capital before a small letter starts a word.
+    let turns = pairs()
+        .filter(|(a, b)| *a != 0 && *b != 0 && a != b && (*a, *b) != (2, 1))
+        .count();
+    inner.contains('/')
+        && inner.len() >= 16
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b))
+        // Without capitals, each part is judged by itself.
+        && inner.bytes().filter(u8::is_ascii_uppercase).count() >= 3
+        && turns >= 4
+        && turns * 100 >= pairs().count() * 15
+}
+
+/// An IPv4 address inside a name, as in `backup-10.0.0.5` or `ip-10-0-0-5`: where it is, and the address with dots.
+fn address_in(p: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    p.char_indices()
+        .filter(|(i, c)| c.is_ascii_digit() && !digit(p[..*i].chars().next_back()))
+        .find_map(|(start, _)| {
+            ['.', '-', '_'].iter().find_map(|sign| {
+                let mut end = start;
+                for n in 0..4 {
+                    if n > 0 {
+                        p[end..].strip_prefix(*sign)?;
+                        end += 1;
+                    }
+                    let len = p[end..].bytes().take_while(u8::is_ascii_digit).count();
+                    p[end..end + len].parse::<u8>().ok()?;
+                    end += len;
+                }
+                let address = p[start..end].replace(*sign, ".");
+                Some((start..end, address))
+            })
+        })
+}
+
+/// Words before the end of a file's name that say what kind of file it is, so that `app.test.js` isn't taken for a host.
+const MIDDLES: &[&str] = &[
+    "backup",
+    "bundle",
+    "component",
+    "config",
+    "controller",
+    "default",
+    "dev",
+    "dist",
+    "e2e",
+    "global",
+    "iter",
+    "local",
+    "min",
+    "mock",
+    "mocks",
+    "module",
+    "old",
+    "orig",
+    "prod",
+    "production",
+    "routes",
+    "schema",
+    "service",
+    "setup",
+    "slice",
+    "spec",
+    "stories",
+    "style",
+    "styles",
+    "test",
+    "tests",
+    "types",
+    "unit",
+    "util",
+    "utils",
+];
+
+/// The name of a host inside a file's name, as in `shop.example.org.conf` or `old_shop.example.org`.
+fn host_in(p: &str) -> Option<std::ops::Range<usize>> {
+    let mut start = 0;
+    for chunk in p.split(|c: char| !(c.is_ascii_alphanumeric() || ".-".contains(c))) {
+        let lead = chunk.len() - chunk.trim_start_matches(['.', '-']).len();
+        let mut host = chunk[lead..].trim_end_matches(['.', '-']);
+        while let Some((rest, end)) = host.rsplit_once('.') {
+            let end = end.to_ascii_lowercase();
+            if !ENDS.contains(&end.as_str()) && !MIDDLES.contains(&end.as_str()) {
+                break;
+            }
+            host = rest;
+        }
+        if is_domain(host) {
+            let at = start + lead;
+            return Some(at..at + host.len());
+        }
+        // The signs that split it are of one byte or more.
+        start += chunk.len();
+        start += p[start..].chars().next().map_or(0, char::len_utf8);
+    }
+    None
 }
 
 /// Whether a part of a path is one that a person would give, and nothing in it looks like a secret.
@@ -1286,6 +1484,92 @@ mod tests {
             s.program("/usr/local/bin/agent"),
             "/usr/local/bin/[account 1]"
         );
+    }
+
+    #[test]
+    fn names_in_paths_become_markers_too() {
+        let mut s = strict();
+        for (path, want) in [
+            ("/home/alice/notes.txt", "/home/[account 1]/notes.txt"),
+            ("/mnt/old/home/Alice/x.md", "/mnt/old/home/[account 1]/x.md"),
+            ("/Users/bob", "/Users/[account 2]"),
+            ("/var/mail/bob", "/var/mail/[account 2]"),
+            ("/run/user/1000/bus", "/run/user/[account 3]/bus"),
+            ("/home/*/x", "/home/*/x"),
+            ("src/home/index.html", "src/home/index.html"),
+            (
+                "/etc/nginx/shop.example.org.conf",
+                "/etc/nginx/[host 1].conf",
+            ),
+            ("shop.example.org.log.gz", "[host 1].log.gz"),
+            ("/srv/old_shop.example.org_2", "/srv/old_[host 1]_2"),
+            ("/srv/.shop.example.org.swp", "/srv/.[host 2]"),
+            ("10.0.0.5.log", "[address 1].log"),
+            ("/srv/backup-10.0.0.5/x", "/srv/backup-[address 1]/x"),
+            ("/srv/ip-10-0-0-5", "/srv/ip-[address 1]"),
+            ("db_10_0_0_5.sql", "db_[address 1].sql"),
+            // And these are none.
+            ("src/app.module.test.ts", "src/app.module.test.ts"),
+            ("web/jquery.min.js", "web/jquery.min.js"),
+            ("logs/2026-12-25-01.log", "logs/2026-12-25-01.log"),
+        ] {
+            assert_eq!(s.path(path), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_written_like_a_path_is_hidden() {
+        let mut s = strict();
+        for (line, want) in [
+            ("x --password=/quietriver", "--password=[11 characters]"),
+            (
+                "x --token /quietriver a.txt",
+                "--token [11 characters] a.txt",
+            ),
+            ("x -p /hunter2", "-p [8 characters]"),
+            ("x -p ./hunter2", "-p [9 characters]"),
+            ("x -u agent /srv", "-u [account 1] /srv"),
+            ("x --user --verbose /srv", "--user --verbose /srv"),
+            ("x '--password=[redacted]'", "--password=[redacted]"),
+            (
+                "x /wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                "[41 characters]",
+            ),
+        ] {
+            assert_eq!(s.args("/usr/bin/x", line), want, "{line}");
+        }
+        assert_eq!(
+            s.args("/usr/bin/mkdir", "mkdir -p a/b.d ./c"),
+            "-p [5 characters] ./c"
+        );
+        for path in [
+            "/srv/projects/Shop2/src/UserController",
+            "/usr/lib/python3/dist-packages/OpenSSL",
+            "/opt/Node18/lib/HTTPClient/v2",
+        ] {
+            assert_eq!(s.path(path), path);
+        }
+    }
+
+    #[test]
+    fn random_keys_with_slashes_show_next_to_nothing() {
+        const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = strict();
+        let mut x: u64 = 88_172_645_463_325_252;
+        let (mut shown, all) = (0, 20_000);
+        for _ in 0..all {
+            let mut v = String::from("/");
+            for _ in 0..39 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                v.push(char::from(ABC[usize::try_from(x >> 20 & 63).unwrap()]));
+            }
+            let out = s.args("/usr/bin/x", &format!("x {v}"));
+            shown += usize::from(!out.starts_with('['));
+        }
+        // One in a thousand would be 20.
+        assert!(shown < 20, "{shown} of {all}");
     }
 
     #[test]

@@ -144,7 +144,7 @@ pub async fn sweep_codes(store: &Store) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) use activity::filled_the_day;
+pub(crate) use activity::{NoRoom, Whose, filled_the_day};
 
 /// Alerts the owner, without holding up the caller.
 pub(crate) fn alert(app: &AppState, title: &'static str, message: &'static str) {

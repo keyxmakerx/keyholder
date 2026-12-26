@@ -437,3 +437,135 @@ async fn the_copy_names_nobody_and_says_what_is_new() {
     let names = &page[at(&page, "id=\"names\"")..];
     at(names, "<dt>[host 1]</dt><dd>web-1</dd>");
 }
+
+/// Fills up a day of the account `agent` with rows that say nothing.
+async fn fill(w: &World, account: &str, rows: i64) {
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+         INSERT INTO activity_programs
+             (host_id, batch, at, times, account, identity_id, program, line, cut, as_root, ring, until)
+         SELECT host_id, batch, at, 1, ?1, identity_id, program, 'ls ' || i, 0, 0, 0, until
+           FROM (SELECT * FROM activity_programs ORDER BY id LIMIT 1), n",
+    )
+    .bind(account)
+    .bind(rows)
+    .execute(w.store.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_full_day_hides_nothing_from_the_rules() {
+    let mut w = world().await;
+    w.send(vec![ran("/usr/bin/ls", &["ls"])], vec![]).await;
+    fill(&w, "agent", 9_998).await;
+    let kinds = |f: Vec<Found>| f.iter().map(|f| f.rule).collect::<Vec<_>>();
+    // The last one that fits says that the day is full, and that isn't said again for each summary.
+    let one = |n: &str| ran("/usr/bin/ls", &["ls", n]);
+    let told = w.send(vec![one("a"), one("b")], vec![]).await;
+    assert_eq!(kinds(told), [Rule::Flood]);
+    let told = w
+        .send(
+            vec![one("c"), ran("/usr/bin/sudo", &["sudo", "id"])],
+            vec![],
+        )
+        .await;
+    assert_eq!(kinds(told), [Rule::RootOtherWay]);
+    let all = w.findings().await;
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|f| f.2 == 1), "{all:?}");
+    let sudo = all.iter().find(|f| f.1 == "root_other_way").unwrap();
+    assert!(
+        w.page(&format!("/findings/{}", sudo.0))
+            .await
+            .contains("sudo id")
+    );
+
+    // With no room left at all it is still told, without its line.
+    fill(&w, "agent", 1_000).await;
+    w.send(vec![ran("/usr/bin/crontab", &["crontab", "x"])], vec![])
+        .await;
+    let all = w.findings().await;
+    let cron = all.iter().find(|f| f.1 == "stays_behind").unwrap();
+    let page = w.page(&format!("/findings/{}", cron.0)).await;
+    at(&page, "Keyholder has no line for this finding.");
+    let alerted: bool = sqlx::query_scalar("SELECT alerted FROM watch_findings WHERE id = ?")
+        .bind(&cron.0)
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    assert!(alerted);
+}
+
+#[tokio::test]
+async fn a_machine_whose_day_is_full_says_so_once() {
+    let mut w = world().await;
+    w.send(vec![ran("/usr/bin/ls", &["ls"])], vec![]).await;
+    fill(&w, "agent", 9_000).await;
+    for n in 0..10 {
+        fill(&w, &format!("other{n}"), 9_099).await;
+    }
+    for n in ["a", "b", "c"] {
+        let many = (0..5).map(|i| ran("/usr/bin/ls", &["ls", n, &i.to_string()]));
+        w.send(many.collect(), vec![]).await;
+    }
+    assert_eq!(w.findings().await.len(), 1);
+    let (_, kind, times) = w.findings().await.remove(0);
+    assert_eq!((kind.as_str(), times), ("flood", 1));
+}
+
+#[tokio::test]
+async fn what_was_found_before_an_error_is_told() {
+    let mut w = world().await;
+    for (n, program) in [(1, "sudo"), (2, "crontab")] {
+        let b = Batch {
+            number: n,
+            from: now() - 60_000,
+            to: now() + 60_000,
+            ran: vec![ran(&format!("/usr/bin/{program}"), &[program, "x"])],
+            more: 0,
+            files: vec![],
+            more_files: 0,
+            floods: Vec::new(),
+            record_sha256: "0a".repeat(32),
+        };
+        let b = serde_json::to_value(&b).unwrap();
+        let r = w.m.api.post("/api/v1/root/activity", &b).await.unwrap();
+        r.ok_json().unwrap();
+    }
+    w.batch = 2;
+    sqlx::query(
+        "CREATE TRIGGER broken BEFORE INSERT ON watch_findings WHEN NEW.kind = 'stays_behind'
+         BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    )
+    .execute(w.store.pool())
+    .await
+    .unwrap();
+    let told = watch::step(&w.store).await.unwrap();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].rule, Rule::RootOtherWay);
+    assert!(watch::step(&w.store).await.is_err());
+    sqlx::query("DROP TRIGGER broken")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    let told = watch::step(&w.store).await.unwrap();
+    assert_eq!(told[0].rule, Rule::StaysBehind);
+
+    // While it lasts, the owner hears of it after two minutes, and then once a day.
+    let mut s = watch::Stuck::default();
+    const MIN: i64 = 60_000;
+    let tries = [
+        (0, false),
+        (1, false),
+        (2, true),
+        (3, false),
+        (1441, false),
+        (1442, true),
+    ];
+    for (min, tell) in tries {
+        assert_eq!(s.tried(false, min * MIN), tell, "{min}");
+    }
+    assert!(!s.tried(true, 1443 * MIN));
+    assert!(!s.tried(false, 1444 * MIN));
+}

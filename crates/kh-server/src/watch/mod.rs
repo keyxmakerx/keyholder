@@ -10,7 +10,7 @@ pub mod copy;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use kh_core::activity::{FileAction, Refused};
+use kh_core::activity::{FileAction, Refused, Touched};
 use kh_core::id::FindingId;
 use kh_core::watch::rules::{self, BULK_MS, Use};
 use kh_core::watch::{Level, Rule};
@@ -18,6 +18,7 @@ use serde_json::json;
 use sqlx::SqlitePool;
 
 use crate::events::{Actor, PersonId, Store, WriteTx, ev};
+use crate::root::{NoRoom, Whose};
 use crate::util::random_bytes;
 use crate::web::AppState;
 use crate::web::error::{AppError, AppResult};
@@ -48,7 +49,7 @@ struct Hit {
 }
 
 /// A finding that the owner should hear of.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Found {
     /// Its id.
     pub id: FindingId,
@@ -60,9 +61,11 @@ pub struct Found {
 
 /// Runs the rules over what is new since the last call, and says what the owner should hear.
 ///
+/// If something can't be looked at, it ends there and gives back what it has, since that is already noted as told.
+///
 /// # Errors
 ///
-/// A database error. The next call starts from the same place.
+/// A database error with the first that is new. The next call starts from the same place.
 pub async fn step(store: &Store) -> AppResult<Vec<Found>> {
     let pool = store.pool();
     let news: Vec<(i64, String, Option<String>, Option<i64>)> =
@@ -74,24 +77,133 @@ pub async fn step(store: &Store) -> AppResult<Vec<Found>> {
         .await?;
     let mut out = Vec::new();
     for (seq, kind, subject, batch) in news {
-        let subject = subject.unwrap_or_default();
-        let now = kh_store::now_ms();
-        let mut hits = match batch.filter(|_| kind == "activity.recorded") {
-            Some(b) => summary(pool, &subject, b).await?,
-            None => request(pool, &kind, &subject).await?,
-        };
-        leave_out_expected(pool, &mut hits, now).await?;
-        let mut tx = store.begin_write().await?;
-        for ((identity, rule), hits) in by_finding(hits) {
-            out.extend(note(&mut tx, identity.as_deref(), rule, &hits, now).await?);
+        let summary = batch.filter(|_| kind == "activity.recorded");
+        match look(store, seq, &kind, &subject.unwrap_or_default(), summary).await {
+            Ok(found) => out.extend(found),
+            Err(e) if out.is_empty() => return Err(e),
+            // It comes up again at the next call.
+            Err(_) => break,
         }
-        sqlx::query("UPDATE watch_cursor SET seq = ? WHERE one = 1")
-            .bind(seq)
-            .execute(tx.conn())
-            .await?;
-        tx.commit().await?;
     }
     Ok(out)
+}
+
+/// Runs the rules over one event, and notes that it was looked at.
+async fn look(
+    store: &Store,
+    seq: i64,
+    kind: &str,
+    subject: &str,
+    batch: Option<i64>,
+) -> AppResult<Vec<Found>> {
+    let pool = store.pool();
+    let now = kh_store::now_ms();
+    let hits = match batch {
+        Some(b) => summary(pool, subject, b).await?,
+        None => request(pool, kind, subject).await?,
+    };
+    let mut tx = store.begin_write().await?;
+    let out = note_all(&mut tx, hits, now).await?;
+    sqlx::query("UPDATE watch_cursor SET seq = ? WHERE one = 1")
+        .bind(seq)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    Ok(out)
+}
+
+/// Notes what isn't normal for its AI. Returns what the owner should hear.
+async fn note_all(tx: &mut WriteTx, mut hits: Vec<Hit>, now: i64) -> AppResult<Vec<Found>> {
+    leave_out_expected(tx, &mut hits, now).await?;
+    let mut out = Vec::new();
+    for ((identity, rule), hits) in by_finding(hits) {
+        out.extend(note(tx, identity.as_deref(), rule, &hits, now).await?);
+    }
+    Ok(out)
+}
+
+/// Runs the rules over what a full day has no more room for. It is noted in the same step that leaves it out, since it is
+/// nowhere in Keyholder afterwards. Returns what the owner should hear.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn left_no_room(
+    tx: &mut WriteTx,
+    host: &str,
+    accounts: &BTreeMap<String, String>,
+    left: &NoRoom,
+    now: i64,
+) -> AppResult<Vec<Found>> {
+    let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let hit = |identity: Option<String>, rule, program: &str, at, times: u32| Hit {
+        identity,
+        rule,
+        program: Some(program.to_owned()).filter(|p| !p.is_empty()),
+        at: int(at),
+        times: times.into(),
+        line: None,
+    };
+    let mut hits = Vec::new();
+    for r in &left.ran {
+        for rule in rules::of_program(&r.program, &r.line) {
+            let who = accounts.get(&r.account).cloned();
+            hits.push(hit(who, rule, &r.program, r.at, r.times));
+        }
+    }
+    let mut loans: BTreeMap<String, Vec<&Touched>> = BTreeMap::new();
+    // What nobody is known to have done is no AI's.
+    for f in left.files.iter().filter(|f| f.account.is_some()) {
+        loans.entry(f.loan.to_string()).or_default().push(f);
+    }
+    for (loan, files) in loans {
+        let who = borrower(tx, host, &loan).await?;
+        for f in &files {
+            for rule in rules::of_file(&f.path, f.to.as_deref(), f.refused) {
+                hits.push(hit(who.clone(), rule, &f.program, f.at, f.times));
+            }
+        }
+        // Those of one summary alone, as the others aren't kept either.
+        let mut done: Vec<&Touched> = files.into_iter().filter(|f| f.refused.is_none()).collect();
+        done.sort_by_key(|f| f.at);
+        let uses: Vec<Use<'_>> = done
+            .iter()
+            .map(|f| Use {
+                at: int(f.at),
+                action: f.action,
+                path: &f.path,
+            })
+            .collect();
+        if who.is_some() && rules::bulk(&uses) {
+            hits.extend(
+                done.iter()
+                    .filter(|f| matches!(f.action, FileAction::Read | FileAction::Deleted))
+                    .map(|f| hit(who.clone(), Rule::BulkChange, &f.program, f.at, f.times)),
+            );
+        }
+    }
+    if let Some(whose) = &left.filled_by {
+        let who = match whose {
+            Whose::Account(a) => accounts.get(a).cloned(),
+            Whose::Loan(l) => borrower(tx, host, l).await?,
+        };
+        hits.push(Hit {
+            at: now,
+            ..hit(who, Rule::Flood, "", 0, 1)
+        });
+    }
+    note_all(tx, hits, now).await
+}
+
+/// The AI that a folder was lent to.
+async fn borrower(tx: &mut WriteTx, host: &str, loan: &str) -> AppResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT identity_id FROM folder_requests WHERE id = ? AND host_id = ?")
+            .bind(loan)
+            .bind(host)
+            .fetch_optional(tx.conn())
+            .await?,
+    )
 }
 
 fn by_finding(hits: Vec<Hit>) -> BTreeMap<(Option<String>, Rule), Vec<Hit>> {
@@ -293,22 +405,26 @@ async fn request(pool: &SqlitePool, kind: &str, id: &str) -> AppResult<Vec<Hit>>
 }
 
 /// The rules and programs that the owner said are normal for an AI.
-async fn expected(pool: &SqlitePool, who: &str, now: i64) -> AppResult<BTreeSet<(String, String)>> {
+async fn expected(
+    db: impl sqlx::SqliteExecutor<'_>,
+    who: &str,
+    now: i64,
+) -> AppResult<BTreeSet<(String, String)>> {
     Ok(sqlx::query_as(
         "SELECT rule, program FROM watch_expected WHERE identity_id = ? AND ended_at IS NULL AND until > ?",
     )
     .bind(who)
     .bind(now)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?
     .into_iter()
     .collect())
 }
 
-async fn leave_out_expected(pool: &SqlitePool, hits: &mut Vec<Hit>, now: i64) -> AppResult<()> {
+async fn leave_out_expected(tx: &mut WriteTx, hits: &mut Vec<Hit>, now: i64) -> AppResult<()> {
     let who: BTreeSet<String> = hits.iter().filter_map(|h| h.identity.clone()).collect();
     for who in who {
-        let expected = expected(pool, &who, now).await?;
+        let expected = expected(tx.conn(), &who, now).await?;
         hits.retain(|h| {
             h.identity.as_ref() != Some(&who)
                 || h.program
@@ -512,19 +628,62 @@ pub fn alert_for(origin: &str, f: &Found) -> (&'static str, String) {
     )
 }
 
+/// Sends the alerts for these findings.
+pub(crate) fn tell(app: &AppState, found: &[Found]) {
+    for f in found {
+        let (title, message) = alert_for(&app.origin, f);
+        crate::alerts::notify_soon(app, title, message);
+    }
+}
+
+/// How long the rules may fail before the owner hears of it, and how long until they hear it again.
+const STUCK_MS: i64 = 2 * 60 * 1000;
+const STUCK_AGAIN_MS: i64 = 24 * HOUR_MS;
+
+/// Keeps track of rules that can't go on.
+#[derive(Debug, Default)]
+pub struct Stuck {
+    since: Option<i64>,
+    told_at: Option<i64>,
+}
+
+impl Stuck {
+    /// Takes note of how a try went. Returns whether to tell the owner that the rules can't go on.
+    pub fn tried(&mut self, went_on: bool, now: i64) -> bool {
+        if went_on {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        let tell =
+            now - since >= STUCK_MS && self.told_at.is_none_or(|t| now - t >= STUCK_AGAIN_MS);
+        if tell {
+            self.told_at = Some(now);
+        }
+        tell
+    }
+}
+
 /// Follows the log in the background.
 pub fn start(app: AppState) {
     tokio::spawn(async move {
+        let mut stuck = Stuck::default();
         loop {
             tokio::time::sleep(POLL).await;
-            match step(&app.store).await {
-                Ok(found) => {
-                    for f in found {
-                        let (title, message) = alert_for(&app.origin, &f);
-                        crate::alerts::notify_soon(&app, title, message);
-                    }
-                }
+            let tried = step(&app.store).await;
+            match &tried {
+                Ok(found) => tell(&app, found),
                 Err(e) => tracing::warn!(error = %e, "could not run the rules over what is new"),
+            }
+            if stuck.tried(tried.is_ok(), kh_store::now_ms()) {
+                crate::alerts::notify_soon(
+                    &app,
+                    "Keyholder: nobody is watching your AIs",
+                    "Keyholder can't look through what your AIs do any more, so it points out nothing new. What they do is \
+                     still recorded. Keyholder's log says why, and it goes on by itself once that is fixed. A full disk is \
+                     a common reason."
+                        .to_owned(),
+                );
             }
         }
     });

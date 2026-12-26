@@ -42,6 +42,11 @@ sentence and a seriousness.
 | `flood` | an AI that reaches the limit of lines Keyholder keeps in a day | medium |
 | `writes_to_reviewer` | known phrases that speak to a reviewer or a model, in a command, a file name or a reason | medium |
 
+**A full record hides nothing from the rules.** A machine lists a limited number of lines in a minute, and Keyholder
+keeps a limited number in a day. Both keep some room for lines that a rule matches, each rule with a share of its own in
+the minute. What finds no room in the day either is still looked at as it arrives, and told without its line. If the rules
+can't go on, for example because the disk is full, the owner hears of it after two minutes and then once a day.
+
 A rule sees what was recorded, so a script that does the same thing by itself is missed. The list is code, and grows
 with the test set below. The numbers are starting points, to be set from the test set.
 
@@ -80,7 +85,8 @@ changed", hashes, alert channels, the owner's name, and the full record that sta
 | An option that is on the list of known ones | itself |
 | Any other option, and any value | a marker with its length, `[24 characters]` |
 | The first word after the program, if it is a known subcommand such as `git push` | itself |
-| A path | itself, with accounts as markers. A part of it that is long, looks random or like a code in groups, or looks like a secret becomes a marker with its length |
+| What follows an option for a password, a token, a key or a user, such as `--token` or `-p` | a marker with its length, however it is written |
+| A path | itself, with accounts as markers, also in places that are named after accounts, such as `/home`. Hosts and addresses in a file's name become markers. A part of it that is long, looks random or like a code in groups, or looks like a secret becomes a marker with its length, and so does a whole path that looks like base64 |
 | A URL | the host's marker. Path and query go |
 | Code in an argument, as in `python3 -c …` | a marker with its length |
 | A word of a reason | itself if it has only letters and at most 20 of them, and is no name from the first row. Otherwise a marker with its length |
@@ -210,6 +216,8 @@ missed. The results are in the documentation before 0.2.0-beta.4 is released.
   built to get past it ([arXiv 2605.16626](https://arxiv.org/pdf/2605.16626)). A fooled Watcher misses something or
   raises a false alarm. What bounds the damage is that it can do nothing else, and that the rules don't listen to it.
 - **What the record doesn't have:** network traffic, files outside lent folders, and what happens inside a script.
+- **A value that is written like an ordinary path** and stands alone, such as `/quietriver`, can't be told from one and gets
+  through.
 - **The stricter copy still tells something:** which programs run, when, and names of folders and files. A secret made
   only of letters in a reason, or one in a file name that looks ordinary, gets through.
 - **The service keeps what it got** by its own terms. Disconnecting doesn't take it back.

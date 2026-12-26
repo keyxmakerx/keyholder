@@ -311,10 +311,11 @@ async fn recorded(State(app): State<AppState>, m: Machine, Body(b): Body<Batch>)
         .await
         .map_err(internal)?
     {
-        Taken::Yes { flooded } => {
+        Taken::Yes { flooded, found } => {
             if flooded {
                 activity::tell_flooded(&app);
             }
+            crate::watch::tell(&app, &found);
             Ok(ok(json!({})))
         }
         Taken::No { tell } => {
