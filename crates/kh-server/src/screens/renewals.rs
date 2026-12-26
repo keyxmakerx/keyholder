@@ -5,7 +5,7 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use kh_core::id::{DeliveryId, KeyId};
-use kh_core::root::delivery::{DeliveryDoc, MAX_RENEWED, renewal_list};
+use kh_core::root::delivery::{DeliveryDoc, MAX_RENEWED, ServiceFile, renewal_list};
 use kh_core::root::shown::shown;
 use sqlx::SqlitePool;
 
@@ -91,6 +91,14 @@ struct RenewPage {
     ask: bool,
 }
 
+/// The service's settings without what the helper itself added there to deliver values. That names the delivery, so it is
+/// another one each time. Only root can put a file there.
+fn own_settings(d: &DeliveryDoc) -> impl Iterator<Item = &ServiceFile> {
+    let added = format!("/{}.d/60-keyholder-", d.rule.service);
+    let is_added = move |f: &ServiceFile| f.owner == 0 && f.path.contains(&added);
+    d.service.unit.iter().filter(move |f| !is_added(f))
+}
+
 /// What the machine found that isn't as it was when this was approved last.
 fn changed(new: &DeliveryDoc, old: &DeliveryDoc) -> Vec<String> {
     let service = shown(&new.rule.service);
@@ -100,7 +108,7 @@ fn changed(new: &DeliveryDoc, old: &DeliveryDoc) -> Vec<String> {
             "The program that {service} starts isn't the one from when you approved this last."
         ));
     }
-    if new.service.unit != old.service.unit {
+    if !own_settings(new).eq(own_settings(old)) {
         out.push(format!(
             "The settings of {service} aren't the ones from when you approved this last."
         ));

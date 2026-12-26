@@ -2366,7 +2366,11 @@ async fn a_changed_keys_new_value_goes_to_every_machine_with_one_signature() {
     let mut new = Vec::new();
     let mut hashes = Vec::new();
     for ((m, old), program) in machines.iter().zip(&old).zip(["ab", "cd"]) {
-        let d = doc(m, program).await;
+        let mut d = doc(m, program).await;
+        // What the helper added there for the first one is no change that the owner has to know of.
+        let mut added = d.service.unit[0].clone();
+        added.path = "/etc/systemd/system/site.service.d/60-keyholder-site-db.conf".to_owned();
+        d.service.unit.push(added);
         new.push(send(m, json!({ "delivery": d.text(), "renews": old })).await);
         hashes.push(kh_core::root::delivery::renewal_list([d.text().as_str()]));
         assert_eq!(work(m).await, json!([{ "order": "keep", "id": old }]));
@@ -2380,12 +2384,16 @@ async fn a_changed_keys_new_value_goes_to_every_machine_with_one_signature() {
         body.matches("The program that site.service starts").count(),
         1
     );
+    assert!(!body.contains("The settings of site.service"), "{body}");
     at(&body, "these 2 deliveries");
     assert!(!body.contains("id=\"asking\"") && !body.contains("ask-again"));
     // It is one thing to answer, and no AI asked for it.
     for p in ["/", "/requests"] {
         let body = w.page(p).await;
-        assert_eq!(body.matches(&format!("href=\"{page_at}\"")).count(), 1);
+        let asks = format!("href=\"{page_at}\"");
+        let links = format!("<a {asks}>Deliver the new value");
+        let n = body.matches(&asks).count() - body.matches(&links).count();
+        assert_eq!(n, 1);
         at(&body, "You changed <code>db-password</code>");
         assert!(!body.contains("not to the AI"));
     }
@@ -2498,4 +2506,42 @@ async fn a_changed_keys_new_value_goes_to_every_machine_with_one_signature() {
         .await
         .unwrap();
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // The way back to that page is wherever the old value is shown.
+    let host = machines[1].answer.host;
+    let card = format!("/deliveries/{}", old[1]);
+    for p in ["/", &format!("/machines/{host}"), &card] {
+        at(&w.page(p).await, &format!("<a href=\"{page_at}\">"));
+    }
+    // Once the old value is taken back, or gone, the new one doesn't come: neither while it waits nor after the approval.
+    let r = w.owner.browser.post_form(&page_at, &[]).await.unwrap();
+    assert_eq!(r.location(), page_at);
+    let d = doc(&machines[1], "ac").await;
+    let next = send(
+        &machines[1],
+        json!({ "delivery": d.text(), "renews": old[1] }),
+    )
+    .await;
+    let input = json!({ "deliveries": [next.clone()] });
+    let (_, r) = w
+        .owner
+        .step_up("delivery.renew", Some(&id), input.clone(), None)
+        .await
+        .unwrap();
+    r.ok_json().unwrap();
+    let back = format!("/deliveries/{}/take-back", old[1]);
+    let r = w.owner.browser.post_form(&back, &[]).await.unwrap();
+    assert!(r.status.is_redirection(), "{}", r.body);
+    let look = format!("/api/v1/root/deliveries/{next}?wait=0");
+    let r = machines[1].api.get(&look).await.unwrap().ok_json().unwrap();
+    assert_eq!(r["order"], "remove", "{r}");
+    at(
+        &w.page(&format!("/deliveries/{next}")).await,
+        "Never delivered: taken back",
+    );
+    assert!(
+        !w.page(&card)
+            .await
+            .contains(&format!("<a href=\"{page_at}\">"))
+    );
 }

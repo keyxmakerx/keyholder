@@ -12,6 +12,7 @@
 <div class="kh-panel" id="outcome">
   <p>{{ o }}</p>
   {% if let Some(l) = read %}<div class="kh-flag" id="read-by-other"><p>{{ l }}</p></div>{% endif %}
+  {% if let Some(h) = renew %}<p id="old-value">The service still has the value from before you changed the key. <a href="{{ h }}">Deliver the new value</a></p>{% endif %}
   {% for l in after %}<p>{{ l }}</p>{% endfor %}
   {% if take_back %}
   <form method="post" action="/deliveries/{{ id }}/take-back">

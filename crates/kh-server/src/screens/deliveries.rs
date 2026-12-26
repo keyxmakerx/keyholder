@@ -64,6 +64,8 @@ pub struct DeliveryRow {
     pub(super) renews: Option<String>,
     /// When the owner last asked for the key's new value in this one's place.
     pub(super) renew_at: Option<i64>,
+    /// The key, if it was changed since and the service still has the old value.
+    changed_key: Option<String>,
 }
 
 /// How many times without recording are listed one by one.
@@ -72,6 +74,8 @@ const MOST_TIMES: usize = 3;
 const COLS: &str = "r.id, r.identity_id, i.name AS identity, h.name AS machine, r.host_id,
      r.renews, d.renew_at, h.removed_at IS NOT NULL AS machine_removed, hr.state AS recording, hr.since AS recording_since, hr.reported_at AS recording_said, r.account,
      r.delivery, r.delivery_doc, k.name AS key_now, r.state, r.refusal_rule, r.reason, r.created_at, r.decided_at,
+     iif(d.state = 'written' AND d.recalled_at IS NULL AND h.removed_at IS NULL AND d.fetched_at <= k.rotated_at, k.id, NULL)
+       AS changed_key,
      r.failed_at, r.failed_why, d.state AS standing, d.written_at, d.recalled_at, d.stuck_at, d.removed_at,
      d.removed_why,
      (SELECT json_extract(e.data, '$.restarted') FROM events e
@@ -191,6 +195,13 @@ impl DeliveryRow {
             && !written
             && self.failed_at.is_none()
             && now - self.created_at <= kh_lend::ROOT_TTL_MS
+    }
+
+    /// The page where the owner has the key's new value delivered, while the service has the old one.
+    fn renew_page(&self) -> Option<String> {
+        self.changed_key
+            .as_ref()
+            .map(|k| format!("/keys/{k}/deliveries"))
     }
 
     fn is_out(&self) -> bool {
@@ -423,6 +434,8 @@ pub struct Standing {
     pub needs: bool,
     /// It can still be asked back.
     pub take_back: bool,
+    /// Where the key's new value can be delivered, if the service still has the old one.
+    pub renew: Option<String>,
 }
 
 impl Standing {
@@ -437,6 +450,7 @@ impl Standing {
             note: r.reads(now, offset),
             needs: r.stuck_at.is_some() || r.read_at.is_some(),
             take_back: r.can_end(now),
+            renew: r.renew_page(),
         }
     }
 
@@ -476,6 +490,8 @@ struct CardPage {
     /// Something else read the value.
     read: Option<String>,
     take_back: bool,
+    /// Where the key's new value can be delivered, if the service still has the old one.
+    renew: Option<String>,
     warnings: Vec<String>,
     facts: Vec<Fact>,
     details: Vec<Fact>,
@@ -705,6 +721,7 @@ pub async fn card(
         after: notes,
         read,
         take_back: r.can_end(now),
+        renew: r.renew_page(),
         warnings: match &doc {
             Some(d) if pending => warnings(d).into_iter().chain(r.not_recorded(now)).collect(),
             _ => Vec::new(),

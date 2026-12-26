@@ -9,6 +9,7 @@
         <span class="kh-keytag__who">On {{ d.machine }}. {% if d.why.is_some() %}{{ d.who }} asked for it and doesn't have it{% else %}You asked for it, after you changed the key{% endif %}</span>
         <span class="kh-keytag__who">{{ d.state }}</span>
         {% if let Some(n) = d.note %}{% if d.needs %}<span class="kh-flag">{{ n }}</span>{% else %}<span class="kh-keytag__who">{{ n }}</span>{% endif %}{% endif %}
+        {% if let Some(h) = d.renew %}<span class="kh-keytag__who">The service still has the value from before you changed the key. <a href="{{ h }}">Deliver the new value</a></span>{% endif %}
         {% if let Some(w) = d.why %}<span class="kh-keytag__why"><span class="kh-claim__label">Its claim:</span> “{{ w }}”</span>{% endif %}
       </div>
       {% if d.take_back %}

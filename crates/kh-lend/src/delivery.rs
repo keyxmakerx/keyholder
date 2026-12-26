@@ -328,9 +328,41 @@ async fn to_renew(
     Ok(ids)
 }
 
-/// Makes sure that one that isn't over ends: what waits is given up, what was approved is never fetched, and the machine
-/// is told to remove the rest.
+/// Makes sure that one that isn't over ends, and with it the new one that was on its way to take its place.
 async fn stop(
+    tx: &mut WriteTx,
+    id: DeliveryId,
+    by: Actor,
+    why: &str,
+    now: i64,
+) -> Result<(), LendError> {
+    for new in coming_after(tx.conn(), id).await? {
+        stop_one(tx, &new, by, why, now).await?;
+    }
+    // Looked up here, because it may have ended with the one that it was to replace.
+    match delivery_request(tx.conn(), id).await? {
+        Some(r) => stop_one(tx, &r, by, why, now).await,
+        None => Ok(()),
+    }
+}
+
+/// The new deliveries that aren't written yet and would take this one's place.
+async fn coming_after(
+    conn: &mut SqliteConnection,
+    old: DeliveryId,
+) -> Result<Vec<DeliveryView>, LendError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE r.renews = ?1 AND r.state IN ('pending', 'approved') AND r.failed_at IS NULL
+            AND coalesce(d.state, 'fetched') = 'fetched'"
+    )))
+    .bind(old.to_string())
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(view).collect()
+}
+
+/// What waits is given up, what was approved is never fetched, and the machine is told to remove the rest.
+async fn stop_one(
     tx: &mut WriteTx,
     r: &DeliveryView,
     by: Actor,
@@ -373,7 +405,7 @@ pub(crate) async fn recall_deliveries(
     now: i64,
 ) -> Result<(), LendError> {
     for r in live_deliveries(tx.conn(), whose.identity, whose.host).await? {
-        stop(tx, &r, by, why, now).await?;
+        stop(tx, r.id, by, why, now).await?;
     }
     Ok(())
 }
@@ -832,7 +864,7 @@ impl<B: Backend> Lender<B> {
                         .is_none_or(|s| s.state != StandingState::Removed && !s.recalled)
             })
             .ok_or(LendError::NotFound)?;
-        stop(&mut tx, &r, Actor::Person(by), "taken back", self.now()).await?;
+        stop(&mut tx, r.id, Actor::Person(by), "taken back", self.now()).await?;
         tx.commit().await?;
         self.inner.decided.notify_waiters();
         Ok(())
@@ -1236,6 +1268,17 @@ impl<B: Backend> Lender<B> {
                 .await?;
         }
         tx.append_event(news).await?;
+        // With the old one gone, there is nothing left to replace, and a value may not come back to where it was removed.
+        if let DeliveryReport::Removed { why } = &report
+            && why != "replaced"
+        {
+            for new in coming_after(tx.conn(), id).await? {
+                // One that was fetched has left the vault already, and the machine says itself what came of it.
+                if new.standing.is_none() {
+                    stop_one(&mut tx, &new, Actor::System, why, now).await?;
+                }
+            }
+        }
         // The machine has read what it will read, so the key isn't out any more and its value can be changed.
         let read: Option<String> = match report {
             DeliveryReport::Written { .. } | DeliveryReport::Removed { .. } => {
@@ -1296,7 +1339,7 @@ impl<B: Backend> Lender<B> {
                 } else {
                     "the machine did not fetch it in time"
                 };
-                stop(&mut tx, &r, Actor::System, why, now).await?;
+                stop(&mut tx, r.id, Actor::System, why, now).await?;
             }
         }
         for id in silent {
