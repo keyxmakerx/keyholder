@@ -17,7 +17,7 @@ use kh_core::id::{HostId, PersonId};
 use kh_core::root::{DeliveryRule, Grant, Section, Task};
 use kh_proof::enrol::{Answer, Code, HOST_TOKEN_PREFIX, TrustedKey};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
 use crate::auth::people;
@@ -378,8 +378,24 @@ pub async fn host_for_token(store: &Store, token: &str) -> AppResult<Option<Host
 ///
 /// [`AppError::NotFound`]; a database error.
 pub async fn remove_host(store: &Store, id: HostId, by: PersonId) -> AppResult<()> {
-    let now = kh_store::now_ms();
     let mut tx = store.begin_write().await?;
+    remove_host_in(&mut tx, id, Actor::Person(by), json!({})).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The same inside `tx`, with `data` for the event.
+///
+/// # Errors
+///
+/// [`AppError::NotFound`]; a database error.
+pub(crate) async fn remove_host_in(
+    tx: &mut WriteTx,
+    id: HostId,
+    by: Actor,
+    data: Value,
+) -> AppResult<()> {
+    let now = kh_store::now_ms();
     let done = sqlx::query("UPDATE hosts SET removed_at = ? WHERE id = ? AND removed_at IS NULL")
         .bind(now)
         .bind(id.to_string())
@@ -395,17 +411,11 @@ pub async fn remove_host(store: &Store, id: HostId, by: PersonId) -> AppResult<(
     .bind(id.to_string())
     .execute(tx.conn())
     .await?;
-    kh_lend::root::end_host_requests(&mut tx, id, Actor::Person(by), now)
+    kh_lend::root::end_host_requests(tx, id, by, now)
         .await
         .map_err(crate::auth::lend_actions::app_error)?;
-    tx.append_event(ev(
-        "host.removed",
-        Actor::Person(by),
-        Some(id.to_string()),
-        json!({}),
-    ))
-    .await?;
-    tx.commit().await?;
+    tx.append_event(ev("host.removed", by, Some(id.to_string()), data))
+        .await?;
     Ok(())
 }
 

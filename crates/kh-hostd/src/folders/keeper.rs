@@ -805,13 +805,12 @@ impl Keeper {
                 continue;
             }
             match self.folders.read::<FolderReport>(id, "ended") {
-                Ok(Some(report)) => match net.call(Call::FolderReport { id, report }) {
-                    // A no won't become a yes.
-                    Reply::Done | Reply::No { .. } => {
-                        let _ = self.folders.remove(id, "ended");
+                Ok(Some(report)) => {
+                    if !net.call(Call::FolderReport { id, report }).settles() {
+                        return;
                     }
-                    _ => return,
-                },
+                    let _ = self.folders.remove(id, "ended");
+                }
                 Ok(None) => {}
                 Err(e) => eprintln!("kh-hostd: the end of {id} can't be read: {e}"),
             }
@@ -1081,10 +1080,8 @@ impl Held {
     /// Sends what Keyholder hasn't heard, in order.
     fn tell(&mut self, id: FolderLoanId, net: &dyn Net) {
         while let Some(report) = self.unsent.front().cloned() {
-            match net.call(Call::FolderReport { id, report }) {
-                Reply::Done => {}
-                Reply::No { code } if code != "rate_limited" => {}
-                _ => return,
+            if !net.call(Call::FolderReport { id, report }).settles() {
+                return;
             }
             self.unsent.pop_front();
         }
