@@ -75,6 +75,8 @@ services:
       # The vault's own audit file, mounted read-only. Keyholder halts lending when it shows a key read, or a loan
       # token made, that nobody approved. See "The audit match" in deploy/README.md.
       KEYHOLDER_VAULT_AUDIT_FILE: "/vault-audit/audit.log"
+      # The same file as the vault names it. Set this only if you changed file_path in config.hcl.
+      # KEYHOLDER_VAULT_AUDIT_FILE_IN_VAULT: "/openbao/logs/audit.log"
       # Agent tokens work from one address. Behind a reverse proxy, name the proxy here, so Keyholder can see which
       # machine each agent is on: an address or range, separated by commas. See docs/lending.md, Agent tokens.
       # KEYHOLDER_TRUSTED_PROXIES: "172.18.0.2"

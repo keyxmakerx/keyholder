@@ -253,10 +253,12 @@ async fn world(setup: Setup) -> World {
             allow: vec![Rule {
                 actions: BTreeSet::from([Action::Get, Action::Post, Action::GitPush]),
                 path: PathPattern::parse("/**").unwrap(),
+                query: None,
             }],
             deny: vec![Rule {
                 actions: BTreeSet::from([Action::Get]),
                 path: PathPattern::parse("/secret").unwrap(),
+                query: None,
             }],
         },
         setup.trusted.then(|| cert.cert.pem()),

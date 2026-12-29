@@ -67,7 +67,7 @@ impl DestinationForm {
     pub fn read_only() -> Self {
         Self {
             sent_as: "bearer".into(),
-            allow: rules_text(&Access::read_only().allow),
+            allow: Access::read_only().may().join("\n"),
             ..Self::default()
         }
     }
@@ -77,8 +77,8 @@ impl DestinationForm {
     pub fn of(d: &Destination) -> Self {
         let mut f = Self {
             hosts: lines(d.hosts()),
-            allow: rules_text(&d.access().allow),
-            deny: rules_text(&d.access().deny),
+            allow: d.access().may().join("\n"),
+            deny: d.access().may_not().join("\n"),
             ca_pem: d.ca_pem().unwrap_or_default().to_owned(),
             ..Self::default()
         };
@@ -139,8 +139,8 @@ impl DestinationForm {
             hosts,
             attach,
             Access {
-                allow: read_rules(&self.allow)?,
-                deny: read_rules(&self.deny)?,
+                allow: read_rules(&self.allow, Rule::parse_may)?,
+                deny: read_rules(&self.deny, Rule::parse_may_not)?,
             },
             (!ca.is_empty()).then(|| ca.to_owned()),
         )
@@ -153,15 +153,14 @@ fn lines<T: ToString>(items: &[T]) -> String {
     v.join("\n")
 }
 
-fn rules_text(rules: &[Rule]) -> String {
-    lines(rules)
-}
-
-fn read_rules(text: &str) -> Result<Vec<Rule>, String> {
+fn read_rules(
+    text: &str,
+    parse: impl Fn(&str) -> Result<Rule, Invalid>,
+) -> Result<Vec<Rule>, String> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(|l| Rule::parse(l).map_err(|e| format!("{l:?}: {}", sentence(e))))
+        .map(|l| parse(l).map_err(|e| format!("{l:?}: {}", sentence(e))))
         .collect()
 }
 
@@ -273,6 +272,12 @@ impl Attempt {
         };
         match (verdict, rule) {
             (Ok(()), Some(r)) => (true, format!("Allowed by \u{201c}{r}\u{201d}.")),
+            (Err(Denied::Query), Some(r)) => (
+                false,
+                format!(
+                    "Refused: \u{201c}{r}\u{201d} allows the address, but not the part after the ?."
+                ),
+            ),
             (Err(_), Some(r)) => (false, format!("Refused by \u{201c}{r}\u{201d}.")),
             (Ok(()), None) => (true, "Allowed.".into()),
             (Err(Denied::NotAllowed), None) => (
@@ -382,7 +387,7 @@ mod tests {
     fn form() -> DestinationForm {
         DestinationForm {
             hosts: "Forge.example\nhttps://git.example:3000/ , 10.0.0.5".into(),
-            allow: "get head /**\n\n git-push /me/app ".into(),
+            allow: "get head /**\n\n git-push /me/app \nGET /find?q".into(),
             deny: "GET /admin/**".into(),
             ..DestinationForm::read_only()
         }
@@ -393,7 +398,7 @@ mod tests {
         let d = form().read(Some(KeyKind::Token)).unwrap();
         let hosts: Vec<String> = d.hosts().iter().map(ToString::to_string).collect();
         assert_eq!(hosts, ["forge.example", "git.example:3000", "10.0.0.5"]);
-        assert_eq!(d.access().allow.len(), 2);
+        assert_eq!(d.access().allow.len(), 3);
         let mut all = vec![(d, KeyKind::Token)];
         let mut f = form();
         f.sent_as = "header".into();
@@ -446,8 +451,14 @@ mod tests {
             (
                 "GET",
                 "https://forge.example/user?page=2",
+                false,
+                "after the ?",
+            ),
+            (
+                "GET",
+                "https://forge.example/find?q=a",
                 true,
-                "GET HEAD /**",
+                "GET /find ?q",
             ),
             ("GET", "forge.example", true, "GET HEAD /**"),
             (

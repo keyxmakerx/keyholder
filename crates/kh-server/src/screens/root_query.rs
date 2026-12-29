@@ -196,7 +196,7 @@ pub struct MachineRow {
 const MACHINE: &str =
     "SELECT h.id, h.name, h.created_at, h.enrolled_at, h.last_seen_at, h.accepted_serial, h.low_disk_at,
             r.state AS recording, r.since AS recording_since, r.lost_at, r.reported_at AS recording_said,
-            (SELECT c.expires_at FROM host_codes c WHERE c.host_id = h.id AND c.code IS NOT NULL) AS code_until,
+            (SELECT c.expires_at FROM host_codes c WHERE c.host_id = h.id AND c.sealed IS NOT NULL) AS code_until,
             (SELECT max(s.serial) FROM root_policy_sections s WHERE s.host_id = h.id) AS serial
        FROM hosts h LEFT JOIN host_recording r ON r.host_id = h.id WHERE h.removed_at IS NULL";
 

@@ -20,6 +20,10 @@ pub const MAX_RULES: usize = 64;
 pub const MAX_PATH: usize = 2048;
 /// The longest query, in bytes.
 pub const MAX_QUERY: usize = 4096;
+/// The most query parameters one rule may name.
+pub const MAX_PARAMS: usize = 32;
+/// The longest name of a query parameter in a rule, in bytes.
+pub const MAX_PARAM: usize = 64;
 /// The longest certificate authority file, in bytes.
 pub const MAX_CA: usize = 16 * 1024;
 
@@ -472,8 +476,56 @@ impl From<PathPattern> for String {
     }
 }
 
+/// The name of a query parameter a rule allows, decoded, in the letter case the
+/// service uses.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Param(String);
+
+impl Param {
+    /// Parses a name.
+    ///
+    /// # Errors
+    ///
+    /// Anything that isn't one name as a service reads it: no `=` or value, no
+    /// encoding, and nothing that separates parameters.
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        let ok = |b: u8| {
+            b.is_ascii_graphic()
+                && !matches!(b, b'=' | b'&' | b';' | b'#' | b'?' | b'%' | b'+' | b'*')
+        };
+        if s.is_empty() || s.len() > MAX_PARAM || !s.bytes().all(ok) {
+            return Err(Invalid(
+                "after the ? come the names of parameters without values, such as ?page&per_page, or * for any",
+            ));
+        }
+        if s.eq_ignore_ascii_case(METHOD_PARAM) {
+            return Err(Invalid(
+                "a request with _method is always refused, because it can replace the method",
+            ));
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl TryFrom<String> for Param {
+    type Error = Invalid;
+    fn try_from(s: String) -> Result<Self, Invalid> {
+        Self::parse(&s)
+    }
+}
+
+impl From<Param> for String {
+    fn from(p: Param) -> Self {
+        p.0
+    }
+}
+
 /// Some actions on some paths. For a git action the path is the repository's,
 /// such as `/owner/repo`.
+///
+/// It has no `Display`, because no query means something else in each list:
+/// [`Access::may`] and [`Access::may_not`] write them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -481,16 +533,67 @@ pub struct Rule {
     pub actions: BTreeSet<Action>,
     /// The paths.
     pub path: PathPattern,
+    /// The query parameters that may follow the path. An empty set refuses any
+    /// query. `None` takes any query: it is what a rule from before rules covered
+    /// queries means, and is left out of the JSON so that its hash stays the same.
+    /// A deny rule always has `None`, since a query must not get around it.
+    ///
+    /// The queries git itself sends always belong to a git action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<BTreeSet<Param>>,
 }
 
 impl Rule {
-    /// Parses a rule as [`Display`](fmt::Display) writes it: its actions, then its path, such as
-    /// `GET HEAD /api/**` or `git-push /owner/repo`. Actions may be in any letter case.
+    /// Parses a rule of what a key may do, as [`Access::may`] writes it: its actions, its path, and
+    /// the query it takes, such as `GET HEAD /api/**`, `GET /search ?q&page` or `GET /api/** ?*`
+    /// for any. Without a `?` part it refuses every query. Actions may be in any letter case.
     ///
     /// # Errors
     ///
-    /// No action, one that does not exist, or a path that is not a pattern.
-    pub fn parse(s: &str) -> Result<Self, Invalid> {
+    /// No action, one that does not exist, a path that is not a pattern, or a query part that is
+    /// not a list of names.
+    pub fn parse_may(s: &str) -> Result<Self, Invalid> {
+        let (rest, query) = match s.split_once('?') {
+            None => (s, Some(BTreeSet::new())),
+            Some((rest, q)) if q.trim() == "*" => (rest, None),
+            Some((rest, q)) => {
+                let names = q.trim().split('&').map(Param::parse);
+                (rest, Some(names.collect::<Result<BTreeSet<_>, _>>()?))
+            }
+        };
+        let rule = Self {
+            query,
+            ..Self::parse_may_not(rest)?
+        };
+        rule.check_query()?;
+        Ok(rule)
+    }
+
+    fn check_query(&self) -> Result<(), Invalid> {
+        let named = self.query.as_ref().map_or(0, BTreeSet::len);
+        if named > MAX_PARAMS {
+            return Err(Invalid("a rule names at most 32 query parameters"));
+        }
+        if named > 0 && self.actions.iter().all(|a| a.is_git()) {
+            return Err(Invalid(
+                "a rule for git takes no query parameters: git's own are always allowed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Parses a rule of what a key may not do, as [`Access::may_not`] writes it: its actions, then
+    /// its path. It covers every query.
+    ///
+    /// # Errors
+    ///
+    /// No action, one that does not exist, a path that is not a pattern, or a query.
+    pub fn parse_may_not(s: &str) -> Result<Self, Invalid> {
+        if s.contains('?') {
+            return Err(Invalid(
+                "a rule of what it may never do covers every query, so it has no ? part",
+            ));
+        }
         let mut words: Vec<&str> = s.split_whitespace().collect();
         let path = words
             .pop()
@@ -512,21 +615,40 @@ impl Rule {
         Ok(Self {
             actions,
             path: PathPattern::parse(path)?,
+            query: None,
         })
+    }
+
+    /// Whether the query is one this rule takes.
+    fn takes_query(&self, t: &Target) -> bool {
+        match &self.query {
+            None => true,
+            Some(names) => t
+                .own_params()
+                .all(|p| !t.action.is_git() && names.iter().any(|n| n.0 == *p)),
+        }
+    }
+
+    /// The actions and the path.
+    fn words(&self) -> String {
+        let actions = self.actions.iter().map(|a| format!("{} ", a.as_str()));
+        format!("{}{}", actions.collect::<String>(), self.path)
+    }
+
+    /// The rule as one of what a key may do.
+    #[must_use]
+    pub fn may(&self) -> String {
+        let names = match &self.query {
+            None => "*".to_owned(),
+            Some(n) if n.is_empty() => return self.words(),
+            Some(n) => n.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join("&"),
+        };
+        format!("{} ?{names}", self.words())
     }
 
     fn matches(&self, t: &Target, how: Compare) -> bool {
         self.actions.contains(&t.action)
             && self.path.matches(t.rule_segments(), t.action.is_git(), how)
-    }
-}
-
-impl fmt::Display for Rule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for a in &self.actions {
-            write!(f, "{} ", a.as_str())?;
-        }
-        write!(f, "{}", self.path)
     }
 }
 
@@ -543,13 +665,26 @@ pub struct Access {
 }
 
 impl Access {
-    /// `GET` and `HEAD` on every path: what a new brokered key starts with.
+    /// The rules of what is allowed, in words. [`Rule::parse_may`] reads them.
+    #[must_use]
+    pub fn may(&self) -> Vec<String> {
+        self.allow.iter().map(Rule::may).collect()
+    }
+
+    /// The rules of what is refused even so, in words. [`Rule::parse_may_not`] reads them.
+    #[must_use]
+    pub fn may_not(&self) -> Vec<String> {
+        self.deny.iter().map(Rule::words).collect()
+    }
+
+    /// `GET` and `HEAD` on every path, with no query: what a new brokered key starts with.
     #[must_use]
     pub fn read_only() -> Self {
         Self {
             allow: vec![Rule {
                 actions: BTreeSet::from([Action::Get, Action::Head]),
                 path: PathPattern(vec![Part::Rest]),
+                query: Some(BTreeSet::new()),
             }],
             deny: Vec::new(),
         }
@@ -621,6 +756,12 @@ impl Destination {
         {
             return Err(Invalid("a rule needs at least one action"));
         }
+        for r in &access.allow {
+            r.check_query()?;
+        }
+        if access.deny.iter().any(|r| r.query.is_some()) {
+            return Err(Invalid("a rule of what it may never do covers every query"));
+        }
         if let Some(ca) = &ca_pem {
             // The broker parses it; this catches the wrong file, above all a private key.
             if ca.len() > MAX_CA
@@ -668,8 +809,7 @@ impl Destination {
     /// and what their passkey signs beside its hash.
     #[must_use]
     pub fn describe(&self) -> Vec<(&'static str, String)> {
-        let rules = |rules: &[Rule]| {
-            let lines: Vec<String> = rules.iter().map(ToString::to_string).collect();
+        let rules = |lines: Vec<String>| {
             if lines.is_empty() {
                 "nothing".to_owned()
             } else {
@@ -680,8 +820,8 @@ impl Destination {
         vec![
             ("sent_to", hosts.join(", ")),
             ("sent_as", self.attach.to_string()),
-            ("may", rules(&self.access.allow)),
-            ("may_not", rules(&self.access.deny)),
+            ("may", rules(self.access.may())),
+            ("may_not", rules(self.access.may_not())),
             (
                 "certificates",
                 if self.ca_pem.is_some() {
@@ -703,19 +843,24 @@ impl Destination {
         self.decide(host, target).0
     }
 
-    /// Checks one request, and gives the owner's rule that decided it. There is none when the
-    /// host is wrong or no rule matches.
-    pub fn decide(&self, host: &Host, target: &Target) -> (Result<(), Denied>, Option<&Rule>) {
+    /// Checks one request, and gives the owner's rule that decided it, in words. There is none
+    /// when the host is wrong or no rule matches. For [`Denied::Query`] it is the first rule that
+    /// allows the same request without that query.
+    pub fn decide(&self, host: &Host, target: &Target) -> (Result<(), Denied>, Option<String>) {
         if !self.hosts.contains(host) {
             return (Err(Denied::Host), None);
         }
-        let first = |rules: &'_ [Rule], how| rules.iter().position(|r| r.matches(target, how));
-        if let Some(i) = first(&self.access.deny, Compare::Deny) {
-            return (Err(Denied::DenyRule), self.access.deny.get(i));
+        let Access { allow, deny } = &self.access;
+        if let Some(r) = deny.iter().find(|r| r.matches(target, Compare::Deny)) {
+            return (Err(Denied::DenyRule), Some(r.words()));
         }
-        match first(&self.access.allow, Compare::Allow) {
-            Some(i) => (Ok(()), self.access.allow.get(i)),
-            None => (Err(Denied::NotAllowed), None),
+        let mut allowing = allow.iter().filter(|r| r.matches(target, Compare::Allow));
+        let Some(first) = allowing.clone().next() else {
+            return (Err(Denied::NotAllowed), None);
+        };
+        match allowing.find(|r| r.takes_query(target)) {
+            Some(r) => (Ok(()), Some(r.may())),
+            None => (Err(Denied::Query), Some(first.may())),
         }
     }
 }
@@ -729,6 +874,8 @@ pub enum Denied {
     DenyRule,
     /// No allow rule matches.
     NotAllowed,
+    /// An allow rule matches, but takes no query, or not all of this one.
+    Query,
     /// The method is not one the broker forwards.
     Method,
     /// The path or query can be read in more than one way, or is too long.
@@ -745,6 +892,7 @@ impl Denied {
             Self::Host => "host_not_allowed",
             Self::DenyRule => "denied_by_rule",
             Self::NotAllowed => "not_allowed",
+            Self::Query => "query_not_allowed",
             Self::Method => "method_not_supported",
             Self::Ambiguous => "ambiguous_path",
             Self::Git => "git_not_supported",
@@ -758,6 +906,10 @@ impl fmt::Display for Denied {
             Self::Host => "this key may not be sent to that host",
             Self::DenyRule => "the owner's rules for this key refuse that request",
             Self::NotAllowed => "the owner's rules for this key do not allow that request",
+            Self::Query => {
+                "the owner's rules for this key allow that address, but not that query (the part \
+                 after the ?)"
+            }
             Self::Method => "the broker does not forward that method",
             Self::Ambiguous => {
                 "the path or query is too long, or could be read in more than one way: no dot or \
@@ -779,6 +931,8 @@ pub struct Target {
     segments: Vec<String>,
     trailing_slash: bool,
     query: Option<String>,
+    /// The decoded names of the query's parameters.
+    params: Vec<String>,
     /// How many leading segments name the repository, for a git action.
     repo_len: usize,
 }
@@ -816,7 +970,7 @@ impl Target {
         // Some frameworks let this replace the method.
         if params
             .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("_method"))
+            .any(|(k, _)| k.eq_ignore_ascii_case(METHOD_PARAM))
         {
             return Err(Denied::Ambiguous);
         }
@@ -826,6 +980,7 @@ impl Target {
             segments,
             trailing_slash,
             query: query.map(str::to_owned),
+            params: params.into_iter().map(|(name, _)| name).collect(),
             repo_len,
         };
         // A bare `*` is sent encoded, so what is sent can be longer than what came.
@@ -861,12 +1016,23 @@ impl Target {
         self.query.as_deref()
     }
 
+    /// The names of the query's parameters, without the one git's own protocol sends.
+    fn own_params(&self) -> impl Iterator<Item = &String> {
+        // `classify` made sure that this git request has one `service`, and which it is.
+        let refs = self.action.is_git() && self.segments.len() == self.repo_len + 2;
+        self.params
+            .iter()
+            .filter(move |p| !(refs && p.eq_ignore_ascii_case("service")))
+    }
+
     /// The part of the path a rule is matched against.
     fn rule_segments(&self) -> &[String] {
         self.segments.get(..self.repo_len).unwrap_or(&self.segments)
     }
 }
 
+/// Some frameworks let this parameter replace the method.
+const METHOD_PARAM: &str = "_method";
 const UPLOAD_PACK: &str = "git-upload-pack";
 const RECEIVE_PACK: &str = "git-receive-pack";
 
@@ -1037,6 +1203,7 @@ mod tests {
         Rule {
             actions: actions.iter().copied().collect(),
             path: PathPattern::parse(path).unwrap(),
+            query: None,
         }
     }
 
@@ -1077,11 +1244,21 @@ mod tests {
             ("GET HEAD /**", "GET HEAD /**"),
             ("  get\thead   /api/* ", "GET HEAD /api/*"),
             ("Git-Push /owner/repo", "git-push /owner/repo"),
+            ("git-push /owner/repo ?*", "git-push /owner/repo ?*"),
+            ("GET /**?*", "GET /** ?*"),
+            ("GET /** ? * ", "GET /** ?*"),
+            ("GET /search?q&page", "GET /search ?page&q"),
+            (
+                "GET /a ?filter[name]&$top&a.b",
+                "GET /a ?$top&a.b&filter[name]",
+            ),
         ] {
-            let r = Rule::parse(line).unwrap();
-            assert_eq!(r.to_string(), out);
-            assert_eq!(Rule::parse(&r.to_string()).unwrap(), r);
+            let r = Rule::parse_may(line).unwrap();
+            assert_eq!(r.may(), out);
+            assert_eq!(Rule::parse_may(&r.may()).unwrap(), r);
         }
+        let deny = Rule::parse_may_not("get /admin/**").unwrap();
+        assert_eq!((deny.words().as_str(), deny.query), ("GET /admin/**", None));
         for bad in [
             "",
             "/api",
@@ -1090,8 +1267,142 @@ mod tests {
             "FETCH /api",
             "GET /a /b",
             "GET /a/../b",
+            "GET /a ?",
+            "GET /a ?x&",
+            "GET /a ?x=1",
+            "GET /a ?x y",
+            "GET /a ?x ?y",
+            "GET /a ?x*",
+            "GET /a ?*&x",
+            "GET /a ?x;y",
+            "GET /a ?%78",
+            "GET /a ?_Method",
+            "? GET /a",
+            "git-fetch /a ?x",
         ] {
-            assert!(Rule::parse(bad).is_err(), "{bad:?}");
+            assert!(Rule::parse_may(bad).is_err(), "{bad:?}");
+        }
+        assert!(Rule::parse_may_not("GET /a ?*").is_err());
+        let many = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+            Rule::parse_may(&format!("GET /a ?{}", names.join("&")))
+        };
+        assert!(many(MAX_PARAMS).is_ok());
+        assert!(many(MAX_PARAMS + 1).is_err());
+    }
+
+    /// Destinations as the page writes them.
+    fn written(allow: &[&str], deny: &[&str]) -> Destination {
+        dest(
+            allow.iter().map(|r| Rule::parse_may(r).unwrap()).collect(),
+            deny.iter()
+                .map(|r| Rule::parse_may_not(r).unwrap())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_rule_takes_only_the_query_it_names() {
+        let d = written(
+            &["GET /**", "GET /search ?q&page", "POST /any ?*"],
+            &["GET /admin/**"],
+        );
+        for (m, u) in [
+            ("GET", "/x"),
+            ("GET", "/search"),
+            ("GET", "/search?q=a%26b&page=2"),
+            ("GET", "/search?page"),
+            ("GET", "/search?page=1&page=2"),
+            ("GET", "/search?%70age=1"),
+            ("POST", "/any?whatever=1"),
+            ("POST", "/any?"),
+        ] {
+            assert_eq!(ask(&d, m, u), Ok(()), "{u}");
+        }
+        for u in [
+            "/x?page=1",
+            "/x?",
+            "/search?",
+            "/search?q=a&admin=1",
+            "/search?q=a;admin=1",
+            "/search?q=a&",
+            "/search?Q=a",
+            "/search?q%00=a",
+            "/search?q%FF=a",
+            "/search?%2571=a",
+            "/search?q[]=a",
+            "/search?+q=a",
+            "/any?whatever=1",
+        ] {
+            assert_eq!(ask(&d, "GET", u), Err(Denied::Query), "{u}");
+        }
+        // A query never gets around a refusal, and never hides that nothing allows the path.
+        assert_eq!(ask(&d, "GET", "/admin/x?q=1"), Err(Denied::DenyRule));
+        assert_eq!(ask(&d, "POST", "/x?q=1"), Err(Denied::NotAllowed));
+
+        let host = Host::parse("forge.example").unwrap();
+        let why = |u: &str, q: &str| d.decide(&host, &Target::new("GET", u, Some(q)).unwrap()).1;
+        assert_eq!(why("/search", "q=1").unwrap(), "GET /search ?page&q");
+        assert_eq!(why("/search", "x=1").unwrap(), "GET /**");
+        assert_eq!(why("/admin", "x=1").unwrap(), "GET /admin/**");
+    }
+
+    #[test]
+    fn git_brings_its_own_query() {
+        let d = written(&["git-fetch git-push /me/app"], &[]);
+        let old = written(&["git-fetch git-push /me/app ?*"], &[]);
+        for (m, u) in [
+            ("GET", "/me/app/info/refs?service=git-upload-pack"),
+            ("GET", "/me/app.git/info/refs?service=git-receive-pack"),
+            ("POST", "/me/app/git-upload-pack"),
+        ] {
+            assert_eq!(ask(&d, m, u), Ok(()), "{u}");
+            assert_eq!(ask(&old, m, u), Ok(()), "{u}");
+        }
+        for (m, u) in [
+            ("GET", "/me/app/info/refs?service=git-upload-pack&x=1"),
+            ("POST", "/me/app/git-upload-pack?x=1"),
+            ("POST", "/me/app/git-receive-pack?service=git-receive-pack"),
+        ] {
+            assert_eq!(ask(&d, m, u), Err(Denied::Query), "{u}");
+            assert_eq!(ask(&old, m, u), Ok(()), "{u}");
+        }
+        // Names are for the other actions of the same rule.
+        let both = written(&["GET git-fetch /me/app ?x"], &[]);
+        assert_eq!(ask(&both, "GET", "/me/app?x=1"), Ok(()));
+        assert_eq!(
+            ask(&both, "POST", "/me/app/git-upload-pack?x=1"),
+            Err(Denied::Query)
+        );
+    }
+
+    #[test]
+    fn a_rule_from_before_queries_takes_any_and_keeps_its_hash() {
+        let old = r#"{"hosts":["forge.example"],"attach":{"as":"bearer"},"access":{"allow":[{"actions":["GET"],"path":"/**"}],"deny":[]}}"#;
+        let d: Destination = serde_json::from_str(old).unwrap();
+        assert_eq!(ask(&d, "GET", "/x?anything=1"), Ok(()));
+        assert_eq!(d.access().may(), ["GET /** ?*"]);
+        assert_eq!(serde_json::to_string(&d).unwrap(), old);
+
+        let new = written(&["GET /**", "GET /search ?q"], &[]);
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(json.contains(r#"{"actions":["GET"],"path":"/**","query":[]}"#));
+        assert!(json.contains(r#"{"actions":["GET"],"path":"/search","query":["q"]}"#));
+        assert_eq!(serde_json::from_str::<Destination>(&json).unwrap(), new);
+        for (from, to) in [
+            (r#"["q"]"#, r#"["q=1"]"#),
+            (r#"["q"]"#, r#"[""]"#),
+            (
+                r#""deny":[]"#,
+                r#""deny":[{"actions":["GET"],"path":"/a","query":[]}]"#,
+            ),
+        ] {
+            let changed = json.replacen(from, to, 1);
+            assert_ne!(changed, json);
+            assert!(
+                serde_json::from_str::<Destination>(&changed).is_err(),
+                "{changed}"
+            );
         }
     }
 
@@ -1186,10 +1497,11 @@ mod tests {
             None,
         )
         .unwrap();
-        for url in ["/", "/api/v1/user", "/api/v1/repos/?page=2"] {
+        for url in ["/", "/api/v1/user", "/api/v1/repos/"] {
             assert_eq!(ask(&d, "GET", url), Ok(()), "{url}");
             assert_eq!(ask(&d, "HEAD", url), Ok(()), "{url}");
         }
+        assert_eq!(ask(&d, "GET", "/api/v1/user?page=2"), Err(Denied::Query));
         for m in ["POST", "PUT", "PATCH", "DELETE"] {
             assert_eq!(ask(&d, m, "/api/v1/user"), Err(Denied::NotAllowed), "{m}");
         }

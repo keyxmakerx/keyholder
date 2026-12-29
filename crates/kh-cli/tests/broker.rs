@@ -251,7 +251,7 @@ async fn a_key_for_reading_cannot_push() {
 async fn kh_sends_requests_on_a_loan() {
     let (mut w, _root, home) = setup().await;
     let home = home.path();
-    let allow = "GET HEAD /**\nPOST /api/notes";
+    let allow = "GET HEAD /**\nPOST /api/notes\nGET /api/me ?page";
     let loan = w.lend("forge/api", "password", "basic", allow, VALUE).await;
     let at = |path: &str| format!("https://{}{path}", w.service);
 
@@ -261,10 +261,15 @@ async fn kh_sends_requests_on_a_loan() {
     let d = &status["loans"][0]["destination"];
     assert_eq!(d["hosts"][0], w.service.as_str());
     assert_eq!(d["allow"][1], "POST /api/notes");
+    assert_eq!(d["allow"][2], "GET /api/me ?page");
     assert_eq!(d["deny"][0], "GET /admin/**");
 
     let o = kh(&w, home, &["send", &loan, "GET", &at("/api/me?page=2")]).await;
     assert_eq!(good(&o), "GET /api/me?page=2 ");
+    let o = kh(&w, home, &["send", &loan, "GET", &at("/api/me?all=1")]).await;
+    assert_eq!(o.status.code(), Some(77));
+    let says = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(says.contains("not that query"), "{says}");
     let note = at("/api/notes");
     let o = kh(&w, home, &["send", &loan, "POST", &note, "-d", "hello"]).await;
     assert_eq!(good(&o), "POST /api/notes hello");

@@ -134,6 +134,7 @@ pub fn destination(kind: KeyKind) -> Destination {
     let rule = |actions: &[Action], path: &str| Rule {
         actions: actions.iter().copied().collect(),
         path: PathPattern::parse(path).unwrap(),
+        query: None,
     };
     let attach = if kind == KeyKind::Login {
         Attach::Basic { username: None }

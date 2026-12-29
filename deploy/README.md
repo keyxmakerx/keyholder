@@ -238,9 +238,19 @@ began. If you did not restore anything, press "Shut it all down" and find out wh
 
 `keyholder verify` makes the same comparison by hand.
 
-**If you audit the receiver's file**, look at every change of `epoch`. It stays there forever, and each one must match an
-`anchor.restarted` event in Keyholder's log, whose `proof` names the passkey approval (`anchor.ack`). A new epoch without
-one means someone with the shared key started it, not an owner.
+**If you audit the receiver's file**, look at every change of `epoch`. It stays there forever, and each one must match
+an `anchor.restarted` event in Keyholder's log, whose `proof` names the passkey approval (`anchor.ack`). A new epoch
+without one means someone with the shared key started it, not an owner. Someone who has broken into Keyholder has that
+key, and can write a false event too. So also ask yourself whether you did confirm it with your passkey at that time.
+What the outside copy can and can't show then is in the [threat
+model](../docs/threat-model.md#what-someone-inside-keyholder-can-do-to-the-outside-copy).
+
+The receiver writes a warning to its own log when a new run starts. To hear of it from a machine that Keyholder can't
+touch, have something there watch for it:
+
+```sh
+docker logs keyholder-anchors 2>&1 | grep "started a new run of anchors"
+```
 
 ### The AI review
 
@@ -373,15 +383,18 @@ root commands and lent folders wait for it as well, and an SSH visit that was op
 
 ### Audit devices
 
-OpenBao accepts audit devices only in the server configuration. `config.hcl` declares a local file and a copy on
-stdout for your log driver to ship off the host. If you add or change one, the drift check reports it until
-Keyholder's expected layout says the same. If every audit device fails, OpenBao refuses requests, so this fails
+OpenBao accepts audit devices only in the server configuration. `config.hcl` declares a local file and a copy on stdout
+for your log driver to ship off the host. If you add one, or change where one writes, the drift check reports it until
+Keyholder's expected layout says the same. It also reports options that would take entries out of the log or put values
+in it, such as `log_raw`; `mode` and `hmac_accessor` are yours to set. If the file is somewhere else in your vault, name
+it in `KEYHOLDER_VAULT_AUDIT_FILE_IN_VAULT`. If every audit device fails, OpenBao refuses requests, so this fails
 closed.
 
 ### HashiCorp Vault
 
 Vault 2.x passes the same tests as OpenBao (see decision 0001), so the same layout works there with `BAO=vault`.
-Enable the audit devices with `vault audit enable` instead of the configuration file.
+Enable the audit devices with `vault audit enable` instead of the configuration file, at `file/` and `stdout/`, with the
+options that `config.hcl` has. If your `file_path` is another one, set `KEYHOLDER_VAULT_AUDIT_FILE_IN_VAULT` to it.
 
 Vault 1.x (tested on 1.21) treats a `*` that reaches a path through the loan policy template as a glob: a loan
 for the alias `k_*` would read every key. Keyholder never sends such an alias, but on 1.x that check inside

@@ -44,12 +44,14 @@ Changing any part of the encoding means changing the domain string to `v2`.
   its hash. They guard against bugs. Someone who can write the database file can drop them.
 - **The chain** makes any edit, insertion, deletion or reordering visible, because every later hash changes.
   `verify` recomputes every hash.
-- **Outside anchors** catch what the chain cannot: the newest events being cut off, or the whole log being
-  rewritten. The head (`seq` and `hash`) is sent to `keyholder anchor-log` on another machine, which only ever adds
-  to its file, and the whole log is compared with what it kept at every start and once a day. A log shorter than an
-  anchor, or with a different hash at an anchor's position, halts lending. Keyholder also notes each anchor it sends
-  in `event_anchors`, but only copies read back from outside count against someone who controls the database. See
-  [the outside copy](../deploy/README.md#the-outside-copy-of-the-event-log).
+- **Outside anchors** catch what the chain cannot: the newest events being cut off, or the whole log being rewritten.
+  The head (`seq` and `hash`) is sent to `keyholder anchor-log` on another machine, which only ever adds to its file,
+  and the whole log is compared with what it kept at every start and once a day. A log shorter than an anchor, or with a
+  different hash at an anchor's position, halts lending. Keyholder also notes each anchor it sends in `event_anchors`,
+  but only copies read back from outside count against someone who controls the database. Someone inside Keyholder has
+  the key for that machine too, and [can start a new run
+  there](threat-model.md#what-someone-inside-keyholder-can-do-to-the-outside-copy), though not hide it. See [the outside
+  copy](../deploy/README.md#the-outside-copy-of-the-event-log).
 - **The note in the vault** (`crates/kh-server/src/restored.rs`) finds an older copy of the database that was put back.
   The head, a run number and the id of the valid recovery code are the *name* of one entry under `kv/data/kh/mark/`,
   because Keyholder's token can list names there but read no value, so the vault's layout stays as it is. It is written

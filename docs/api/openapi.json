@@ -1282,7 +1282,7 @@
             "$ref": "#/components/schemas/Time"
           },
           "destination": {
-            "description": "Where the broker may send the key on this loan, and for what. A rule is one or more actions and a path,\nsuch as `GET HEAD /**` or `git-push /me/app`. A deny rule wins. `null` for a loan the broker does not\nserve.\n",
+            "description": "Where the broker may send the key on this loan, and for what. A rule is one or more actions and a path,\nsuch as `GET HEAD /**` or `git-push /me/app`. An allow rule refuses any query unless it ends with the names\nof the parameters it takes, such as `GET /search ?q&page`, or with `?*` for any. A deny rule wins, whatever\nthe query. `null` for a loan the broker does not serve.\n",
             "oneOf": [
               {
                 "properties": {

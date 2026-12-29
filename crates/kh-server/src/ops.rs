@@ -146,6 +146,8 @@ pub struct DriftCheck {
     pub alert_key: Option<Arc<crate::sealed::AlertKey>>,
     pub seal: watch::Receiver<SealState>,
     pub allow_weak_vault: bool,
+    /// Where the vault writes its audit file, as the vault itself sees it.
+    pub audit_file_in_vault: String,
 }
 
 impl DriftCheck {
@@ -153,7 +155,7 @@ impl DriftCheck {
     async fn layout(&self) -> Result<Layout, kh_vault::VaultError> {
         Ok(Layout {
             token_auth_accessor: self.observer.token_auth_accessor().await?,
-            audit_devices: Layout::default_audit_devices(),
+            audit_devices: Layout::audit_devices_with(&self.audit_file_in_vault),
             allow_weak_vault: self.allow_weak_vault,
         })
     }
@@ -169,7 +171,7 @@ impl DriftCheck {
             Ok(l) => l,
             Err(e) => Layout {
                 token_auth_accessor: format!("(unreadable: {e})"),
-                audit_devices: Layout::default_audit_devices(),
+                audit_devices: Layout::audit_devices_with(&self.audit_file_in_vault),
                 allow_weak_vault: self.allow_weak_vault,
             },
         };

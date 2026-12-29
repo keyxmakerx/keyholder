@@ -67,12 +67,10 @@ pub fn loan(l: &LoanView) -> Value {
 
 /// What an agent needs to use the loan. How the key is attached is the broker's business.
 fn destination(d: &Destination) -> Value {
-    let text =
-        |rules: &[kh_core::broker::Rule]| rules.iter().map(ToString::to_string).collect::<Vec<_>>();
     json!({
         "hosts": d.hosts().iter().map(ToString::to_string).collect::<Vec<_>>(),
-        "allow": text(&d.access().allow),
-        "deny": text(&d.access().deny),
+        "allow": d.access().may(),
+        "deny": d.access().may_not(),
     })
 }
 

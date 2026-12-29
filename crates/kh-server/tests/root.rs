@@ -517,7 +517,7 @@ async fn a_code_works_once_and_only_for_who_knows_it() {
     let (_, _, r) = Machine::hello(&w.base, &code).await.unwrap();
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     // Neither the code nor the token is anywhere in the database.
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM host_codes WHERE code IS NOT NULL")
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM host_codes WHERE sealed IS NOT NULL")
         .fetch_one(w.store.pool())
         .await
         .unwrap();
@@ -554,24 +554,57 @@ async fn a_code_works_once_and_only_for_who_knows_it() {
 async fn an_unused_code_runs_out() {
     let mut w = world().await;
     let code = w.code("web").await;
+    // The database never has the code itself, in either form.
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT sealed FROM host_codes")
+        .fetch_one(w.store.pool())
+        .await
+        .unwrap();
+    let plain = code.replace('-', "");
+    for c in [code.as_bytes(), plain.as_bytes()] {
+        assert!(!sealed.windows(c.len()).any(|w| w == c));
+    }
     // Codes can't be made older, so this one is replaced by a copy from an hour ago.
     let old = kh_store::now_ms() - 3_600_000;
-    sqlx::query("DELETE FROM host_codes")
-        .execute(w.store.pool())
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO host_codes (host_id, code, created_at, expires_at) SELECT id, ?, ?, ? FROM hosts")
-        .bind(&code)
-        .bind(old)
-        .bind(old + 900_000)
-        .execute(w.store.pool())
-        .await
-        .unwrap();
+    replace_code(&w, &sealed, old).await;
     let (_, _, r) = Machine::hello(&w.base, &code).await.unwrap();
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     kh_server::root::sweep_codes(&w.store).await.unwrap();
     assert_eq!(w.events("host.removed").await, 1);
     // The name is free again.
+    w.machine("web").await;
+}
+
+/// Puts a code from another time in the place of the only one.
+async fn replace_code(w: &World, sealed: &[u8], created: i64) {
+    sqlx::query("DELETE FROM host_codes")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO host_codes (host_id, sealed, created_at, expires_at) SELECT id, ?, ?, ? FROM hosts")
+        .bind(sealed)
+        .bind(created)
+        .bind(created + 900_000)
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_code_from_before_a_restart_is_ended_at_once() {
+    let started = kh_store::now_ms();
+    let mut w = world().await;
+    let code = w.code("web").await;
+    kh_server::root::sweep_codes(&w.store).await.unwrap();
+    assert_eq!(w.events("host.removed").await, 0);
+    // The key of the time before is gone, and the code would still last for minutes. Other tests share this process,
+    // so the code is made older than all of them.
+    let mut other = b"KHA1".to_vec();
+    other.resize(51, 7);
+    replace_code(&w, &other, started - 600_000).await;
+    let (_, _, r) = Machine::hello(&w.base, &code).await.unwrap();
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    kh_server::root::sweep_codes(&w.store).await.unwrap();
+    assert_eq!(w.events("host.removed").await, 1);
     w.machine("web").await;
 }
 

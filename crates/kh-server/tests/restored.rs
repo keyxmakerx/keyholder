@@ -644,7 +644,7 @@ async fn a_machine_removed_after_the_copy_stays_away() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(w.count(waiting).await, 0);
     assert_eq!(
-        w.count("SELECT count(*) FROM host_codes WHERE code IS NOT NULL")
+        w.count("SELECT count(*) FROM host_codes WHERE sealed IS NOT NULL")
             .await,
         0
     );

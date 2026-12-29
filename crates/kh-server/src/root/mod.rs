@@ -12,6 +12,7 @@ pub mod looks;
 pub mod visits;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use kh_core::id::{HostId, PersonId};
 use kh_core::root::{DeliveryRule, Grant, Section, Task};
@@ -19,9 +20,11 @@ use kh_proof::enrol::{Answer, Code, HOST_TOKEN_PREFIX, TrustedKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
+use zeroize::Zeroizing;
 
 use crate::auth::people;
 use crate::events::{Actor, Store, WriteTx, ev};
+use crate::sealed::AlertKey;
 use crate::util::{random_bytes, sha256};
 use crate::web::AppState;
 use crate::web::error::{AppError, AppResult};
@@ -40,8 +43,22 @@ fn new_host_id() -> AppResult<HostId> {
         .ok_or_else(|| AppError::Internal(anyhow::anyhow!("no host id: the clock is wrong")))
 }
 
-/// Names a machine and makes its one-time code. The code is returned to be shown once; it is kept until it is used
-/// or runs out, because the helper's proof can't be checked without it.
+/// What the enrolment codes in the database are sealed with. It is made anew at each start and is only ever in
+/// memory, so the database, or any copy of it, never tells a code. A hash wouldn't do: the code itself is never sent,
+/// the helper only proves that it knows it, and whatever can check that proof could also be used to make one.
+struct CodeKey {
+    key: AlertKey,
+    /// Codes from before this can't be read any more.
+    since: i64,
+}
+
+static CODE_KEY: LazyLock<CodeKey> = LazyLock::new(|| CodeKey {
+    key: AlertKey::derive(&*Zeroizing::new(random_bytes::<32>())),
+    since: kh_store::now_ms(),
+});
+
+/// Names a machine and makes its one-time code. The code is returned to be shown once. It is kept sealed until it is
+/// used, runs out or Keyholder restarts.
 pub(crate) async fn add_host(
     tx: &mut WriteTx,
     name: &str,
@@ -51,6 +68,7 @@ pub(crate) async fn add_host(
     check_name_free(tx.conn(), name).await?;
     let id = new_host_id()?;
     let code = Code::new(random_bytes());
+    let sealed = CODE_KEY.key.seal(&id.to_string(), &code.shown());
     let now = kh_store::now_ms();
     sqlx::query("INSERT INTO hosts (id, name, created_at) VALUES (?, ?, ?)")
         .bind(id.to_string())
@@ -59,10 +77,10 @@ pub(crate) async fn add_host(
         .execute(tx.conn())
         .await?;
     sqlx::query(
-        "INSERT INTO host_codes (host_id, code, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO host_codes (host_id, sealed, created_at, expires_at) VALUES (?, ?, ?, ?)",
     )
     .bind(id.to_string())
-    .bind(code.shown().as_str())
+    .bind(sealed)
     .bind(now)
     .bind(now + CODE_MS)
     .execute(tx.conn())
@@ -98,17 +116,20 @@ async fn check_name_free(conn: &mut SqliteConnection, name: &str) -> AppResult<(
     Ok(())
 }
 
-/// Wipes the codes that ran out, and removes the machines that were waiting for them, so their names are free.
+/// Wipes the codes that ran out or are from before the last start, and removes the machines that
+/// were waiting for them, so their names are free.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn sweep_codes(store: &Store) -> AppResult<()> {
+    let since = CODE_KEY.since;
     let now = kh_store::now_ms();
     let due: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM host_codes WHERE code IS NOT NULL AND expires_at <= ?)",
+        "SELECT EXISTS (SELECT 1 FROM host_codes WHERE sealed IS NOT NULL AND (expires_at <= ? OR created_at < ?))",
     )
     .bind(now)
+    .bind(since)
     .fetch_one(store.pool())
     .await?;
     if !due {
@@ -116,10 +137,11 @@ pub async fn sweep_codes(store: &Store) -> AppResult<()> {
     }
     let mut tx = store.begin_write().await?;
     let ended: Vec<String> = sqlx::query_scalar(
-        "UPDATE host_codes SET code = NULL, ended_at = ?1
-         WHERE code IS NOT NULL AND expires_at <= ?1 RETURNING host_id",
+        "UPDATE host_codes SET sealed = NULL, ended_at = ?1
+         WHERE sealed IS NOT NULL AND (expires_at <= ?1 OR created_at < ?2) RETURNING host_id",
     )
     .bind(now)
+    .bind(since)
     .fetch_all(tx.conn())
     .await?;
     for id in ended {
@@ -135,7 +157,7 @@ pub async fn sweep_codes(store: &Store) -> AppResult<()> {
                 "host.removed",
                 Actor::System,
                 Some(id),
-                json!({ "why": "the enrolment code ran out" }),
+                json!({ "why": "the enrolment code ran out, or Keyholder restarted" }),
             ))
             .await?;
         }
@@ -278,15 +300,15 @@ pub async fn enrol(
 ) -> AppResult<Option<Enrolled>> {
     let now = kh_store::now_ms();
     let mut tx = store.begin_write().await?;
-    let live: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT h.id, h.name, c.code FROM host_codes c JOIN hosts h ON h.id = c.host_id
-         WHERE c.code IS NOT NULL AND c.expires_at > ? AND h.enrolled_at IS NULL AND h.removed_at IS NULL",
+    let live: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT h.id, h.name, c.sealed FROM host_codes c JOIN hosts h ON h.id = c.host_id
+         WHERE c.sealed IS NOT NULL AND c.expires_at > ? AND h.enrolled_at IS NULL AND h.removed_at IS NULL",
     )
     .bind(now)
     .fetch_all(tx.conn())
     .await?;
-    let found = live.into_iter().find_map(|(id, name, code)| {
-        let code = Code::parse(&code)?;
+    let found = live.into_iter().find_map(|(id, name, sealed)| {
+        let code = Code::parse(&CODE_KEY.key.open(&id, &sealed).ok()?)?;
         code.check_hello(helper_random, proof)
             .then_some((id, name, code))
     });
@@ -315,7 +337,7 @@ pub async fn enrol(
         .bind(&id)
         .execute(tx.conn())
         .await?;
-    sqlx::query("UPDATE host_codes SET code = NULL, ended_at = ? WHERE host_id = ?")
+    sqlx::query("UPDATE host_codes SET sealed = NULL, ended_at = ? WHERE host_id = ?")
         .bind(now)
         .bind(&id)
         .execute(tx.conn())
@@ -407,7 +429,7 @@ pub(crate) async fn remove_host_in(
         return Err(AppError::NotFound);
     }
     sqlx::query(
-        "UPDATE host_codes SET code = NULL, ended_at = ? WHERE host_id = ? AND code IS NOT NULL",
+        "UPDATE host_codes SET sealed = NULL, ended_at = ? WHERE host_id = ? AND sealed IS NOT NULL",
     )
     .bind(now)
     .bind(id.to_string())

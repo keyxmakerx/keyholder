@@ -188,6 +188,7 @@ async fn an_edited_policy_halts_lending_and_alerts() {
         alert_key: Some(key.clone()),
         seal,
         allow_weak_vault: std::env::var("KH_TEST_WEAK_VAULT").is_ok_and(|v| v == "1"),
+        audit_file_in_vault: kh_vault::layout::DEFAULT_AUDIT_FILE.into(),
     };
 
     // As setup.sh left it, the vault matches.
@@ -258,6 +259,7 @@ async fn a_sealed_or_unknown_vault_is_not_checked() {
         alert_key: None,
         seal,
         allow_weak_vault: true,
+        audit_file_in_vault: kh_vault::layout::DEFAULT_AUDIT_FILE.into(),
     };
     // The seal watcher speaks for a sealed vault; a check that could not look must not halt for drift.
     assert_eq!(check.run_once().await, None);
