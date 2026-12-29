@@ -19,6 +19,7 @@ Run these as root, at this machine:
   kh-hostd trust accept                 accept a new passkey
   kh-hostd trust ca [--ca <file>]       after Keyholder's certificate authority changed
   kh-hostd trust broker                 after Keyholder's broker moved
+  kh-hostd trust other-vault            the vault on this machine isn't the one that Keyholder uses
   kh-hostd folder list
   kh-hostd folder end <id>|all          take back what is lent, also without Keyholder
   kh-hostd folder close                 the same until the service runs again; the service does it when it stops
@@ -71,6 +72,7 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         ["policy", "drop"] => c.policy_drop(&place)?,
         ["trust", "accept"] => c.trust_accept(&place)?,
         ["trust", "broker"] => c.trust_broker(&place)?,
+        ["trust", "other-vault"] => c.trust_other_vault(&place)?,
         ["trust", "ca"] => c.trust_ca(&place, None)?,
         ["trust", "ca", "--ca", ca] => c.trust_ca(&place, Some(Path::new(ca)))?,
         ["folder", "list"] => c.folder_list(&place)?,

@@ -368,7 +368,52 @@ Root requests get their own tables, since `requests` and `loans` need a key.
 - **A stolen `khh_` token.** It can file false requests and reports for that machine, but can't approve or run
   anything.
 
-`kh-hostd` must not run on the Keyholder or vault host. The enrol command refuses if Keyholder's address is local.
+## Never beside Keyholder or its vault
+
+`kh-hostd` must not run on the machine that Keyholder or its vault runs on, because root there can take every key. The
+helper looks for them itself. This guards against a mistake in the setup. It is no wall against someone who hides them,
+and not every setup can be seen from the machine, so the owner still has to choose another machine.
+
+What it looks for:
+
+- **Programs that run**, also in containers, by the name of their file: `keyholder`, `keyholder-broker` and
+  `keyholder-watcher`, and `bao`, `openbao` or `vault` when started as a `server`. A port or a proxy makes no
+  difference to this. The receiver of the event log's outside copy (`keyholder anchor-log`) doesn't count.
+- **Containers of Docker and of root's Podman**, stopped ones too, by the same names.
+- **Volumes and folders** with Keyholder's database: any Docker volume, any volume of root's Podman, and `/data`,
+  `/var/lib/keyholder`, `/srv/keyholder` and `/opt/keyholder`. Also volumes with a vault's data.
+- **Keyholder's address**, if it is one of the machine's own.
+
+What it does:
+
+| When | What is looked at | If something is found |
+| --- | --- | --- |
+| `kh-hostd enrol` | all | the machine isn't added |
+| before each run, folder, visit and delivery | all | it doesn't start, and the refusal says what was found |
+| every 30 seconds or so while the service runs, and at its start | the programs that run. All, at the start and for as long as something is found | nothing new starts, open folders close and visits end, and Keyholder alerts the owner |
+| every minute | the address | the same |
+| `kh-hostd doctor` | all | it says what was found and what to do |
+
+A root command that is already running goes on to its end, and delivered values stay, because taking them away would
+break the service. If something can't be read, that counts as found. What belongs to an AI's account is left out, so that
+an AI can't turn the helper off with a program or a file named `keyholder`. That covers the uids its containers may
+use, and what runs under its login. A container that the owner lets an AI control, and that runs as real root, isn't
+told from the owner's.
+
+A vault may be another one than Keyholder's, and the helper can't tell. The owner can say so at the console, at `enrol`
+or later with `kh-hostd trust other-vault`. From then on no vault is looked for there, and `doctor` says so each time.
+There is no such way out for Keyholder itself.
+
+What it can't see:
+
+- Keyholder or the vault in a virtual machine on this machine, or on the machine that hosts this one.
+- Anything outside, if the helper itself runs in a container.
+- Programs under another name, or started by a program of another name that hides them.
+- What is stopped and isn't in one of the places above: a vault or Keyholder installed without a container, a rootless
+  container, another container system, a data folder elsewhere. It is seen once it runs.
+- A vault that comes after the owner said that the one there is another one.
+- Another way from root here to Keyholder: an SSH key for its machine, the hypervisor's login, a shared disk, or a
+  backup of its data.
 
 ## Verified
 

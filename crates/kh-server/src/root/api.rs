@@ -311,7 +311,7 @@ async fn report(State(app): State<AppState>, m: Machine, Body(b): Body<Report>) 
     }
     tx.commit().await.map_err(|e| internal(e.into()))?;
     if tell {
-        activity::tell_stopped(&app);
+        activity::tell_stopped(&app, b.recording);
     }
     Ok(ok(json!({})))
 }

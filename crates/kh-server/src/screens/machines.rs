@@ -7,6 +7,7 @@ use askama::Template;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
+use kh_core::activity::Recording;
 use kh_core::id::{HostId, IdentityId};
 use kh_core::root::command::{Warning, base_name, check_command};
 use kh_core::root::delivery::{DeliveryRule, Reader, Target};
@@ -57,6 +58,10 @@ fn unrecorded(m: &MachineRow, now: i64) -> (bool, Option<String>) {
     match Recorded::of(stored, now) {
         _ if m.enrolled_at.is_none() => (false, None),
         Recorded::Yes { .. } => (false, None),
+        Recorded::No {
+            why: why @ Recording::BesideKeyholder,
+            ..
+        } => (true, Some(why.words().to_owned())),
         Recorded::No { why, since } => (
             true,
             Some(format!(

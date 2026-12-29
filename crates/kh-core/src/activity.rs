@@ -61,6 +61,8 @@ pub enum Recording {
     Lost,
     /// Summaries wait too long for Keyholder.
     Unsent,
+    /// Recording works, but Keyholder or a vault is on the same machine, so nothing may start there.
+    BesideKeyholder,
     /// It couldn't be checked.
     Unclear,
 }
@@ -86,6 +88,7 @@ impl Recording {
             Self::Disk => "disk",
             Self::Lost => "lost",
             Self::Unsent => "unsent",
+            Self::BesideKeyholder => "beside_keyholder",
             Self::Unclear => "unclear",
         }
     }
@@ -121,6 +124,10 @@ impl Recording {
             Self::Disk => "The records can't be written there.",
             Self::Lost => "Records were lost there. It waits for you to look.",
             Self::Unsent => "What was recorded there didn't reach Keyholder for over an hour.",
+            Self::BesideKeyholder => {
+                "Keyholder or a vault is on that same machine, where root could take every key. What the AI accounts do is \
+                 still recorded."
+            }
             Self::Unclear => "The machine can't tell whether everything is recorded.",
         }
     }

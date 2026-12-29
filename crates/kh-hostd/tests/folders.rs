@@ -10,6 +10,7 @@ use common::{Cgroups, cgroup_mount, root, safe_dir};
 use kh_core::id::{FolderLoanId, HostId, IdentityId};
 use kh_core::root::Section;
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
+use kh_hostd::beside::Beside;
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::acl::Rights;
@@ -127,7 +128,7 @@ impl World {
             net_program: PathBuf::new(),
             net_ids: None,
             systemd: None,
-            beside_keyholder: true,
+            beside: Beside::allowed(),
         }
     }
 

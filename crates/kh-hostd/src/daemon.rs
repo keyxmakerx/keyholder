@@ -1,6 +1,7 @@
 //! The service itself: starts clean, listens for agents, and looks after things now and then.
 
 use crate::account;
+use crate::beside::Beside;
 use crate::deliver::Systemd;
 use crate::deliver::keeper::{Deliveries, REST};
 use crate::folders::Folders;
@@ -58,8 +59,8 @@ pub struct Place {
     pub net_ids: Option<(u32, u32)>,
     /// How services are looked at and get their values, or `None` where there is no systemd.
     pub systemd: Option<Systemd>,
-    /// Whether Keyholder may be on this very machine. Only in a test.
-    pub beside_keyholder: bool,
+    /// Where to look for Keyholder and its vault, which may not be on this machine.
+    pub beside: Beside,
 }
 
 impl Place {
@@ -80,7 +81,7 @@ impl Place {
             program,
             net_ids: Some(ids),
             systemd: Systemd::installed().ok(),
-            beside_keyholder: false,
+            beside: Beside::here(),
         })
     }
 
@@ -226,6 +227,7 @@ pub fn serve(place: &Place, runner: Runner) -> io::Result<()> {
         place.trust(),
         files.clone(),
         runner.clone(),
+        place.beside.clone(),
     )?;
     let watcher = recorder.clone();
     std::thread::Builder::new().spawn(move || watcher.watch())?;

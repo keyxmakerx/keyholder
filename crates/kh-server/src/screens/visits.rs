@@ -14,7 +14,7 @@ use super::now::Ask;
 use super::removed::From;
 use super::requests::{Decided, Fact, state_words};
 use super::said::{self, SaidView};
-use super::{chrome, fmt, halt_note, lending, person_or_redirect};
+use super::{BESIDE, chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
 use crate::root::actions::root_error;
@@ -213,6 +213,7 @@ fn rule_words(rule: &str) -> String {
         }
         "policy_mismatch" => "the machine and Keyholder hold different rules",
         "recording_stopped" => "the machine wasn't recording what AIs do",
+        "beside_keyholder" => BESIDE,
         "account_not_ready" => {
             "its account doesn't pass the machine's checks. Run “sudo kh-hostd doctor” there: it says what is wrong"
         }

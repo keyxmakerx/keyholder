@@ -5,6 +5,7 @@ use askama::Template;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::response::Response;
+use kh_core::activity::Recording;
 use kh_core::id::DeliveryId;
 use kh_core::root::delivery::{DeliveryDoc, DeliveryWarning, Reader, ServiceFile, Target};
 use kh_core::root::shown::shown;
@@ -14,7 +15,7 @@ use sqlx::SqlitePool;
 use super::now::Ask;
 use super::removed::From;
 use super::requests::{Decided, Fact, state_words};
-use super::{chrome, fmt, halt_note, lending, person_or_redirect};
+use super::{BESIDE, chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
 use crate::root::actions::root_error;
@@ -86,7 +87,7 @@ const COLS: &str = "r.id, r.identity_id, i.name AS identity, h.name AS machine, 
        WHERE e.subject = r.id AND e.kind = 'delivery.read_by_other' ORDER BY e.seq DESC LIMIT 1) AS read_by,
      (SELECT json_group_array(json_array(max(coalesce(json_extract(e.data, '$.stopped_since'), d.written_at), d.written_at),
          e.at_ms) ORDER BY e.seq DESC)
-        FROM events e WHERE e.subject = r.host_id AND e.kind = 'activity.resumed'
+        FROM events e WHERE e.subject = r.host_id AND e.kind = 'activity.resumed' AND json_extract(e.data, '$.why') IS NULL
        AND e.at_ms BETWEEN d.written_at AND coalesce(d.removed_at, 9223372036854775807)) AS unseen
      FROM delivery_requests r
      JOIN identities i ON i.id = r.identity_id
@@ -223,7 +224,14 @@ impl DeliveryRow {
             (Some(state), Some(since), Some(said)) => Some((state.as_str(), since, said)),
             _ => None,
         };
-        matches!(Recorded::of(said, now), Recorded::Yes { .. })
+        matches!(
+            Recorded::of(said, now),
+            Recorded::Yes { .. }
+                | Recorded::No {
+                    why: Recording::BesideKeyholder,
+                    ..
+                }
+        )
     }
 
     /// What the owner should know about reads of the value.
@@ -333,6 +341,7 @@ fn rule_words(rule: &str) -> String {
         "cannot_write" => "the machine couldn't write the value",
         "not_here" => "the machine doesn't have it",
         "rules_changed" => "your rules changed",
+        "beside_keyholder" => BESIDE,
         "machine_removed" => "the machine was removed",
         "broker_not_accepted" | "broker_changed" => {
             "the machine doesn't know the broker's address, or another one. If you set or moved it, run “sudo kh-hostd \

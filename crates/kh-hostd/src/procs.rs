@@ -13,7 +13,12 @@ use std::path::{Path, PathBuf};
 ///
 /// It can't be read. The error names the process.
 pub fn read(pid: u32, file: &str) -> io::Result<Option<String>> {
-    match fs::read(Path::new("/proc").join(pid.to_string()).join(file)) {
+    read_in(Path::new("/proc"), pid, file)
+}
+
+/// The same with `/proc` in another place, as a test has it.
+pub(crate) fn read_in(proc: &Path, pid: u32, file: &str) -> io::Result<Option<String>> {
+    match fs::read(proc.join(pid.to_string()).join(file)) {
         Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
         Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => Ok(None),
         Err(e) => Err(io::Error::new(e.kind(), format!("process {pid}: {e}"))),

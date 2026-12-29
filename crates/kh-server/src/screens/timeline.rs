@@ -516,17 +516,21 @@ async fn gaps(
             machine: Some(name.clone()),
             link: Some(format!("/machines/{host}")),
             what: match kind.as_str() {
+                "activity.resumed" if why.is_some() => {
+                    "Keyholder and its vault are no longer on that machine, so something may start there again".to_owned()
+                }
                 "activity.resumed" => "Recording works again".to_owned(),
                 "activity.gap_seen" => "You said that you have looked at the lost records".to_owned(),
                 "activity.refused" => {
                     "A summary from this machine didn't follow the last one, so something may be missing".to_owned()
                 }
-                _ => format!(
-                    "Recording stopped. {}",
-                    why.and_then(|w| Recording::parse(&w))
-                        .unwrap_or(Recording::Unclear)
-                        .words()
-                ),
+                _ => match why.and_then(|w| Recording::parse(&w)) {
+                    Some(w @ Recording::BesideKeyholder) => w.words().to_owned(),
+                    w => format!(
+                        "Recording stopped. {}",
+                        w.unwrap_or(Recording::Unclear).words()
+                    ),
+                },
             },
             text: None,
             notes: Vec::new(),
@@ -840,6 +844,10 @@ pub async fn show(
             name: name.clone(),
             state: match kh_lend::recorded(&mut conn, host_id, now).await? {
                 Recorded::Yes { since } => format!("recording since {}", fmt::ago(since, now)),
+                Recorded::No {
+                    why: why @ Recording::BesideKeyholder,
+                    ..
+                } => why.words().to_owned(),
                 Recorded::No { why, since } => {
                     format!(
                         "not recording, stopped {}. {}",

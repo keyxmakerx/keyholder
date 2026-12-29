@@ -3,6 +3,7 @@
 //! Everything shown here may come from Keyholder, so nothing is printed that could hide or move other text.
 
 use crate::account;
+use crate::beside::{self, Ais, Depth, Sign, Whose};
 use crate::daemon::Place;
 use crate::deliver::{self, Ai, Around, check_reader, every_ai, no_systemd};
 use crate::folders::holders::Uids;
@@ -183,6 +184,7 @@ impl Console<'_> {
                 return stop("nothing was changed");
             }
         }
+        let other_vault = self.look_beside(place)?;
         let ca = find_keyholder(place, origin, ca)?;
         let connect = Connect {
             origin: origin.to_owned(),
@@ -229,7 +231,10 @@ impl Console<'_> {
             .ok_or_else(not_keyholder)?;
         let token = code.host_token(&random, &server).to_string();
         let name = shown(&answer.name);
-        let trust = Trust::new(answer).map_err(|e| Stopped(e.to_string()))?;
+        let mut trust = Trust::new(answer).map_err(|e| Stopped(e.to_string()))?;
+        if other_vault {
+            trust.accept_other_vault();
+        }
 
         self.say(format!("\nKeyholder added this machine as {name}."))?;
         self.say("Compare these with Keyholder's page, and with a machine you added earlier:\n")?;
@@ -253,6 +258,97 @@ impl Console<'_> {
         place.trust().create(&trust)?;
         self.say("\nDone. Next, add the AI's own account: kh-hostd account add <name>")?;
         Ok(())
+    }
+
+    /// Stops if Keyholder is on this machine. Asks about a vault, and returns whether the owner said that one here isn't
+    /// Keyholder's.
+    fn look_beside(&mut self, place: &Place) -> Result<bool, Stopped> {
+        // No account has been added, so there is none to leave out.
+        let signs = signs(place, &BTreeMap::new())?;
+        if signs.iter().any(|s| s.of == Whose::Keyholder) {
+            return stop(beside::line(&signs));
+        }
+        if signs.is_empty() {
+            return Ok(false);
+        }
+        self.ask_about_vault(&signs)?;
+        Ok(true)
+    }
+
+    fn ask_about_vault(&mut self, signs: &[Sign]) -> Done {
+        self.say("A vault is on this machine:\n")?;
+        for s in signs {
+            self.say(format!("  {s}"))?;
+        }
+        self.say(
+            "\nRoot here is root over it. If it is the vault that Keyholder keeps its keys in, the AI must use another \
+             machine. After a yes, no vault on this machine is looked for any more.",
+        )?;
+        if !self.yes("Is it another vault, which Keyholder doesn't use?")? {
+            return stop("nothing was changed");
+        }
+        Ok(())
+    }
+
+    /// Notes that the vault on this machine isn't Keyholder's.
+    ///
+    /// # Errors
+    ///
+    /// The owner doesn't say so, or there is none.
+    pub fn trust_other_vault(&mut self, place: &Place) -> Done {
+        added(place)?;
+        let accounts = place.trust().with(|t| t.accounts().clone())?;
+        let mut signs = signs(place, &accounts)?;
+        signs.retain(|s| s.of == Whose::Vault);
+        if signs.is_empty() {
+            self.say("No vault was found on this machine. Nothing was changed.")?;
+            return Ok(());
+        }
+        self.ask_about_vault(&signs)?;
+        place.trust().with(Trust::accept_other_vault)?;
+        self.say("Done. The service sees it within a minute.")?;
+        Ok(())
+    }
+
+    /// Shows what of Keyholder or a vault is on this machine. Returns whether that is as it should be.
+    fn doctor_beside(&mut self, place: &Place, t: &Trust) -> Result<bool, Stopped> {
+        let looked = Ais::of(t.accounts()).and_then(|ais| place.beside.look(&ais, Depth::All));
+        let mut signs = match looked {
+            Ok(s) => s,
+            Err(e) => {
+                self.say(format!(
+                    "PROBLEM  whether Keyholder or its vault is on this machine can't be told, so nothing may start \
+                     here: {e}"
+                ))?;
+                return Ok(false);
+            }
+        };
+        if let Reply::Here { here: true } = place.net().call(Call::Here)
+            && !place.beside.is_allowed()
+        {
+            signs.push(beside::address());
+        }
+        let (known, bad): (Vec<Sign>, Vec<Sign>) = signs
+            .into_iter()
+            .partition(|s| s.of == Whose::Vault && t.other_vault());
+        for s in &bad {
+            self.say(format!("PROBLEM  {s}"))?;
+        }
+        if bad.is_empty() {
+            self.say("ok       no sign of Keyholder or its vault on this machine")?;
+        } else {
+            self.say(format!("         {}", beside::advice(&bad)))?;
+        }
+        if t.other_vault() {
+            self.say(
+                "note     you said that the vault on this machine isn't Keyholder's, so none is looked for. To take that \
+                 back, add this machine again",
+            )?;
+        }
+        for s in &known {
+            self.say(format!("note     {s}"))?;
+        }
+        Ok(bad.is_empty())
     }
 
     fn show_ca(&mut self, ca: &[String]) -> io::Result<()> {
@@ -1156,6 +1252,7 @@ impl Console<'_> {
             )?,
         }
         let t = place.trust().with(|t| t.clone())?;
+        let apart = self.doctor_beside(place, &t)?;
         match t.no_key_left() {
             None => self.say(format!("ok       {} trusted passkey(s)", t.keys().len()))?,
             Some(l) => bad(self, l.to_owned())?,
@@ -1299,7 +1396,7 @@ impl Console<'_> {
                 self.say(format!("  {}", shown(&e.path().to_string_lossy())))?;
             }
         }
-        Ok(well)
+        Ok(well && apart)
     }
 }
 
@@ -1400,6 +1497,16 @@ fn can_run() -> Done {
     Ok(())
 }
 
+/// What of Keyholder or a vault is on this machine.
+fn signs(place: &Place, accounts: &BTreeMap<String, u32>) -> Result<Vec<Sign>, Stopped> {
+    let looked = Ais::of(accounts).and_then(|ais| place.beside.look(&ais, Depth::All));
+    looked.map_err(|e| {
+        Stopped(format!(
+            "whether Keyholder or its vault is on this machine can't be told: {e}"
+        ))
+    })
+}
+
 fn added(place: &Place) -> Done {
     if place.trust().exists()? {
         Ok(())
@@ -1458,7 +1565,7 @@ fn find_keyholder(place: &Place, origin: &str, file: Option<&Path>) -> Result<St
             shown(origin)
         ));
     };
-    if here && !place.beside_keyholder {
+    if here && !place.beside.is_allowed() {
         return stop(
             "Keyholder runs on this machine, so root here is root over Keyholder. Don't add this one.",
         );

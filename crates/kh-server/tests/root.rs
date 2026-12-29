@@ -702,6 +702,64 @@ async fn a_nearly_full_disk_is_noted_once() {
 }
 
 #[tokio::test]
+async fn keyholder_on_an_ais_machine_is_told_as_that_and_not_as_a_gap() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let page = format!("/machines/{}", m.answer.host);
+    let report = async |s: &str| m.report(s).await.unwrap().ok_json().unwrap();
+    let why = async |w: &World, kind: &str| -> Vec<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT json_extract(data, '$.why') FROM events WHERE kind = ? ORDER BY seq",
+        )
+        .bind(kind)
+        .fetch_all(w.store.pool())
+        .await
+        .unwrap()
+    };
+    let beside = Some("beside_keyholder".to_owned());
+    report("on").await;
+    report("beside_keyholder").await;
+    report("beside_keyholder").await;
+    for p in [&page, "/machines"] {
+        let body = w.page(p).await;
+        at(&body, "Keyholder or a vault is on that same machine");
+        assert!(!body.contains("Recording stopped"));
+    }
+    // It was recorded all the time, so this is no gap.
+    report("on").await;
+    for kind in ["activity.stopped", "activity.resumed"] {
+        assert_eq!(why(&w, kind).await, std::slice::from_ref(&beside));
+    }
+    // A real one ends when recording works again, also if Keyholder is there then.
+    report("off").await;
+    report("beside_keyholder").await;
+    assert_eq!(why(&w, "activity.resumed").await, [beside, None]);
+
+    // The owner has just heard of a stop, so this one waits a little. It isn't forgotten.
+    let told = async |w: &World| -> i64 {
+        sqlx::query_scalar("SELECT stop_alerted_at FROM host_recording")
+            .fetch_one(w.store.pool())
+            .await
+            .unwrap()
+    };
+    let first = told(&w).await;
+    report("beside_keyholder").await;
+    assert_eq!(told(&w).await, first);
+    sqlx::query("UPDATE host_recording SET stop_alerted_at = stop_alerted_at - 16 * 60 * 1000")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    report("beside_keyholder").await;
+    let second = told(&w).await;
+    assert!(second > first);
+    // And it is told once, however long it lasts.
+    let long_ago = "UPDATE host_recording SET stop_alerted_at = stop_alerted_at - 3600000, since = since - 7200000";
+    sqlx::query(long_ago).execute(w.store.pool()).await.unwrap();
+    report("beside_keyholder").await;
+    assert_eq!(told(&w).await, second - 3_600_000);
+}
+
+#[tokio::test]
 async fn a_stop_of_the_recording_shows_and_so_does_silence() {
     let mut w = world().await;
     let m = w.machine("web").await;

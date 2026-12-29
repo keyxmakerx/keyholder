@@ -115,7 +115,8 @@ There is no Exposed tier for agents. How the broker works, and what it does not 
 ## Rules that follow from this
 
 1. Agents never run on the Keyholder host or the vault host. The setup wizard warns if an agent connects from
-   the Keyholder host.
+   the Keyholder host. The root helper refuses to work where it finds Keyholder or a vault; decision 0003 says what it
+   can't see.
 2. An agent runs under its own operating-system account: never root, never the owner's own login, and with no
    sudo rights and no root-equivalent groups such as `docker`. An agent in the owner's account can plant a fake
    `sudo` and catch the owner's password.

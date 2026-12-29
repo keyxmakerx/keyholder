@@ -13,6 +13,7 @@ use kh_core::activity::Batch;
 use kh_core::id::{FolderLoanId, HostId, IdentityId, SshVisitId};
 use kh_core::root::Section;
 use kh_core::root::ssh::{SshKey, VisitDoc};
+use kh_hostd::beside::Beside;
 use kh_hostd::console::{Console, Stopped};
 use kh_hostd::daemon::Place;
 use kh_hostd::folders::sweep::{sweep, turn};
@@ -172,7 +173,7 @@ impl World {
             net_program: at("none"),
             net_ids: None,
             systemd: None,
-            beside_keyholder: true,
+            beside: Beside::allowed(),
         }
     }
 
@@ -677,6 +678,8 @@ impl Net for Fake {
 #[derive(Debug, Default)]
 struct Gate {
     stopped: AtomicBool,
+    /// Keyholder is on this machine.
+    beside: AtomicBool,
     /// Stops at the test right before a visit opens.
     late: AtomicBool,
 }
@@ -692,8 +695,15 @@ impl Ready for Gate {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(Stop::NoDaemon);
         }
+        self.apart()
+    }
+    fn apart(&self) -> Result<(), Stop> {
+        if self.beside.load(Ordering::SeqCst) {
+            return Err(Stop::Beside("Keyholder is here".to_owned()));
+        }
         Ok(())
     }
+    fn address_here(&self, _: bool) {}
     fn unsent(&self, _: HostId) -> io::Result<Option<Batch>> {
         Ok(None)
     }
@@ -1029,6 +1039,11 @@ fn whatever_goes_wrong_ends_a_visit_for_good() {
     end(&m, id, "recording_stopped");
     m.gate.stopped.store(false, Ordering::SeqCst);
 
+    let id = m.open();
+    m.gate.beside.store(true, Ordering::SeqCst);
+    end(&m, id, "beside_keyholder");
+    m.gate.beside.store(false, Ordering::SeqCst);
+
     // Keyholder is away for a while, and then for too long. It hears of the end when it is back.
     let id = m.open();
     m.mood(Mood::Away);
@@ -1188,6 +1203,9 @@ fn nothing_opens_without_all_that_it_takes() {
     m.gate.stopped.store(true, Ordering::SeqCst);
     refused("recording_stopped");
     m.gate.stopped.store(false, Ordering::SeqCst);
+    m.gate.beside.store(true, Ordering::SeqCst);
+    refused("beside_keyholder");
+    m.gate.beside.store(false, Ordering::SeqCst);
     run("usermod", &["-p", "$y$j9T$abc$def", &m.visitor.name]);
     refused("account_not_ready");
     run("usermod", &["-L", &m.visitor.name]);
