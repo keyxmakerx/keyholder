@@ -35,20 +35,14 @@ fuzz_target!(|data: (&str, &str, Vec<String>)| {
             let now = old.in_force(&new);
             assert!(now.deliveries.iter().all(|(n, r)| {
                 let was = &old.deliveries[n];
-                r.key == was.key
-                    && r.service == was.service
-                    && r.to == was.to
-                    && (was.restart || !r.restart)
+                r.key == was.key && r.service == was.service && r.to == was.to && (was.restart || !r.restart)
             }));
             for (name, g) in &now.accounts {
                 assert!(g.deliveries.is_subset(&old.accounts[name].deliveries));
                 assert!(g.tasks.is_subset(&old.accounts[name].tasks));
                 assert!(old.accounts[name].one_off || !g.one_off);
                 if let Some(now) = &g.ssh {
-                    let was = old.accounts[name]
-                        .ssh
-                        .as_ref()
-                        .expect("nothing new applies");
+                    let was = old.accounts[name].ssh.as_ref().expect("nothing new applies");
                     assert!(now.key == was.key && now.max_minutes <= was.max_minutes);
                     assert!(was.from.is_empty() || !now.from.is_empty());
                 }
