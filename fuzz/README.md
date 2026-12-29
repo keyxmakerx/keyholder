@@ -18,9 +18,9 @@ folder is its own workspace, so the main build stays on the pinned stable toolch
 
 ```sh
 cargo install cargo-fuzz
-rustup toolchain install nightly
+rustup toolchain install nightly-2026-12-26
 cd fuzz
-cargo +nightly fuzz run ai_text -- -max_total_time=300
+cargo +nightly-2026-12-26 fuzz run ai_text -- -max_total_time=300
 ```
 
 CI runs each target for a short time on every pull request. Longer runs belong before each release (spec 10,

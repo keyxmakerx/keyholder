@@ -239,6 +239,10 @@ impl Keyholder {
         };
         match call {
             Call::Find => self.find(),
+            Call::Here => self
+                .is_here()
+                .map(|here| Reply::Here { here })
+                .map_err(|_| Failed::Unreachable),
             Call::Enrol { random, proof } => {
                 let body = json!({ "random": random, "proof": proof });
                 answer(self.client.post(self.url("enrol")).json(&body)).map(|e: Enrolled| {

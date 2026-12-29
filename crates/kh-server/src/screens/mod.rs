@@ -41,6 +41,9 @@ use crate::web::error::{AppError, AppResult};
 use crate::web::session::Session;
 use crate::web::{AppState, Chrome, see_other};
 
+/// Why a machine that also has Keyholder on it refused something, in words.
+const BESIDE: &str = "Keyholder or a vault is on that same machine. Run “sudo kh-hostd doctor” there: it says what it found";
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/requests", get(requests::list))

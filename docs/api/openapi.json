@@ -1160,6 +1160,7 @@
               "disk",
               "lost",
               "unsent",
+              "beside_keyholder",
               "unclear"
             ],
             "type": "string"

@@ -5,6 +5,7 @@
 //! `kh_core::root`.
 
 pub mod account;
+pub mod beside;
 pub mod console;
 pub mod daemon;
 pub mod deliver;

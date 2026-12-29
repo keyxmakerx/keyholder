@@ -36,6 +36,9 @@ fn open_stop(e: OpenError) -> Stop {
 }
 
 fn not_recording(e: &crate::recording::Stop) -> Stop {
+    if matches!(e, crate::recording::Stop::Beside(_)) {
+        return super::beside(e);
+    }
     eprintln!("kh-hostd: a folder was not opened, because recording has stopped: {e}");
     failed(
         "machine",

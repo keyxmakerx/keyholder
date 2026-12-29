@@ -16,7 +16,7 @@ use super::now::Ask;
 use super::requests::{Decided, Fact, Flag, state_words, times};
 use super::root_query::{self, RunRow};
 use super::said::{self, SaidView};
-use super::{chrome, fmt, halt_note, lending, person_or_redirect};
+use super::{BESIDE, chrome, fmt, halt_note, lending, person_or_redirect};
 use crate::auth::lend_actions::app_error;
 use crate::auth::routes::require_person;
 use crate::root::actions::root_error;
@@ -75,6 +75,7 @@ fn rule_words(rule: &str) -> String {
         "command_never_allowed" => "shells and inline code are never allowed".into(),
         "alarm" => "it is on the alarm list".into(),
         "policy_mismatch" => "the machine and Keyholder hold different rules".into(),
+        "beside_keyholder" => BESIDE.into(),
         "flood_brake" => "it asked too often".into(),
         other => other.replace('_', " "),
     }

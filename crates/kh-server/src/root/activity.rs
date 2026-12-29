@@ -33,6 +33,15 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The least time between two alerts of one kind about one machine.
 const QUIET_MS: i64 = 15 * 60 * 1000;
 
+/// What a machine's state means for the owner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    On,
+    /// It records, but nothing may start there.
+    Beside,
+    Off,
+}
+
 /// Notes how recording stands on a machine. Returns whether the owner should hear of it.
 ///
 /// # Errors
@@ -53,14 +62,19 @@ pub(super) async fn note(
     .await?;
     let on = state == Recording::On;
     let was = before.as_ref().map(|(s, ..)| s.as_str());
-    let was_on = was.map(|s| s == Recording::On.as_str());
+    let of = |s: &str| match Recording::parse(s) {
+        Some(Recording::On) => Kind::On,
+        Some(Recording::BesideKeyholder) => Kind::Beside,
+        _ => Kind::Off,
+    };
+    let (is, was_kind) = (of(state.as_str()), was.map(of));
     let since = match &before {
-        Some((_, since, _)) if was_on == Some(on) => *since,
+        Some((_, since, _)) if was_kind == Some(is) => *since,
         _ => now,
     };
     let last_alert = before.as_ref().and_then(|(_, _, a)| *a);
-    let stops = !on && was_on != Some(false);
-    let tell = stops && last_alert.is_none_or(|a| now - a > QUIET_MS);
+    // Once for each stop. One that comes too soon after another alert is told when it is still there after that time.
+    let tell = !on && last_alert.is_none_or(|a| a < since && now - a > QUIET_MS);
     sqlx::query(
         "INSERT INTO host_recording (host_id, state, since, reported_at, stop_alerted_at, lost_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -75,6 +89,24 @@ pub(super) async fn note(
     .bind(lost_at)
     .execute(tx.conn())
     .await?;
+    if was_kind == Some(Kind::Off) && is != Kind::Off {
+        tx.append_event(ev(
+            "activity.resumed",
+            Actor::System,
+            Some(id.clone()),
+            json!({ "stopped_since": before.as_ref().map(|(_, since, _)| since) }),
+        ))
+        .await?;
+    } else if on && was_kind == Some(Kind::Beside) {
+        // It was recorded all the time.
+        tx.append_event(ev(
+            "activity.resumed",
+            Actor::System,
+            Some(id.clone()),
+            json!({ "why": Recording::BesideKeyholder.as_str() }),
+        ))
+        .await?;
+    }
     if !on && was != Some(state.as_str()) {
         tx.append_event(ev(
             "activity.stopped",
@@ -83,20 +115,23 @@ pub(super) async fn note(
             json!({ "why": state.as_str() }),
         ))
         .await?;
-    } else if on && was_on == Some(false) {
-        tx.append_event(ev(
-            "activity.resumed",
-            Actor::System,
-            Some(id),
-            json!({ "stopped_since": before.map(|(_, since, _)| since) }),
-        ))
-        .await?;
     }
     Ok(tell)
 }
 
 /// Tells the owner that recording has stopped somewhere.
-pub(super) fn tell_stopped(app: &AppState) {
+pub(super) fn tell_stopped(app: &AppState, state: Option<Recording>) {
+    if state == Some(Recording::BesideKeyholder) {
+        alert(
+            app,
+            "Keyholder: a machine for AIs also runs Keyholder or a vault",
+            "On one of your machines, the root helper found Keyholder or a vault. Root there could take every key, so \
+             nothing new starts there, and its open folders and SSH visits are closed. A root command that was running \
+             goes on. Values that were delivered to services there stay, and the machine's page lists them. Open \
+             Machines in Keyholder to see which one it is.",
+        );
+        return;
+    }
     alert(
         app,
         "Keyholder: a machine stopped recording",

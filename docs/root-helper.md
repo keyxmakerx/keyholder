@@ -13,7 +13,9 @@ run. The machine checks your passkey itself. The design and its limits are in [d
 - `auditd`, Linux's audit service, because the helper [records what the AI does](#what-is-recorded).
 - An account for the AI alone, with no sudo and no group that amounts to root, such as `docker`. **Your own account
   can't be used.** An AI that runs as you could read the password you type for sudo.
-- A machine that isn't the one Keyholder or its vault runs on.
+- A machine that isn't the one Keyholder or its vault runs on. The helper refuses to work beside them, but it [can't see
+  every setup](decisions/0003-root-helper.md#never-beside-keyholder-or-its-vault), such as Keyholder in a virtual
+  machine there. So choose the machine with that in mind.
 
 ## Install
 
@@ -406,6 +408,21 @@ It needs OpenSSH 9.1 or newer. Ubuntu 22.04 has 8.9, and RHEL, Rocky and Alma 9 
 An account that is set up for visits is only for visits. Outside one, everything that runs under it is ended within a few
 seconds, also a cron job or a service. Use another account for those. `sudo kh-hostd ssh list` shows the open visits, and
 `sudo kh-hostd ssh end <id>` or `sudo kh-hostd ssh end all` ends them, also when Keyholder can't be reached.
+
+### It says that Keyholder or a vault is on this machine
+
+Root on that machine could take every key, so nothing starts there, and what was open is closed.
+`sudo kh-hostd doctor` lists what it found.
+
+- **Keyholder really is there:** use another machine for the AI. `sudo ./install.sh --remove` takes the helper off this
+  one.
+- **It is left from an old Keyholder:** a stopped container or an old volume counts until you remove it, because the old
+  data can still hold secrets. If you are sure that you don't need it, `docker rm <container>` and
+  `docker volume rm <volume>` delete it for good.
+- **It is a vault that Keyholder doesn't use:** run `sudo kh-hostd trust other-vault`. After that no vault is looked for
+  on this machine, so never move Keyholder's there.
+- **Keyholder's address is this machine's own,** though Keyholder is elsewhere: then it is reached through a proxy here,
+  and root could change what you see on its pages. Use another machine for the AI.
 
 ### Nothing starts any more
 

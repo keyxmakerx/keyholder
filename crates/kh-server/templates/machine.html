@@ -9,7 +9,7 @@
 <div class="kh-flag"><p>Its disk is nearly full, noticed {{ t }}. It runs nothing as root when it can't keep its record.</p></div>
 {% endif %}
 {% if let Some(t) = m.unrecorded %}
-<div class="kh-flag"><p>{{ t }} Nothing starts as root there, and no folder opens, until it does. This says more, on that machine: <code>sudo kh-hostd doctor</code></p></div>
+<div class="kh-flag"><p>{{ t }} Nothing starts as root there, and no folder opens, until that is put right. This says more, on that machine: <code>sudo kh-hostd doctor</code></p></div>
 {% endif %}
 
 {% if let Some(t) = m.lost %}

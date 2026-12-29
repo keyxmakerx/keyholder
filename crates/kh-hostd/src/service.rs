@@ -181,11 +181,20 @@ fn keyholder_no(reply: &Reply) -> Stop {
 }
 
 fn not_recording(e: &crate::recording::Stop) -> Stop {
+    if matches!(e, crate::recording::Stop::Beside(_)) {
+        return beside(e);
+    }
     eprintln!("kh-hostd: a run was not started, because recording has stopped: {e}");
     failed(
         "machine",
         "recording has stopped on this machine, so nothing starts",
     )
+}
+
+/// Keyholder or a vault is on this machine.
+fn beside(e: &crate::recording::Stop) -> Stop {
+    eprintln!("kh-hostd: something was not started: {e}");
+    refused(e.rule(), e)
 }
 
 pub(crate) fn boot_secs() -> u64 {
@@ -497,6 +506,10 @@ impl<N: Net> Service<N> {
             }
         };
         told("the policy could not be fetched", self.refresh().map(drop));
+        // Its name may lead elsewhere by now. If that can't be told, what was last known stands.
+        if let Reply::Here { here } = self.net.call(Call::Here) {
+            self.recording.address_here(here);
+        }
         let sent = self.send_activity();
         let done = !matches!(sent, Ok(false));
         told("what was recorded could not be sent", sent.map(|_| ()));

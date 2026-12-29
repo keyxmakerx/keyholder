@@ -323,6 +323,9 @@ pub fn refusal_words(rule: &str) -> &'static str {
         "time_too_long" => "the rules allow less time",
         "flood_brake" => "too many requests in a short time",
         "recording_stopped" => "the machine doesn't record what AIs do now, so it lets none in",
+        "beside_keyholder" => {
+            "Keyholder or a vault is on that same machine, so it lets none in; the owner has to look"
+        }
         "account_not_ready" => {
             "the account on the machine doesn't pass the machine's checks; the owner has to look"
         }
