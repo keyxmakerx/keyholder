@@ -1,7 +1,7 @@
 # Audit devices for a throwaway dev server, matching deploy/openbao/config.hcl.
 audit "file" "file/" {
   options {
-    file_path     = "/tmp/kh-dev-audit.log"
+    file_path     = "/openbao/logs/audit.log"
     hmac_accessor = "false"
   }
 }

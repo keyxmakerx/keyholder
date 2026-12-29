@@ -860,7 +860,7 @@ async fn new_key_is_saved_and_lent_in_one_step() {
         .await
         .unwrap();
     assert!(f.contains(&("sent_to", "forge.example".to_owned())));
-    assert!(f.contains(&("may", "GET HEAD /**; git-push /me/app".to_owned())));
+    assert!(f.contains(&("may", "GET HEAD /** ?*; git-push /me/app ?*".to_owned())));
     assert!(f.contains(&("may_not", "GET /admin/**".to_owned())));
     let g = begin(&w, w.bot, &a.loan.to_string(), "/user")
         .await

@@ -24,6 +24,9 @@ pub struct Config {
     /// The vault's audit file, from `KEYHOLDER_VAULT_AUDIT_FILE`: each read in it is matched with an approved loan.
     /// `None`: Keyholder runs, and says reads are not matched.
     pub audit_file: Option<PathBuf>,
+    /// Where the vault writes that file, as the vault itself sees it, from `KEYHOLDER_VAULT_AUDIT_FILE_IN_VAULT`.
+    /// The drift check compares the audit device with it.
+    pub audit_file_in_vault: String,
     /// The outside copy of the event log, when `KEYHOLDER_ANCHOR_URL` and `KEYHOLDER_ANCHOR_KEY_FILE` are set.
     pub anchor: Option<crate::anchor::AnchorConfig>,
     /// Scheduled Raft snapshots, when `KEYHOLDER_VAULT_SNAPSHOT_TOKEN_FILE` and `KEYHOLDER_SNAPSHOT_DIR` are set.
@@ -99,6 +102,12 @@ impl Config {
         };
         cfg.anchor = anchor_from_env()?;
         cfg.audit_file = env_path("KEYHOLDER_VAULT_AUDIT_FILE");
+        if let Some(p) = std::env::var("KEYHOLDER_VAULT_AUDIT_FILE_IN_VAULT")
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
+            cfg.audit_file_in_vault = p;
+        }
         cfg.snapshots = snapshots_from_env(cfg.vault.as_ref(), secrets.as_deref())?;
         cfg.broker = broker_from_env(&cfg.origin)?;
         cfg.watcher = watcher_from_env(cfg.broker.as_ref())?;
@@ -130,6 +139,7 @@ impl Config {
             vault: None,
             observer: None,
             audit_file: None,
+            audit_file_in_vault: kh_vault::layout::DEFAULT_AUDIT_FILE.to_owned(),
             anchor: None,
             snapshots: None,
             vault_setup: None,

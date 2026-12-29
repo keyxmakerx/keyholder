@@ -54,14 +54,14 @@ case $target in
       -v "$repo/tests/vault-probe/dev-audit.hcl:/openbao/config/audit.hcl:ro" \
       -e BAO_DEV_ROOT_TOKEN_ID=$root "$OPENBAO" >/dev/null
     addr=http://127.0.0.1:$port
-    audit_cmd="docker exec $name cat /tmp/kh-dev-audit.log && docker logs $name 2>&1" ;;
+    audit_cmd="docker exec $name cat /openbao/logs/audit.log && docker logs $name 2>&1" ;;
   vault-1.21|vault-2)
     image=$VAULT_1_21; [[ $target == vault-2 ]] && image=$VAULT_2
     [[ $target == vault-1.21 ]] && export KH_PROBE_ALIAS_GLOB_KNOWN=1 KH_TEST_WEAK_VAULT=1
     cli_from "$image" /bin/vault vault; export BAO="$work/vault"
     docker run -d --name "$name" -p "127.0.0.1:$port:8200" -e VAULT_DEV_ROOT_TOKEN_ID=$root "$image" >/dev/null
     addr=http://127.0.0.1:$port
-    audit_cmd="docker exec $name cat /tmp/audit.log && docker logs $name 2>&1" ;;
+    audit_cmd="docker exec $name cat /openbao/logs/audit.log && docker logs $name 2>&1" ;;
   compose)
     cli_from "$OPENBAO" /usr/bin/bao bao; export BAO="$work/bao"; PATH="$work:$PATH"
     "$repo/deploy/dev/make-tls.sh"
@@ -93,8 +93,9 @@ fi
 [[ -n $unseal_key ]] || { echo "no unseal key found for $target" >&2; exit 1; }
 
 if [[ $target == vault-* ]]; then
-  # Vault accepts audit devices through the API; match the layout's two devices.
-  VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=file file file_path=/tmp/audit.log \
+  # Vault accepts audit devices through the API; match the layout's two devices, with the file where OpenBao has it.
+  docker exec -u 0 "$name" sh -c 'mkdir -p /openbao/logs && chown vault:vault /openbao/logs'
+  VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=file file file_path=/openbao/logs/audit.log \
     hmac_accessor=false >/dev/null
   VAULT_ADDR=$addr VAULT_TOKEN=$root "$BAO" audit enable -path=stdout file file_path=stdout >/dev/null
 fi
@@ -134,9 +135,9 @@ KH_REQUIRE_VAULT=1 KH_TEST_VAULT_ADDR=$addr KH_TEST_VAULT_ROOT_TOKEN=$root KH_TE
 echo "== the audit match against $target"
 # The test follows a live copy of the vault's audit file, which only the vault's own user can read here.
 case $target in
-  openbao) docker exec "$name" tail -n +1 -F /tmp/kh-dev-audit.log > "$work/audit.log" 2>/dev/null & ;;
+  openbao) docker exec "$name" tail -n +1 -F /openbao/logs/audit.log > "$work/audit.log" 2>/dev/null & ;;
   compose) $compose exec -T openbao tail -n +1 -F /openbao/logs/audit.log > "$work/audit.log" 2>/dev/null & ;;
-  *) docker exec "$name" tail -n +1 -F /tmp/audit.log > "$work/audit.log" 2>/dev/null & ;;
+  *) docker exec "$name" tail -n +1 -F /openbao/logs/audit.log > "$work/audit.log" 2>/dev/null & ;;
 esac
 mirror=$!
 sleep 6 # what the tests above did must be old by the time this one starts looking

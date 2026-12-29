@@ -31,12 +31,13 @@
   <div class="kh-field">
     <label for="d-allow">It may</label>
     <textarea id="d-allow" name="allow" rows="3" class="kh-mono" autocapitalize="off" spellcheck="false">{{ dest.allow }}</textarea>
-    <p class="kh-hint">One rule a line: actions, then a path. <code>GET HEAD /**</code> reads everything. <code>*</code> is one part of a path and <code>**</code> is the rest. Actions: GET, HEAD, POST, PUT, PATCH, DELETE, git-fetch, git-push. For git, the path is the repository, such as <code>git-push /owner/repo</code>.</p>
+    <p class="kh-hint">One rule a line: actions, then a path. <code>GET HEAD /**</code> reads every path. <code>*</code> is one part of a path and <code>**</code> is the rest. Actions: GET, HEAD, POST, PUT, PATCH, DELETE, git-fetch, git-push. For git, the path is the repository, such as <code>git-push /owner/repo</code>.</p>
+    <p class="kh-hint">The part of an address after its <code>?</code> is refused unless the rule names it: <code>GET /search ?q&amp;page</code> takes those two, and <code>GET /** ?*</code> takes any. Rules from before 0.2.0-beta.5 take any, so they end with <code>?*</code>.</p>
   </div>
   <div class="kh-field">
     <label for="d-deny">It may never <span class="kh-muted">(optional)</span></label>
     <textarea id="d-deny" name="deny" rows="2" class="kh-mono" autocapitalize="off" spellcheck="false">{{ dest.deny }}</textarea>
-    <p class="kh-hint">The same kind of rules. These win over the ones above. Refuse any route that signs in or gives out a token: its answer goes to the agent.</p>
+    <p class="kh-hint">The same kind of rules. These win over the ones above, whatever comes after a <code>?</code>. Refuse any route that signs in or gives out a token: its answer goes to the agent.</p>
   </div>
   <details class="kh-more"{% if !dest.ca_pem.is_empty() %} open{% endif %}>
     <summary>The service has its own certificate authority</summary>

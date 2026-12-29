@@ -61,9 +61,9 @@ A brokered key has a **destination**, written by a person:
   as written and after the name resolves. Private addresses are allowed, because many forges live on one.
 - **How the credential is attached.** Bearer, basic, or one named header. Never in the URL, where it would be
   logged.
-- **What is allowed.** Rules of actions and paths, plus deny rules, which win. A new key allows `GET` and `HEAD`
-  only. The page that sets them can try a method and URL with the broker's own check, and names the rule that
-  allowed or refused it.
+- **What is allowed.** Rules of actions, paths and [query parameters](#queries), plus deny rules, which win. A new key
+  allows `GET` and `HEAD` only, with no query. The page that sets them can try a method and URL with the broker's own
+  check, and names the rule that allowed or refused it.
 - **Its certificate authority**, for a service with a private one. Otherwise the system roots.
 
 `git-fetch` and `git-push` are actions of their own. A git push is a `POST`, but a rule that allows `POST` never
@@ -72,6 +72,35 @@ allows a push.
 A path is made canonical before it is matched, and the canonical form is what is sent. Anything a server could read
 in two ways is refused: dot segments, empty segments, encoded slashes, needlessly encoded letters, double
 encoding, `;` parameters.
+
+### Queries
+
+*Added 2026-12-29, for 0.2.0-beta.5.* At first the rules looked at the path only, and any query went along. That was not
+enough, because on many services the query decides what a request does:
+
+- one address serves many actions, such as `/api.php?action=delete`, so a rule that was meant for reading allowed more;
+- a parameter widens what is read, such as `?all=true` or `?user=somebody-else`;
+- some services take a second credential or another target there, such as `?access_token=` or `?url=`.
+
+An owner who wrote `GET /reports` couldn't see any of that. So a rule now says which parameters it takes, and without
+that it refuses every query, even an empty one:
+
+| Rule | Queries it takes |
+| --- | --- |
+| `GET /search` | none |
+| `GET /search ?q&page` | any with no other parameters than `q` and `page` |
+| `GET /search ?*` | any |
+
+- **Names only.** They are compared exactly, letter case included, after decoding. A rule doesn't look at values. The
+  query is also split at `;`, as some servers do. A name that isn't in the rule refuses the request.
+- **Deny rules cover every query**, so a query can't be used to get around one. They have no `?` part.
+- **Git** keeps working without one. The one parameter that git's own protocol sends belongs to `git-fetch` and
+  `git-push`.
+- **Its own refusal**, `query_not_allowed`. The agent hears that the address is allowed and the query isn't, so it can
+  ask the owner for the right thing.
+- **Destinations from before this take any query**, as they did when the owner's passkey signed them. A rule with no
+  `query` in its JSON means that, so its hash stays the same. The pages write it as `?*`, so the owner sees it and can
+  narrow it with a new version.
 
 A destination is never edited. A change writes a new version, needs a passkey (`key.destination`), and is recorded
 as `key.destination_set`. A loan points at the version that was approved, so a later change does not alter it.

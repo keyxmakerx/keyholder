@@ -55,6 +55,7 @@ fn start_ops(
             alert_key: alert_key.clone(),
             seal: seal.clone(),
             allow_weak_vault: false,
+            audit_file_in_vault: cfg.audit_file_in_vault.clone(),
         }),
         None => tracing::warn!(
             "KEYHOLDER_VAULT_OBSERVER_TOKEN_FILE is not set, so the vault's layout is never checked for drift"

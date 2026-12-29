@@ -5,7 +5,7 @@ use askama::Template;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use kh_core::broker::{Action, Destination};
+use kh_core::broker::{Action, Destination, Rule};
 use kh_core::ceiling::Ceiling;
 use kh_core::id::{KeyId, RequestId};
 use kh_core::model::{ExposureTier, KeyKind};
@@ -303,7 +303,7 @@ async fn destination_flags(app: &AppState, d: &Destination) -> Vec<Flag> {
                 .iter()
                 .any(|a| !matches!(a, Action::Get | Action::Head | Action::GitFetch))
         })
-        .map(ToString::to_string)
+        .map(Rule::may)
         .collect();
     if !changes.is_empty() {
         out.push(Flag {

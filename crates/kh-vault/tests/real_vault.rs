@@ -516,9 +516,17 @@ async fn drift_is_reported() {
     more.audit_devices.push(kh_vault::layout::AuditDevice {
         path: "socket/".into(),
         kind: "socket".into(),
+        options: [].into(),
     });
     let r = e.observer.check_layout(&more).await;
     assert_eq!(r.drift.len(), 1, "{r:#?}");
+
+    // So is an audit log that goes to another file.
+    let mut moved = expected.clone();
+    moved.audit_devices = Layout::audit_devices_with("/somewhere/else.log");
+    let r = e.observer.check_layout(&moved).await;
+    assert_eq!(r.drift.len(), 1, "{r:#?}");
+    assert_eq!(r.drift[0].what, "audit device file/");
 }
 
 #[tokio::test]

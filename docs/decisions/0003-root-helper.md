@@ -331,7 +331,7 @@ Root requests get their own tables, since `requests` and `loans` need a key.
 
 | Thing | Names |
 | --- | --- |
-| Migrations | 0020 hosts and enrolment codes, 0021 policies and sections, 0022 root requests, input files and runs, 0023 drops an unused column |
+| Migrations | 0020 hosts and enrolment codes, 0021 policies and sections, 0022 root requests, input files and runs, 0023 drops an unused column, 0103 keeps enrolment codes sealed |
 | Ids | `h_` host, `x_` root request |
 | Step-ups | `host.enrol`, `host.trust`, `root.policy`, `root.approve` |
 | Events | `host.added`, `host.enrolled`, `host.removed`, `host.trusted`, `host.low_disk`, `root.policy_set`, `root.requested`, `root.refused`, `root.alarm`, `root.approved`, `root.declined`, `root.cancelled`, `root.expired`, `root.started`, `root.ran` |

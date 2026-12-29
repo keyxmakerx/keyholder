@@ -115,6 +115,8 @@ struct Entity {
 struct AuditEntry {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
+    options: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -430,7 +432,11 @@ fn compare_audit(
     }
     for d in want {
         match got.get(&d.path) {
-            Some(e) if e.kind == d.kind => {}
+            Some(e) if e.kind == d.kind => {
+                for detail in option_problems(d, e.options.as_ref()) {
+                    report.add(format!("audit device {}", d.path), detail);
+                }
+            }
             Some(e) => report.add(
                 format!("audit device {}", d.path),
                 format!("is {}, expected {}", e.kind, d.kind),
@@ -445,6 +451,49 @@ fn compare_audit(
                 format!("unexpected {} device", e.kind),
             );
         }
+    }
+}
+
+/// What is wrong with a device's options: a wanted one that is missing or different, such as a `file_path` that
+/// leads the log away, or one that isn't known to be harmless, such as `log_raw`, which writes values in plain text,
+/// or a filter that leaves entries out.
+fn option_problems(want: &AuditDevice, got: Option<&BTreeMap<String, Value>>) -> Vec<String> {
+    // The vault gives every option as text, whatever was written in its configuration.
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    let got: BTreeMap<&str, String> = got
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.as_str(), text(v)))
+        .collect();
+    let mut out = Vec::new();
+    for (name, value) in &want.options {
+        match got.get(name.as_str()) {
+            Some(g) if g == value => {}
+            Some(g) => out.push(format!("{name} is {:?}, expected {value:?}", printable(g))),
+            None => out.push(format!("has no {name}, expected {value:?}")),
+        }
+    }
+    for (name, value) in got {
+        if !want.options.contains_key(name) && !harmless(name, &value) {
+            out.push(format!(
+                "has an option that isn't expected: {} is {:?}",
+                printable(name),
+                printable(&value)
+            ));
+        }
+    }
+    out
+}
+
+/// Options that take nothing out of the log and put no value in it. An accessor in plain text names a token but can't
+/// use it, and the audit match needs it so.
+fn harmless(name: &str, value: &str) -> bool {
+    match name {
+        "mode" | "hmac_accessor" => true,
+        "log_raw" | "elide_list_responses" => matches!(value, "false" | "0"),
+        "format" => value == "json",
+        "prefix" => value.is_empty(),
+        _ => false,
     }
 }
 
@@ -557,36 +606,88 @@ mod tests {
 
     #[test]
     fn audit_comparison() {
+        let entry = |v: Value| serde_json::from_value::<AuditEntry>(v).unwrap();
+        // As a vault with deploy/openbao/config.hcl answers.
+        let whole = || -> BTreeMap<String, AuditEntry> {
+            [
+                (
+                    "file/".to_owned(),
+                    entry(json!({
+                        "type": "file", "path": "file/", "description": "Local audit log", "local": false,
+                        "options": { "file_path": "/openbao/logs/audit.log", "mode": "0640", "hmac_accessor": "false" },
+                    })),
+                ),
+                (
+                    "stdout/".to_owned(),
+                    entry(json!({ "type": "file", "options": { "file_path": "stdout" } })),
+                ),
+            ]
+            .into()
+        };
+        let compare = |want: &[AuditDevice], got: &BTreeMap<String, AuditEntry>| {
+            let mut r = DriftReport::default();
+            compare_audit(want, got, &mut r);
+            r.drift
+        };
         let want = Layout::default_audit_devices();
-        let mut got: BTreeMap<String, AuditEntry> = [
-            (
-                "file/".into(),
-                AuditEntry {
-                    kind: "file".into(),
-                },
-            ),
-            (
-                "stdout/".into(),
-                AuditEntry {
-                    kind: "file".into(),
-                },
-            ),
-        ]
-        .into();
-        let mut r = DriftReport::default();
-        compare_audit(&want, &got, &mut r);
-        assert!(r.is_clean());
-        got.remove("stdout/");
-        got.insert(
-            "evil/".into(),
-            AuditEntry {
-                kind: "socket".into(),
-            },
+        assert_eq!(compare(&want, &whole()), []);
+        assert_eq!(
+            compare(&Layout::audit_devices_with("/x"), &whole()).len(),
+            1
         );
-        compare_audit(&want, &got, &mut r);
-        assert_eq!(r.drift.len(), 2, "{r:?}");
-        let mut r = DriftReport::default();
-        compare_audit(&[], &BTreeMap::new(), &mut r);
-        assert!(!r.is_clean());
+
+        let mut got = whole();
+        got.remove("stdout/");
+        got.insert("evil/".into(), entry(json!({ "type": "socket" })));
+        assert_eq!(compare(&want, &got).len(), 2);
+        assert!(!compare(&[], &BTreeMap::new()).is_empty());
+
+        for (options, says) in [
+            (
+                json!({ "file_path": "/dev/null" }),
+                "file_path is \"/dev/null\"",
+            ),
+            (json!({ "file_path": "discard" }), "file_path is"),
+            (json!({}), "has no file_path"),
+            (Value::Null, "has no file_path"),
+            (
+                json!({ "file_path": "/openbao/logs/audit.log", "log_raw": "true" }),
+                "log_raw",
+            ),
+            (
+                json!({ "file_path": "/openbao/logs/audit.log", "log_raw": true }),
+                "log_raw",
+            ),
+            (
+                json!({ "file_path": "/openbao/logs/audit.log", "filter": "mount_type != kv" }),
+                "filter",
+            ),
+            (
+                json!({ "file_path": "/openbao/logs/audit.log", "elide_list_responses": "true" }),
+                "elide",
+            ),
+            (
+                json!({ "file_path": "/openbao/logs/audit.log", "prefix": "x" }),
+                "prefix",
+            ),
+        ] {
+            let mut got = whole();
+            got.insert(
+                "file/".into(),
+                entry(json!({ "type": "file", "options": options })),
+            );
+            let drift = compare(&want, &got);
+            assert_eq!(drift.len(), 1, "{options}: {drift:?}");
+            assert_eq!(drift[0].what, "audit device file/");
+            assert!(drift[0].detail.contains(says), "{options}: {drift:?}");
+        }
+        let mut got = whole();
+        got.insert(
+            "file/".into(),
+            entry(json!({ "type": "file", "options": {
+                "file_path": "/openbao/logs/audit.log", "mode": "0600", "log_raw": "false", "format": "json",
+            } })),
+        );
+        assert_eq!(compare(&want, &got), []);
     }
 }
