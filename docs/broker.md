@@ -18,14 +18,22 @@ A rule is one or more actions and a path:
 
 | Rule | Allows |
 | --- | --- |
-| `GET HEAD /**` | reading everything the key can read. A new key starts with this |
+| `GET HEAD /**` | reading every address the key can read, with nothing after a `?`. A new key starts with this |
+| `GET /search ?q&page` | this address, with no other parameters after the `?` than these two |
+| `GET HEAD /api/** ?*` | reading everything under `/api`, with any parameters |
 | `POST /api/v1/repos/me/app/issues` | exactly this address |
 | `GET /api/*/status` | `*` is one part of the path |
 | `git-fetch /me/app` | cloning and pulling this repository |
 | `git-push /me/app` | pushing to it. A rule for `POST` never allows a push |
 
-"It may never" rules win over the others. Deny the routes that make new tokens or passwords, because the broker
-cannot recognise a new secret in an answer. Try a method and an address on the same page to see which rule decides.
+**What comes after the `?` of an address** is refused unless the rule takes it, because on many services it decides what
+a request does, such as `?action=delete`. Name the parameters without their values, in the letter case the service uses,
+or write `?*` for any. Many services want some even for reading, such as `page`. The AI is told when only this part was
+refused. Rules from before 0.2.0-beta.5 take any, as they always did, so their page shows `?*`. Git needs nothing here.
+
+"It may never" rules win over the others, whatever comes after a `?`. Deny the routes that make new tokens or passwords,
+because the broker cannot recognise a new secret in an answer. Try a method and an address on the same page to see which
+rule decides.
 
 **What an approval gives.** A number of requests, not of tasks. Each request is one use and one vault read, and one
 `git clone` or `git push` is several. A loan pauses after 300 requests in an hour or 20 refused ones; you can

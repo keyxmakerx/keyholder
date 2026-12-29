@@ -6,7 +6,7 @@ use kh_core::ceiling::Ceiling;
 use kh_core::id::{HostId, IdentityId, PersonId, RootRunId};
 use kh_store::{Store, rows};
 use serde_json::json;
-use sqlx::SqliteConnection;
+use sqlx::{Connection as _, SqliteConnection};
 
 const T0: i64 = 1_766_160_000_000;
 const MIN: i64 = 60_000;
@@ -142,7 +142,7 @@ async fn machines_enrol_once_and_stay_removed() {
 #[tokio::test]
 async fn enrolment_codes_are_wiped_and_used_once() {
     let mut w = world().await;
-    sqlx::query("INSERT INTO host_codes (host_id, code, created_at, expires_at) VALUES (?, 'AAAA-BBBB-CCCC-DDDD', 0, 900000)")
+    sqlx::query("INSERT INTO host_codes (host_id, sealed, created_at, expires_at) VALUES (?, CAST(X'4B484131' || randomblob(47) AS BLOB), 0, 900000)")
         .bind(&w.host)
         .execute(&mut *w.conn)
         .await
@@ -150,7 +150,7 @@ async fn enrolment_codes_are_wiped_and_used_once() {
     refused(
         exec(
             &mut w.conn,
-            "UPDATE host_codes SET code = 'EEEE-BBBB-CCCC-DDDD'",
+            "UPDATE host_codes SET sealed = CAST(X'4B484131' || randomblob(47) AS BLOB)",
         )
         .await,
         "used once",
@@ -161,13 +161,46 @@ async fn enrolment_codes_are_wiped_and_used_once() {
     );
     exec(
         &mut w.conn,
-        "UPDATE host_codes SET ended_at = 1, code = NULL",
+        "UPDATE host_codes SET ended_at = 1, sealed = NULL",
     )
     .await
     .unwrap();
     refused(
         exec(&mut w.conn, "UPDATE host_codes SET ended_at = 1").await,
         "used once",
+    );
+}
+
+#[tokio::test]
+async fn codes_from_before_they_were_sealed_are_gone_after_the_upgrade() {
+    let mut c = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    for sql in [
+        "CREATE TABLE hosts (id TEXT PRIMARY KEY NOT NULL) STRICT",
+        "INSERT INTO hosts VALUES ('waiting'), ('done')",
+        "CREATE TABLE host_codes (host_id TEXT PRIMARY KEY NOT NULL REFERENCES hosts (id), code TEXT,
+            created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, ended_at INTEGER) STRICT",
+        "INSERT INTO host_codes VALUES ('waiting', 'AAAA-BBBB-CCCC-DDDD', 5, 900005, NULL),
+            ('done', NULL, 1, 900001, 7)",
+        include_str!("../migrations/0103_sealed_host_codes.sql"),
+    ] {
+        sqlx::raw_sql(sql).execute(&mut c).await.unwrap();
+    }
+    type Row = (String, Option<Vec<u8>>, i64, Option<i64>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT host_id, sealed, created_at, ended_at FROM host_codes ORDER BY host_id",
+    )
+    .fetch_all(&mut c)
+    .await
+    .unwrap();
+    // Still waiting, so that Keyholder ends it and frees the machine's name, but with nothing to open.
+    let mut nothing = b"KHA1".to_vec();
+    nothing.resize(51, 0);
+    assert_eq!(
+        rows,
+        [
+            ("done".into(), None, 1, Some(7)),
+            ("waiting".into(), Some(nothing), 5, None)
+        ]
     );
 }
 

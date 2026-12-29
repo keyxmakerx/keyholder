@@ -304,7 +304,7 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   expect(await signs()).toBe(before + 3);
   // Change where it may be sent: try a request first, then one signature.
   await page.getByRole("link", { name: "Destination of e2e/forge" }).click();
-  await page.getByLabel("It may", { exact: true }).fill("GET HEAD /**\ngit-push /me/app");
+  await page.getByLabel("It may", { exact: true }).fill("GET HEAD /**\nGET /find ?q\ngit-push /me/app");
   await page.getByLabel(/^It may never/).fill("GET /admin/**");
   const tryIt = async (action, url) => {
     await page.getByLabel("Action", { exact: true }).selectOption(action);
@@ -314,6 +314,10 @@ test("ceiling, approve on the card, read, take back", async ({ browser }) => {
   };
   await expect(await tryIt("GET", "https://forge.example/admin/users")).toHaveText("Refused by “GET /admin/**”.");
   await expect(await tryIt("git-push", "https://forge.example/me/app.git")).toHaveText("Allowed by “git-push /me/app”.");
+  await expect(await tryIt("GET", "https://forge.example/find?q=a&all=1")).toHaveText(
+    "Refused: “GET HEAD /**” allows the address, but not the part after the ?.",
+  );
+  await expect(await tryIt("GET", "https://forge.example/find?q=a")).toHaveText("Allowed by “GET /find ?q”.");
   await shot(page, "key-destination");
   await page.getByRole("button", { name: "Save with passkey" }).click();
   await expect(page).toHaveURL(`${ORIGIN}/keys`);

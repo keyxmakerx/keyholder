@@ -2817,8 +2817,9 @@ components:
         destination:
           description: |
             Where the broker may send the key on this loan, and for what. A rule is one or more actions and a path,
-            such as `GET HEAD /**` or `git-push /me/app`. A deny rule wins. `null` for a loan the broker does not
-            serve.
+            such as `GET HEAD /**` or `git-push /me/app`. An allow rule refuses any query unless it ends with the names
+            of the parameters it takes, such as `GET /search ?q&page`, or with `?*` for any. A deny rule wins, whatever
+            the query. `null` for a loan the broker does not serve.
           oneOf:
             - type: object
               required: [hosts, allow, deny]

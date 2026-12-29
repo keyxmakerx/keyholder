@@ -5,6 +5,8 @@
 //! The policy texts and the role are the files in `deploy/openbao/`, compiled in, so the setup
 //! script and the drift check can never disagree.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 /// The KV v2 mount.
@@ -45,7 +47,13 @@ pub struct AuditDevice {
     pub path: String,
     /// Its type, such as `file`, `socket` or `syslog`.
     pub kind: String,
+    /// Options it must have, exactly so. The drift check also reports any other option that isn't harmless.
+    pub options: BTreeMap<String, String>,
 }
+
+/// Where the vault writes its audit file, as `deploy/openbao/config.hcl` has it. This is the vault's own view of
+/// the path, not Keyholder's.
+pub const DEFAULT_AUDIT_FILE: &str = "/openbao/logs/audit.log";
 
 /// The layout for one vault.
 #[derive(Debug, Clone)]
@@ -63,16 +71,19 @@ impl Layout {
     /// The audit devices `deploy/openbao/config.hcl` declares.
     #[must_use]
     pub fn default_audit_devices() -> Vec<AuditDevice> {
-        vec![
-            AuditDevice {
-                path: "file/".into(),
+        Self::audit_devices_with(DEFAULT_AUDIT_FILE)
+    }
+
+    /// The same two devices, for a vault that keeps its audit file somewhere else.
+    #[must_use]
+    pub fn audit_devices_with(audit_file: &str) -> Vec<AuditDevice> {
+        [("file/", audit_file), ("stdout/", "stdout")]
+            .map(|(path, to)| AuditDevice {
+                path: path.into(),
                 kind: "file".into(),
-            },
-            AuditDevice {
-                path: "stdout/".into(),
-                kind: "file".into(),
-            },
-        ]
+                options: [("file_path".into(), to.into())].into(),
+            })
+            .into()
     }
 
     /// The expected text of each policy, by name.

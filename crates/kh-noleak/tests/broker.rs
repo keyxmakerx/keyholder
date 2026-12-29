@@ -109,7 +109,7 @@ impl std::ops::DerefMut for Seen {
 
 impl Seen {
     async fn lend(&mut self, name: &str, kind: &str, sent_as: &str, value: &str) -> String {
-        let allow = "GET HEAD /**\ngit-fetch /me/app";
+        let allow = "GET HEAD /**\nGET /echo ?page\ngit-fetch /me/app";
         self.w.lend(name, kind, sent_as, allow, value).await
     }
 
@@ -202,7 +202,7 @@ async fn an_agent_uses_keys_and_never_gets_one() {
         }
         // Refused by a rule: neither the vault nor the service hears of it.
         let (reads, got) = (w.vault.reads(), w.got.lock().unwrap().len());
-        for path in ["/admin/users", "/a/../admin/users"] {
+        for path in ["/admin/users", "/a/../admin/users", "/echo?other=1"] {
             let (status, _) = w.go(&mut h, &loan, path).await;
             assert_eq!(status, 403, "{path}");
         }
