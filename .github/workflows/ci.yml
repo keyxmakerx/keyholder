@@ -131,13 +131,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: rustup toolchain install nightly --profile minimal
+      # Pinned: asn1-rs 0.7.2, which webauthn-rs-core needs, doesn't build with the one of 2026-12-29.
+      - run: rustup toolchain install nightly-2026-12-26 --profile minimal
       - run: cargo install cargo-fuzz@0.13.2 --locked
       - name: Run each target for 30 seconds
         working-directory: fuzz
         run: |
-          for t in $(cargo +nightly fuzz list); do
-            cargo +nightly fuzz run "$t" -- -max_total_time=30
+          for t in $(cargo +nightly-2026-12-26 fuzz list); do
+            cargo +nightly-2026-12-26 fuzz run "$t" -- -max_total_time=30
           done
 
   real-vault:
