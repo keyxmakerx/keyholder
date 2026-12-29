@@ -395,8 +395,10 @@ What it does:
 | `kh-hostd doctor` | all | it says what was found and what to do |
 
 A root command that is already running goes on to its end, and delivered values stay, because taking them away would
-break the service. If something can't be read, that counts as found. Programs of the AIs' accounts are left out:
-otherwise an AI could turn the helper off with a program named `keyholder`.
+break the service. If something can't be read, that counts as found. What belongs to an AI's account is left out, so that
+an AI can't turn the helper off with a program or a file named `keyholder`. That covers the uids its containers may
+use, and what runs under its login. A container that the owner lets an AI control, and that runs as real root, isn't
+told from the owner's.
 
 A vault may be another one than Keyholder's, and the helper can't tell. The owner can say so at the console, at `enrol`
 or later with `kh-hostd trust other-vault`. From then on no vault is looked for there, and `doctor` says so each time.

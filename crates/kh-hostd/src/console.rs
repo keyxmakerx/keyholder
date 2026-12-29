@@ -3,7 +3,7 @@
 //! Everything shown here may come from Keyholder, so nothing is printed that could hide or move other text.
 
 use crate::account;
-use crate::beside::{self, Depth, Sign, Whose};
+use crate::beside::{self, Ais, Depth, Sign, Whose};
 use crate::daemon::Place;
 use crate::deliver::{self, Ai, Around, check_reader, every_ai, no_systemd};
 use crate::folders::holders::Uids;
@@ -264,7 +264,7 @@ impl Console<'_> {
     /// Keyholder's.
     fn look_beside(&mut self, place: &Place) -> Result<bool, Stopped> {
         // No account has been added, so there is none to leave out.
-        let signs = signs(place, &[])?;
+        let signs = signs(place, &BTreeMap::new())?;
         if signs.iter().any(|s| s.of == Whose::Keyholder) {
             return stop(beside::line(&signs));
         }
@@ -297,8 +297,8 @@ impl Console<'_> {
     /// The owner doesn't say so, or there is none.
     pub fn trust_other_vault(&mut self, place: &Place) -> Done {
         added(place)?;
-        let ais = place.trust().with(|t| uids(t))?;
-        let mut signs = signs(place, &ais)?;
+        let accounts = place.trust().with(|t| t.accounts().clone())?;
+        let mut signs = signs(place, &accounts)?;
         signs.retain(|s| s.of == Whose::Vault);
         if signs.is_empty() {
             self.say("No vault was found on this machine. Nothing was changed.")?;
@@ -312,7 +312,8 @@ impl Console<'_> {
 
     /// Shows what of Keyholder or a vault is on this machine. Returns whether that is as it should be.
     fn doctor_beside(&mut self, place: &Place, t: &Trust) -> Result<bool, Stopped> {
-        let mut signs = match place.beside.look(&uids(t), Depth::All) {
+        let looked = Ais::of(t.accounts()).and_then(|ais| place.beside.look(&ais, Depth::All));
+        let mut signs = match looked {
             Ok(s) => s,
             Err(e) => {
                 self.say(format!(
@@ -1496,14 +1497,10 @@ fn can_run() -> Done {
     Ok(())
 }
 
-/// The accounts that were added here.
-fn uids(t: &Trust) -> Vec<u32> {
-    t.accounts().values().copied().collect()
-}
-
 /// What of Keyholder or a vault is on this machine.
-fn signs(place: &Place, ais: &[u32]) -> Result<Vec<Sign>, Stopped> {
-    place.beside.look(ais, Depth::All).map_err(|e| {
+fn signs(place: &Place, accounts: &BTreeMap<String, u32>) -> Result<Vec<Sign>, Stopped> {
+    let looked = Ais::of(accounts).and_then(|ais| place.beside.look(&ais, Depth::All));
+    looked.map_err(|e| {
         Stopped(format!(
             "whether Keyholder or its vault is on this machine can't be told: {e}"
         ))

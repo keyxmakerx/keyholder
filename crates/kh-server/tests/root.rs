@@ -734,6 +734,29 @@ async fn keyholder_on_an_ais_machine_is_told_as_that_and_not_as_a_gap() {
     report("off").await;
     report("beside_keyholder").await;
     assert_eq!(why(&w, "activity.resumed").await, [beside, None]);
+
+    // The owner has just heard of a stop, so this one waits a little. It isn't forgotten.
+    let told = async |w: &World| -> i64 {
+        sqlx::query_scalar("SELECT stop_alerted_at FROM host_recording")
+            .fetch_one(w.store.pool())
+            .await
+            .unwrap()
+    };
+    let first = told(&w).await;
+    report("beside_keyholder").await;
+    assert_eq!(told(&w).await, first);
+    sqlx::query("UPDATE host_recording SET stop_alerted_at = stop_alerted_at - 16 * 60 * 1000")
+        .execute(w.store.pool())
+        .await
+        .unwrap();
+    report("beside_keyholder").await;
+    let second = told(&w).await;
+    assert!(second > first);
+    // And it is told once, however long it lasts.
+    let long_ago = "UPDATE host_recording SET stop_alerted_at = stop_alerted_at - 3600000, since = since - 7200000";
+    sqlx::query(long_ago).execute(w.store.pool()).await.unwrap();
+    report("beside_keyholder").await;
+    assert_eq!(told(&w).await, second - 3_600_000);
 }
 
 #[tokio::test]

@@ -73,8 +73,8 @@ pub(super) async fn note(
         _ => now,
     };
     let last_alert = before.as_ref().and_then(|(_, _, a)| *a);
-    let stops = !on && was_kind != Some(is);
-    let tell = stops && last_alert.is_none_or(|a| now - a > QUIET_MS);
+    // Once for each stop. One that comes too soon after another alert is told when it is still there after that time.
+    let tell = !on && last_alert.is_none_or(|a| a < since && now - a > QUIET_MS);
     sqlx::query(
         "INSERT INTO host_recording (host_id, state, since, reported_at, stop_alerted_at, lost_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)

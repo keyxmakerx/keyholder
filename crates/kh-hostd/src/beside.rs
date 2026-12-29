@@ -4,8 +4,10 @@
 //! names and places, so it can miss one. Decision 0003 says which.
 
 use crate::procs;
+use crate::recording::{ranges, read_or_empty};
 use kh_core::root::shown::shown;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -20,6 +22,14 @@ const RECEIVER: &str = "anchor-log";
 const VAULT: &[&str] = &["bao", "openbao", "vault"];
 /// What the vault's images start, which starts the vault.
 const VAULT_ENTRY: &str = "docker-entrypoint.sh";
+/// What containers start other programs with, and that does nothing else.
+const STARTERS: &[&str] = &[
+    "catatonit",
+    "docker-init",
+    "dumb-init",
+    "tini",
+    "tini-static",
+];
 /// Keyholder's database.
 const DATABASE: &str = "keyholder.sqlite3";
 /// Where someone may keep that outside a container.
@@ -99,6 +109,32 @@ pub enum Depth {
     All,
 }
 
+/// The uids that the AIs' accounts have, with those that their containers may use. What is theirs is no sign: an AI could
+/// otherwise turn the helper off with a program or a file of that name.
+#[derive(Debug, Clone, Default)]
+pub struct Ais(Vec<(u32, u32)>);
+
+impl Ais {
+    /// Those of the accounts that were added here.
+    ///
+    /// # Errors
+    ///
+    /// The machine's list of the containers' uids can't be read.
+    pub fn of(accounts: &BTreeMap<String, u32>) -> io::Result<Self> {
+        let subuid = read_or_empty("/etc/subuid")?;
+        let one = |(name, uid): (&String, &u32)| {
+            let mut all = ranges(&subuid, name, *uid);
+            all.push((*uid, *uid));
+            all
+        };
+        Ok(Self(accounts.iter().flat_map(one).collect()))
+    }
+
+    fn has(&self, uid: u32) -> bool {
+        self.0.iter().any(|(from, to)| (*from..=*to).contains(&uid))
+    }
+}
+
 /// The machine to look at.
 #[derive(Debug, Clone)]
 pub struct Beside {
@@ -134,10 +170,17 @@ fn of_container(image: &str, command: &[String]) -> Option<Whose> {
     // Without the digest and the tag. A port has a slash after it.
     let image = image.split('@').next().unwrap_or(image);
     let image = name(image).split(':').next().unwrap_or(image);
-    // Something small may start it, such as `tini -- bao server`.
-    let direct = (0..command.len()).find_map(|i| of_program(&command[i], &command[i + 1..]));
-    direct.or_else(|| {
-        let (entry, args) = command.split_first()?;
+    let (first, rest) = command.split_first()?;
+    // Something small may start it, such as `tini -g -- bao server`.
+    let command = if STARTERS.contains(&name(first)) {
+        let after = rest.iter().position(|a| a == "--").map(|i| i + 1);
+        let from = after.or_else(|| rest.iter().position(|a| !a.starts_with('-')))?;
+        &rest[from..]
+    } else {
+        command
+    };
+    let (entry, args) = command.split_first()?;
+    of_program(entry, args).or_else(|| {
         let serves = name(entry) == VAULT_ENTRY && args.first().is_some_and(|a| a == "server");
         (serves && VAULT.contains(&image)).then_some(Whose::Vault)
     })
@@ -251,26 +294,22 @@ impl Beside {
         self.root.is_none()
     }
 
-    /// Looks for Keyholder and a vault. What belongs to `ais`, the uids of the AIs' accounts, doesn't count: an AI could
-    /// otherwise turn the helper off with a program of that name.
+    /// Looks for Keyholder and a vault, and leaves out what belongs to `ais`.
     ///
     /// # Errors
     ///
     /// Something can't be read. The caller must treat that as if they were here.
-    pub fn look(&self, ais: &[u32], depth: Depth) -> io::Result<Vec<Sign>> {
+    pub fn look(&self, ais: &Ais, depth: Depth) -> io::Result<Vec<Sign>> {
         let Some(root) = &self.root else {
             return Ok(Vec::new());
         };
         let mut out = running(&root.join("proc"), ais)?;
         if depth == Depth::All {
-            docker(root, &mut out)?;
-            podman(&root.join(PODMAN), &mut out)?;
+            docker(root, ais, &mut out)?;
+            podman(&root.join(PODMAN), ais, &mut out)?;
             for dir in DATA {
                 let file = root.join(dir).join(DATABASE);
-                let Some(f) = maybe(fs::metadata(&file), &file)? else {
-                    continue;
-                };
-                if !ais.contains(&f.uid()) {
+                if not_theirs(&file, ais)? {
                     let what = format!(
                         "Keyholder's database is here: {}",
                         shown(&file.to_string_lossy())
@@ -287,39 +326,41 @@ impl Beside {
 }
 
 /// The programs that run, also those in containers: from here, the kernel shows them all.
-fn running(proc: &Path, ais: &[u32]) -> io::Result<Vec<Sign>> {
+fn running(proc: &Path, ais: &Ais) -> io::Result<Vec<Sign>> {
     let mut out = Vec::new();
     for e in fs::read_dir(proc)? {
         let Some(pid) = e?.file_name().to_str().and_then(|n| n.parse().ok()) else {
             continue;
         };
-        let file = match fs::read_link(proc.join(format!("{pid}/exe"))) {
-            Ok(f) => f.to_string_lossy().into_owned(),
+        let link = match fs::read_link(proc.join(format!("{pid}/exe"))) {
+            Ok(f) => Some(f.to_string_lossy().into_owned()),
             // It has ended, or it is a part of the kernel.
             Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => continue,
-            // Something keeps even root from this one's file, but not from its name.
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                let Some(status) = procs::read_in(proc, pid, "status")? else {
-                    continue;
-                };
-                whole_name(procs::field(&status, "Name:")).to_owned()
-            }
-            Err(e) => return Err(io::Error::new(e.kind(), format!("process {pid}: {e}"))),
+            // An AI can bring this about, such as with a path that is too long. So whose it is comes first, and then its
+            // name has to do.
+            Err(_) => None,
         };
+        let known = |f: &String| KEYHOLDER.contains(&name(f)) || VAULT.contains(&name(f));
         // Most are neither, and need no second look.
-        if !KEYHOLDER.contains(&name(&file)) && !VAULT.contains(&name(&file)) {
+        if link.as_ref().is_some_and(|f| !known(f)) {
             continue;
         }
-        let (Some(status), Some(line)) = (
-            procs::read_in(proc, pid, "status")?,
-            procs::read_in(proc, pid, "cmdline")?,
-        ) else {
+        let Some(status) = procs::read_in(proc, pid, "status")? else {
             continue;
         };
         let uids = procs::numbers(&status, "Uid:");
-        if uids.iter().any(|u| ais.contains(u)) {
+        let login = procs::read_in(proc, pid, "loginuid")?;
+        let login = login.and_then(|l| l.trim().parse().ok());
+        if uids.iter().chain(&login).any(|u| ais.has(*u)) {
             continue;
         }
+        let file = link.unwrap_or_else(|| whole_name(procs::field(&status, "Name:")).to_owned());
+        if !known(&file) {
+            continue;
+        }
+        let Some(line) = procs::read_in(proc, pid, "cmdline")? else {
+            continue;
+        };
         let args: Vec<String> = line.split('\0').skip(1).map(str::to_owned).collect();
         if let Some(of) = of_program(&file, &args) {
             let uid = uids.first().map_or("?".to_owned(), u32::to_string);
@@ -345,7 +386,13 @@ fn container(of: Whose, with: &str, name: &str) -> Sign {
     }
 }
 
-fn docker(root: &Path, out: &mut Vec<Sign>) -> io::Result<()> {
+/// Whether something is there that isn't an AI's. A link counts as its own owner's, wherever it leads.
+fn not_theirs(file: &Path, ais: &Ais) -> io::Result<bool> {
+    let f = maybe(fs::symlink_metadata(file), file)?;
+    Ok(f.is_some_and(|f| !ais.has(f.uid())))
+}
+
+fn docker(root: &Path, ais: &Ais, out: &mut Vec<Sign>) -> io::Result<()> {
     let settings: Option<DockerSettings> = json(&root.join("etc/docker/daemon.json"))?;
     let mut places: Vec<PathBuf> = DOCKER.iter().map(|d| root.join(d)).collect();
     if let Some(set) = settings.and_then(|s| s.data_root) {
@@ -377,12 +424,12 @@ fn docker(root: &Path, out: &mut Vec<Sign>) -> io::Result<()> {
                 out.push(container(of, "Docker", &c.name));
             }
         }
-        volumes(&p.join("volumes"), "Docker", out)?;
+        volumes(&p.join("volumes"), "Docker", ais, out)?;
     }
     Ok(())
 }
 
-fn podman(at: &Path, out: &mut Vec<Sign>) -> io::Result<()> {
+fn podman(at: &Path, ais: &Ais, out: &mut Vec<Sign>) -> io::Result<()> {
     // Named after how it keeps its disks, such as `overlay-containers`.
     let dirs = inside(at)?.into_iter();
     for dir in dirs.filter(|d| last(d).ends_with("-containers")) {
@@ -398,17 +445,14 @@ fn podman(at: &Path, out: &mut Vec<Sign>) -> io::Result<()> {
             }
         }
     }
-    volumes(&at.join("volumes"), "Podman", out)
+    volumes(&at.join("volumes"), "Podman", ais, out)
 }
 
 /// The volumes that hold Keyholder's database or a vault's.
-fn volumes(at: &Path, with: &str, out: &mut Vec<Sign>) -> io::Result<()> {
+fn volumes(at: &Path, with: &str, ais: &Ais, out: &mut Vec<Sign>) -> io::Result<()> {
     for dir in inside(at)? {
         let data = dir.join("_data");
-        let has = |file: &str| {
-            let file = data.join(file);
-            maybe(fs::symlink_metadata(&file), &file).map(|f| f.is_some())
-        };
+        let has = |file: &str| not_theirs(&data.join(file), ais);
         let (of, whose) = if has(DATABASE)? {
             (Whose::Keyholder, "Keyholder's database")
         } else if has("vault.db")? && has("raft")? {
@@ -426,8 +470,17 @@ fn volumes(at: &Path, with: &str, out: &mut Vec<Sign>) -> io::Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, lchown, symlink};
+    use std::os::unix::process::CommandExt;
     use tempfile::TempDir;
+
+    /// The AI's account. Not 1001, which GitHub's machines run the tests as: the files here would be the AI's own.
+    const AI: u32 = 54_200;
+
+    /// It, and what its containers may use.
+    fn ais() -> Ais {
+        Ais(vec![(AI, AI), (900_000, 965_535)])
+    }
 
     /// A machine in a folder.
     struct Machine(TempDir);
@@ -465,7 +518,7 @@ mod tests {
         }
 
         fn look(&self, depth: Depth) -> Vec<(Whose, String)> {
-            let all = Beside::at(self.0.path()).look(&[1001], depth).unwrap();
+            let all = Beside::at(self.0.path()).look(&ais(), depth).unwrap();
             all.into_iter().map(|s| (s.of, s.what)).collect()
         }
 
@@ -514,10 +567,29 @@ mod tests {
     #[test]
     fn an_ai_cannot_turn_the_helper_off_with_a_name() {
         let m = Machine::new();
-        m.runs(9, "/home/ai/keyholder", &["keyholder"], 1001);
-        m.runs(10, "/home/ai/vault", &["vault", "server"], 1001);
+        m.runs(9, "/home/ai/keyholder", &["keyholder"], AI);
+        m.runs(10, "/home/ai/vault", &["vault", "server"], AI);
         assert_eq!(m.look(All), []);
-        m.runs(11, "/home/sam/keyholder", &["keyholder"], 1002);
+        m.runs(12, "/home/ai/keyholder", &["keyholder"], 900_001);
+        // Root runs this one for the AI.
+        m.runs(13, "/home/ai/keyholder", &["keyholder"], 0);
+        m.file("proc/13/loginuid", &AI.to_string());
+        // Its own files, and a link of its own to one of root's.
+        for (at, uid) in [
+            ("srv/keyholder", AI),
+            ("var/lib/docker/volumes/v/_data", 900_001),
+        ] {
+            let at = m.0.path().join(at);
+            fs::create_dir_all(&at).unwrap();
+            let file = at.join(DATABASE);
+            symlink("/etc/passwd", &file).unwrap();
+            if lchown(&file, Some(uid), Some(uid)).is_err() {
+                // Only root can give them away.
+                fs::remove_file(&file).unwrap();
+            }
+        }
+        assert_eq!(m.look(All), []);
+        m.runs(11, "/home/sam/keyholder", &["keyholder"], AI + 1);
         assert_eq!(m.only(Running, "/home/sam/keyholder"), Keyholder);
     }
 
@@ -526,7 +598,8 @@ mod tests {
         let bao = "reg.example:5000/openbao/openbao:2.7.3@sha256:ab";
         for (image, command, of) in [
             ("x", &["/usr/local/bin/keyholder"][..], Keyholder),
-            ("x", &["/sbin/tini", "--", "/k/keyholder"], Keyholder),
+            ("x", &["/sbin/tini", "-g", "--", "/k/keyholder"], Keyholder),
+            ("x", &["dumb-init", "/k/keyholder"], Keyholder),
             (bao, &["bao", "server", "-config=x"], Vault),
             (bao, &["docker-entrypoint.sh", "server"], Vault),
         ] {
@@ -550,8 +623,15 @@ mod tests {
             assert_eq!(m.only(All, "Podman container"), of);
         }
         let m = Machine::new();
-        m.docker("var/lib/docker", "db", &["docker-entrypoint.sh", "server"]);
-        assert_eq!(m.look(All), []);
+        for command in [
+            &["docker-entrypoint.sh", "server"][..],
+            // What only works with its folder isn't it.
+            &["rsync", "-a", "/srv/keyholder", "host:"],
+            &["tini", "--", "rsync", "/srv/keyholder"],
+        ] {
+            m.docker("var/lib/docker", "db", command);
+            assert_eq!(m.look(All), []);
+        }
     }
 
     #[test]
@@ -578,11 +658,15 @@ mod tests {
     #[test]
     fn what_cannot_be_read_is_an_error() {
         let m = tempfile::tempdir().unwrap();
-        Beside::at(m.path()).look(&[], Running).unwrap_err();
-        assert_eq!(Beside::allowed().look(&[], All).unwrap(), []);
+        Beside::at(m.path())
+            .look(&Ais::default(), Running)
+            .unwrap_err();
+        assert_eq!(Beside::allowed().look(&Ais::default(), All).unwrap(), []);
         let m = Machine::new();
         m.file("var/lib/docker/containers/abc/config.v2.json", "{");
-        let e = Beside::at(m.0.path()).look(&[], All).unwrap_err();
+        let e = Beside::at(m.0.path())
+            .look(&Ais::default(), All)
+            .unwrap_err();
         assert!(e.to_string().contains("config.v2.json"), "{e}");
     }
 
@@ -594,6 +678,25 @@ mod tests {
         assert_eq!(whole_name("keyholder-proxy"), "keyholder-proxy");
     }
 
+    /// Starts a program at this path that only waits, and that belongs to this account.
+    fn waits(at: &Path, uid: u32) -> std::process::Child {
+        // `cp` writes it, because a file that this process has open for writing can't be started, and other tests start
+        // programs at the same time.
+        let copied = std::process::Command::new("cp")
+            .arg("/bin/sleep")
+            .arg(at)
+            .status();
+        assert!(copied.unwrap().success());
+        let mut p = std::process::Command::new(at);
+        p.arg("60").uid(uid).gid(uid).spawn().unwrap()
+    }
+
+    fn finds(p: &std::process::Child, ais: &Ais) -> bool {
+        let pid = format!("process {} ", p.id());
+        let all = Beside::here().look(ais, Running).unwrap();
+        all.iter().any(|s| s.what.contains(&pid))
+    }
+
     /// The real `/proc`, with a program that only has the name.
     #[test]
     fn a_real_process_is_found_by_its_file() {
@@ -602,24 +705,35 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("keyholder");
-        fs::copy("/bin/sleep", &program).unwrap();
-        let mut p = std::process::Command::new(&program)
-            .arg("60")
-            .spawn()
-            .unwrap();
-        let pid = format!("process {} ", p.id());
-        let mut found = false;
-        for _ in 0..100 {
-            let all = Beside::here().look(&[], Running).unwrap();
-            found = all.iter().any(|s| s.what.contains(&pid));
-            if found {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let mut p = waits(&dir.path().join("keyholder"), 0);
+        let found = finds(&p, &Ais::default());
         p.kill().unwrap();
         p.wait().unwrap();
         assert!(found);
+    }
+
+    /// The kernel can't tell the file of a program whose path is this long.
+    #[test]
+    fn an_ai_cannot_turn_the_helper_off_with_a_long_path() {
+        if !rustix::process::geteuid().is_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let long = |top: &str| {
+            let at = (0..15).fold(dir.path().join(top), |at, _| at.join("d".repeat(200)));
+            fs::create_dir_all(&at).unwrap();
+            at
+        };
+        let (one, two) = (long("one"), long("two"));
+        let mut p = waits(&one.join("keyholder"), AI);
+        // Neither path is too long by itself.
+        fs::rename(dir.path().join("one"), two.join("one")).unwrap();
+        let link = fs::read_link(format!("/proc/{}/exe", p.id()));
+        let (theirs, others) = (finds(&p, &ais()), finds(&p, &Ais::default()));
+        p.kill().unwrap();
+        p.wait().unwrap();
+        assert_eq!(link.unwrap_err().raw_os_error(), Some(36));
+        assert!(!theirs && others, "{theirs} {others}");
     }
 }

@@ -15,7 +15,7 @@ pub mod rules;
 pub mod x32;
 
 use crate::account;
-use crate::beside::{self, Beside, Depth, Whose};
+use crate::beside::{self, Ais, Beside, Depth, Whose};
 use crate::folders::sweep::turn;
 use crate::procs;
 use crate::records;
@@ -344,7 +344,7 @@ fn within(ranges: &[(u32, u32)], n: u32) -> bool {
 }
 
 /// The ranges of an account in `/etc/subuid` or `/etc/subgid`: `name:first:count`, by name or number.
-fn ranges(text: &str, name: &str, uid: u32) -> Vec<(u32, u32)> {
+pub(crate) fn ranges(text: &str, name: &str, uid: u32) -> Vec<(u32, u32)> {
     text.lines()
         .filter_map(|l| {
             let mut f = l.trim().split(':');
@@ -358,7 +358,7 @@ fn ranges(text: &str, name: &str, uid: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-fn read_or_empty(path: &str) -> io::Result<String> {
+pub(crate) fn read_or_empty(path: &str) -> io::Result<String> {
     match fs::read_to_string(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
         r => r,
@@ -865,14 +865,15 @@ impl Recorder {
             depth
         };
         // Nothing can start before the machine is added.
-        let (ais, other): (Vec<u32>, bool) = if self.trust.exists().map_err(unclear)? {
-            self.trust
-                .with(|t| (t.accounts().values().copied().collect(), t.other_vault()))
-                .map_err(unclear)?
-        } else {
+        if !self.trust.exists().map_err(unclear)? {
             return Ok(());
-        };
-        let found = self.beside.look(&ais, depth).map(|mut signs| {
+        }
+        let (accounts, other) = self
+            .trust
+            .with(|t| (t.accounts().clone(), t.other_vault()))
+            .map_err(unclear)?;
+        let looked = Ais::of(&accounts).and_then(|ais| self.beside.look(&ais, depth));
+        let found = looked.map(|mut signs| {
             signs.retain(|s| s.of == Whose::Keyholder || !other);
             if self.address.load(Ordering::SeqCst) {
                 signs.push(beside::address());
