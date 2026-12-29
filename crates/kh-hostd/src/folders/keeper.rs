@@ -861,8 +861,8 @@ impl Keeper {
         if let Some(why) = end {
             return (now >= h.not_before).then_some(Job::End(why));
         }
-        let close = if a.recording.last().is_err() {
-            Some("recording_stopped")
+        let close = if let Err(e) = a.recording.last() {
+            Some(e.rule())
         } else if now >= h.answered + ALONE {
             Some("keyholder_unreachable")
         } else if h.order == "close" {

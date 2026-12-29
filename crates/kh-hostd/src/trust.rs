@@ -137,6 +137,9 @@ pub struct Trust {
     /// The broker that the owner accepted at the console. This machine's token goes nowhere else but to Keyholder.
     #[serde(default)]
     broker: Option<String>,
+    /// The owner said at the console that the vault on this machine isn't Keyholder's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    other_vault: bool,
 }
 
 /// An address of `https` with a host, maybe a port, and nothing else.
@@ -190,6 +193,7 @@ impl Trust {
             pending_keys: Vec::new(),
             folders: BTreeMap::new(),
             broker: None,
+            other_vault: false,
         })
     }
 
@@ -214,6 +218,17 @@ impl Trust {
     /// Pins the broker. The owner has just agreed to it at the console.
     pub fn pin_broker(&mut self, origin: String) {
         self.broker = Some(origin);
+    }
+
+    /// Whether a vault on this machine is known not to be Keyholder's.
+    #[must_use]
+    pub const fn other_vault(&self) -> bool {
+        self.other_vault
+    }
+
+    /// Notes that. The owner has just said so at the console.
+    pub const fn accept_other_vault(&mut self) {
+        self.other_vault = true;
     }
 
     /// What applies now. An account that wasn't added at the console has nothing, whatever the policy says.

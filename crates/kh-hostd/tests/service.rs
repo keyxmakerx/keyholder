@@ -17,6 +17,7 @@ use kh_core::root::talk::{
     Ask, LentFolder, MAX_ASK_BYTES, MAX_SAY_BYTES, Say, What, receive, send,
 };
 use kh_core::root::{DeliveryDoc, DeliveryRule, RunDoc, Section, SshRule};
+use kh_hostd::beside::Beside;
 use kh_hostd::console::Console;
 use kh_hostd::daemon::Place;
 use kh_hostd::deliver::Systemd;
@@ -318,6 +319,8 @@ struct Gate {
     stopped: AtomicBool,
     /// Whether it had already stopped when the request came.
     before: AtomicBool,
+    /// Keyholder is on this machine.
+    beside: AtomicBool,
     /// Summaries that Keyholder doesn't have.
     unsent: Mutex<Vec<Batch>>,
 }
@@ -328,15 +331,24 @@ impl Ready for Gate {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(Stop::NoDaemon);
         }
-        Ok(())
+        self.apart()
     }
 
     fn last(&self) -> Result<(), Stop> {
         if self.before.load(Ordering::SeqCst) {
             return Err(Stop::NoDaemon);
         }
+        self.apart()
+    }
+
+    fn apart(&self) -> Result<(), Stop> {
+        if self.beside.load(Ordering::SeqCst) {
+            return Err(Stop::Beside("Keyholder is here".to_owned()));
+        }
         Ok(())
     }
+
+    fn address_here(&self, _: bool) {}
 
     fn unsent(&self, to: HostId) -> io::Result<Option<Batch>> {
         assert_eq!(to, host(1));
@@ -952,6 +964,105 @@ fn nothing_starts_while_recording_has_stopped() {
 }
 
 #[test]
+fn nothing_starts_beside_keyholder_and_what_is_open_closes() {
+    if !root() {
+        return;
+    }
+    let w = World::with("#!/bin/sh\n", true);
+    w.service
+        .trust
+        .with(|t| t.pin_broker(BROKER.to_owned()))
+        .unwrap();
+    let f = w.lend();
+    let see = format!("cat {}/index.html", f.place);
+    assert_eq!(w.later(1), ["opened"]);
+    assert!(as_ai(&see).is_some());
+
+    // Keyholder came later. What was open is closed, and the owner isn't asked for anything new.
+    w.gate.beside.store(true, Ordering::SeqCst);
+    assert_eq!(w.later(1), ["closed beside_keyholder"]);
+    assert!(as_ai(&see).is_none() && w.list()[0].closed);
+    w.mood(Mood::Honest);
+    let value = about(What::Delivery {
+        name: "site-db".to_owned(),
+    });
+    let other = w.sams.path().join("site");
+    for said in [w.ask(&job()), w.folder(&other, false, &[]), w.ask(&value)] {
+        let Say::Refused { rule, message } = said else {
+            panic!("{said:?}");
+        };
+        assert_eq!(rule, "beside_keyholder");
+        assert!(message.contains("Keyholder is here"), "{message}");
+    }
+    for c in ["ask", "folder_ask", "delivery_ask", "start"] {
+        assert!(!w.called(c), "{c}");
+    }
+    w.gate.beside.store(false, Ordering::SeqCst);
+    assert_eq!(w.later(40), ["opened"]);
+    assert_eq!(w.ask(&job()), Say::Exited { code: 0 });
+}
+
+#[test]
+fn only_the_owner_at_the_console_can_say_that_a_vault_is_another_one() {
+    if !root() {
+        return;
+    }
+    let w = World::new("#!/bin/sh\n");
+    let m = tempfile::tempdir().unwrap();
+    fs::create_dir(m.path().join("proc")).unwrap();
+    let place = Place {
+        beside: Beside::at(m.path()),
+        ..w.place()
+    };
+    let console = |typed: &'static str, doctor: bool| {
+        let mut out = Vec::new();
+        let mut from = typed.as_bytes();
+        let mut c = Console {
+            from: &mut from,
+            to: &mut out,
+        };
+        let r = if doctor {
+            c.doctor(&place).map(|_| ())
+        } else {
+            c.trust_other_vault(&place)
+        };
+        (String::from_utf8(out).unwrap(), r.is_ok())
+    };
+    let accepted = || w.service.trust.with(|t| t.other_vault()).unwrap();
+    let doctor = || console("", true).0;
+    assert!(doctor().contains("ok       no sign of Keyholder"));
+    // There is nothing to say yes to.
+    assert!(console("yes\n", false).0.contains("No vault was found") && !accepted());
+
+    let volumes = m.path().join("var/lib/docker/volumes");
+    fs::create_dir_all(volumes.join("team/_data/raft")).unwrap();
+    fs::write(volumes.join("team/_data/vault.db"), "").unwrap();
+    let text = doctor();
+    assert!(
+        text.contains("PROBLEM  the Docker volume team holds a vault's data")
+            && text.contains("trust other-vault"),
+        "{text}"
+    );
+    assert!(!console("no\n", false).1 && !accepted());
+    assert!(console("yes\n", false).1 && accepted());
+    let text = doctor();
+    assert!(
+        text.contains("note     the Docker volume team") && text.contains("note     you said"),
+        "{text}"
+    );
+
+    // That says nothing about Keyholder.
+    fs::create_dir_all(volumes.join("k_kh-data/_data")).unwrap();
+    fs::write(volumes.join("k_kh-data/_data/keyholder.sqlite3"), "").unwrap();
+    let text = doctor();
+    assert!(
+        text.contains("PROBLEM  the Docker volume k_kh-data holds Keyholder's database")
+            && text.contains("docker volume rm"),
+        "{text}"
+    );
+}
+
+#[test]
 fn an_undelivered_result_stops_the_next_run() {
     if !root() {
         return;
@@ -1106,7 +1217,7 @@ impl World {
             net_program: d.join("none"),
             net_ids: None,
             systemd: None,
-            beside_keyholder: true,
+            beside: Beside::allowed(),
         }
     }
 }

@@ -11,6 +11,7 @@ use common::{Cgroups, Key, ORIGIN, copy, host, root, safe_dir};
 use kh_core::activity::{self, FileAction, Recording, Refused, Touched};
 use kh_core::id::{DeliveryId, FolderLoanId, IdentityId};
 use kh_core::root::folder::{FOLDER_VERSION, FolderDoc, Listed};
+use kh_hostd::beside::Beside;
 use kh_hostd::folders::keeper::Watch;
 use kh_hostd::folders::walk::open_real;
 use kh_hostd::recording::files::Files;
@@ -475,7 +476,14 @@ fn a_test_program_that_hangs(r: &Arc<Recorder>, trust: &TrustFile, runner: &Runn
         probe,
     };
     let files = Files::new(dir.path().join("files"), "/run/keyholder".into());
-    let slow = Recorder::start(places, trust.clone(), files, runner.clone()).unwrap();
+    let slow = Recorder::start(
+        places,
+        trust.clone(),
+        files,
+        runner.clone(),
+        Beside::allowed(),
+    )
+    .unwrap();
     let begun = Instant::now();
     let all: Vec<_> = (0..5)
         .map(|_| {
@@ -576,10 +584,19 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
         cgroups: cgroups.0.clone(),
         starter: env!("CARGO_BIN_EXE_kh-hostd").into(),
     };
+    let machine = tempfile::tempdir().unwrap();
+    fs::create_dir(machine.path().join("proc")).unwrap();
     // The kernels that this runs on have x32 off or left out. One where it is on can't be used for this test.
     assert!(!x32::is_on(&runner, &places.probe).unwrap());
     let files = Files::new(dir.path().join("files"), "/run/keyholder".into());
-    let r = Recorder::start(places.clone(), trust.clone(), files.clone(), runner.clone()).unwrap();
+    let r = Recorder::start(
+        places.clone(),
+        trust.clone(),
+        files.clone(),
+        runner.clone(),
+        Beside::at(machine.path()),
+    )
+    .unwrap();
     assert_eq!(r.state(), Err(Stop::Starting));
     assert!(last_found(&places).unwrap().is_some());
 
@@ -589,6 +606,33 @@ fn what_the_account_does_is_recorded_or_nothing_may_start() {
     assert_eq!(last_found(&places).unwrap(), None);
     assert!(matches!(r.ready("daemon"), Err(Stop::NoAccount(_))));
     assert_eq!(r.state(), Ok(()));
+
+    // A Keyholder that comes later, and is stopped. Only the look before something starts goes to the disk.
+    let volume = machine.path().join("var/lib/docker/volumes/k/_data");
+    fs::create_dir_all(&volume).unwrap();
+    fs::write(volume.join("keyholder.sqlite3"), "").unwrap();
+    assert_eq!(r.last(), Ok(()));
+    let beside = |r: Result<(), Stop>| {
+        let e = r.unwrap_err();
+        assert!(
+            matches!(&e, Stop::Beside(w) if w.contains("volume k ")),
+            "{e}"
+        );
+        assert_eq!(e.code(), Some(Recording::BesideKeyholder));
+    };
+    beside(r.apart());
+    beside(r.ready("nobody"));
+    // It isn't forgotten at a look that is only about what runs. The recording itself goes on.
+    beside(r.last());
+    assert_eq!(last_found(&places).unwrap(), None);
+    fs::remove_dir_all(machine.path().join("var")).unwrap();
+    r.ready("nobody").unwrap();
+    assert_eq!(r.last(), Ok(()));
+    // Nor may anything start where Keyholder's address is this machine's own.
+    r.address_here(true);
+    assert!(matches!(r.ready("nobody"), Err(Stop::Beside(_))));
+    r.address_here(false);
+    r.ready("nobody").unwrap();
 
     // A program with odd arguments, and one that root runs for the account.
     as_agent("cd /usr; /bin/true 'two words' '\"q\"' \"$(printf 'a\\nb')\"");

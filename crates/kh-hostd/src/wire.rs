@@ -38,6 +38,8 @@ impl std::fmt::Debug for Connect {
 pub enum Call {
     /// Find Keyholder, and the CA that vouches for it. Only while the machine is being added.
     Find,
+    /// Whether Keyholder's address is one of this machine's own. Sends Keyholder nothing.
+    Here,
     /// Add this machine.
     Enrol {
         /// The helper's random number, in hex.
@@ -405,6 +407,11 @@ pub enum Reply {
         /// The CA certificate that vouched for it, in base64. `None` if one was given.
         ca: Option<String>,
         /// Whether Keyholder runs on this very machine.
+        here: bool,
+    },
+    /// Whether Keyholder's address is one of this machine's own.
+    Here {
+        /// It is.
         here: bool,
     },
     /// The enrolment's answer.

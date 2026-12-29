@@ -15,6 +15,7 @@ pub mod rules;
 pub mod x32;
 
 use crate::account;
+use crate::beside::{self, Beside, Depth, Whose};
 use crate::folders::sweep::turn;
 use crate::procs;
 use crate::records;
@@ -34,6 +35,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -142,6 +144,9 @@ pub enum Stop {
          refuses it, which is in the log of the service, add this machine again: kh-hostd enrol"
     )]
     Unsent,
+    /// Keyholder or a vault is on this very machine. What the accounts do is recorded all the same.
+    #[error("{0}")]
+    Beside(String),
     /// Something couldn't be determined.
     #[error("whether everything is recorded can't be checked: {0}")]
     Unclear(String),
@@ -168,8 +173,18 @@ impl Stop {
             Self::Disk(_) => Recording::Disk,
             Self::Lost => Recording::Lost,
             Self::Unsent => Recording::Unsent,
+            Self::Beside(_) => Recording::BesideKeyholder,
             Self::Unclear(_) => Recording::Unclear,
         })
+    }
+
+    /// The word for what ends or doesn't start because of this.
+    #[must_use]
+    pub const fn rule(&self) -> &'static str {
+        match self {
+            Self::Beside(_) => "beside_keyholder",
+            _ => "recording_stopped",
+        }
     }
 }
 
@@ -192,6 +207,16 @@ pub trait Ready: std::fmt::Debug + Send + Sync {
     ///
     /// Why recording didn't work.
     fn last(&self) -> Result<(), Stop>;
+
+    /// Looks everywhere for Keyholder and its vault, for what may also start while nothing is recorded.
+    ///
+    /// # Errors
+    ///
+    /// [`Stop::Beside`]: one of them is on this machine, or that can't be told.
+    fn apart(&self) -> Result<(), Stop>;
+
+    /// Whether Keyholder's address is one of this machine's own, as the network process sees it now.
+    fn address_here(&self, here: bool);
 
     /// The oldest summary that this Keyholder doesn't have yet.
     ///
@@ -462,6 +487,12 @@ pub struct Recorder {
     state: Mutex<Last>,
     log: Arc<Mutex<Outbox>>,
     files: Arc<Files>,
+    beside: Beside,
+    /// Keyholder's address is one of this machine's own.
+    address: AtomicBool,
+    /// The next look for Keyholder has to go everywhere: there was none yet, or the last one found something. Otherwise
+    /// what lies on the disk is only looked at before something starts.
+    everywhere: AtomicBool,
 }
 
 impl Recorder {
@@ -476,6 +507,7 @@ impl Recorder {
         trust: TrustFile,
         files: Arc<Files>,
         runner: Runner,
+        beside: Beside,
     ) -> io::Result<Arc<Self>> {
         let log = Arc::new(Mutex::new(Outbox::open(&places.log)?));
         let r = Arc::new(Self {
@@ -490,6 +522,9 @@ impl Recorder {
             }),
             log,
             files,
+            beside,
+            address: AtomicBool::new(false),
+            everywhere: AtomicBool::new(true),
         });
         r.files.belongs(Arc::downgrade(&r));
         r.listen();
@@ -664,8 +699,13 @@ impl Recorder {
                 why: &why,
             });
         }
+        if let Err(Stop::Beside(why)) = found
+            && before != *found
+        {
+            eprintln!("kh-hostd: nothing may start here: {why}");
+        }
         if before != *found {
-            let why = found.as_ref().err().map(ToString::to_string);
+            let why = off(found);
             let at = now_ms();
             let line = match &why {
                 None => Line::On { at },
@@ -675,7 +715,9 @@ impl Recorder {
                 }
             };
             let mut log = self.log();
-            if let Err(e) = log.add(&line).and_then(|()| log.sync().map(|_| ())) {
+            if off(&before) != why
+                && let Err(e) = log.add(&line).and_then(|()| log.sync().map(|_| ()))
+            {
                 eprintln!("kh-hostd: the records can't be written: {e}");
             }
             last.found.clone_from(found);
@@ -685,7 +727,7 @@ impl Recorder {
         drop(last);
         let boot = l.boot.get_or_insert_default();
         boot.looked = now_ticks() / TICKS;
-        boot.stopped = found.as_ref().err().map(ToString::to_string);
+        boot.stopped = off(found);
         if let Err(e) = save(&self.places.boot, boot) {
             eprintln!("kh-hostd: the state of the recording can't be written: {e}");
         }
@@ -804,7 +846,50 @@ impl Recorder {
         if self.log().waits().is_some_and(|w| w > UNSENT) {
             return Err(Stop::Unsent);
         }
-        Ok(())
+        // Behind all that is about the recording, so that this says nothing about it.
+        self.keyholder(if only.is_some() {
+            Depth::All
+        } else {
+            Depth::Running
+        })
+    }
+
+    /// Whether Keyholder and its vault are elsewhere. Looks at least this far.
+    fn keyholder(&self, depth: Depth) -> Result<(), Stop> {
+        if self.beside.is_allowed() {
+            return Ok(());
+        }
+        let depth = if self.everywhere.load(Ordering::SeqCst) {
+            Depth::All
+        } else {
+            depth
+        };
+        // Nothing can start before the machine is added.
+        let (ais, other): (Vec<u32>, bool) = if self.trust.exists().map_err(unclear)? {
+            self.trust
+                .with(|t| (t.accounts().values().copied().collect(), t.other_vault()))
+                .map_err(unclear)?
+        } else {
+            return Ok(());
+        };
+        let found = self.beside.look(&ais, depth).map(|mut signs| {
+            signs.retain(|s| s.of == Whose::Keyholder || !other);
+            if self.address.load(Ordering::SeqCst) {
+                signs.push(beside::address());
+            }
+            signs
+        });
+        let why = match found {
+            Ok(signs) if signs.is_empty() => None,
+            Ok(signs) => Some(beside::line(&signs)),
+            Err(e) => Some(format!(
+                "whether Keyholder or its vault is on this machine can't be told, so nothing may start here: {e}"
+            )),
+        };
+        if depth == Depth::All || why.is_some() {
+            self.everywhere.store(why.is_some(), Ordering::SeqCst);
+        }
+        why.map_or(Ok(()), |w| Err(Stop::Beside(w)))
     }
 
     /// Puts the rules in place that are wanted now. What is wrong is noted as at any other check.
@@ -944,6 +1029,25 @@ impl Ready for Recorder {
         }
     }
 
+    fn apart(&self) -> Result<(), Stop> {
+        let found = self.keyholder(Depth::All);
+        if found.is_err() {
+            // So that what is open closes, and Keyholder hears of it.
+            self.look_soon();
+        }
+        match found {
+            Err(e @ Stop::Beside(_)) => Err(e),
+            Err(e) => Err(Stop::Beside(e.to_string())),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    fn address_here(&self, here: bool) {
+        if self.address.swap(here, Ordering::SeqCst) != here {
+            self.look_soon();
+        }
+    }
+
     fn unsent(&self, to: HostId) -> io::Result<Option<Batch>> {
         self.log().next(to)
     }
@@ -973,6 +1077,14 @@ impl Ready for Recorder {
 
     fn changes(&self, loan: FolderLoanId) -> io::Result<Answer> {
         self.files.changes(loan)
+    }
+}
+
+/// Why nothing is recorded. Keyholder on this machine doesn't change that.
+fn off(found: &Result<(), Stop>) -> Option<String> {
+    match found {
+        Ok(()) | Err(Stop::Beside(_)) => None,
+        Err(e) => Some(e.to_string()),
     }
 }
 

@@ -189,6 +189,7 @@ impl<N: Net> Service<N> {
         let key = OneTimeKey::generate();
         let lent = self.lent_folders().map_err(machine)?;
         let written = self.check_account(w.account, w.caller).and_then(|_| {
+            self.recording.apart().map_err(|e| super::beside(&e))?;
             let broker = self.broker(hint.as_deref())?;
             let doc = self
                 .deliveries
@@ -264,6 +265,7 @@ impl<N: Net> Service<N> {
             }
         };
         self.check_account(w.account, w.caller)?;
+        self.recording.apart().map_err(|e| super::beside(&e))?;
         let lent = self.lent_folders().map_err(machine)?;
         self.deliveries
             .deliver(&self.trust, &lent, doc, tap, key, &mut fetch)

@@ -702,6 +702,41 @@ async fn a_nearly_full_disk_is_noted_once() {
 }
 
 #[tokio::test]
+async fn keyholder_on_an_ais_machine_is_told_as_that_and_not_as_a_gap() {
+    let mut w = world().await;
+    let m = w.machine("web").await;
+    let page = format!("/machines/{}", m.answer.host);
+    let report = async |s: &str| m.report(s).await.unwrap().ok_json().unwrap();
+    let why = async |w: &World, kind: &str| -> Vec<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT json_extract(data, '$.why') FROM events WHERE kind = ? ORDER BY seq",
+        )
+        .bind(kind)
+        .fetch_all(w.store.pool())
+        .await
+        .unwrap()
+    };
+    let beside = Some("beside_keyholder".to_owned());
+    report("on").await;
+    report("beside_keyholder").await;
+    report("beside_keyholder").await;
+    for p in [&page, "/machines"] {
+        let body = w.page(p).await;
+        at(&body, "Keyholder or a vault is on that same machine");
+        assert!(!body.contains("Recording stopped"));
+    }
+    // It was recorded all the time, so this is no gap.
+    report("on").await;
+    for kind in ["activity.stopped", "activity.resumed"] {
+        assert_eq!(why(&w, kind).await, std::slice::from_ref(&beside));
+    }
+    // A real one ends when recording works again, also if Keyholder is there then.
+    report("off").await;
+    report("beside_keyholder").await;
+    assert_eq!(why(&w, "activity.resumed").await, [beside, None]);
+}
+
+#[tokio::test]
 async fn a_stop_of_the_recording_shows_and_so_does_silence() {
     let mut w = world().await;
     let m = w.machine("web").await;

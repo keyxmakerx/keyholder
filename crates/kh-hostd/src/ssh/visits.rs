@@ -432,7 +432,7 @@ impl Visits {
         // So that the owner isn't asked in vain. The test that counts comes right before it opens.
         w.recording
             .last()
-            .map_err(|e| No("recording_stopped", e.to_string()))?;
+            .map_err(|e| No(e.rule(), e.to_string()))?;
         Ok(doc)
     }
 
@@ -549,7 +549,7 @@ impl Visits {
         end_account(&Uids::of(&doc.account, doc.uid)?, &self.spare)?;
         w.recording
             .ready(&doc.account)
-            .map_err(|e| No("recording_stopped", e.to_string()))?;
+            .map_err(|e| No(e.rule(), e.to_string()))?;
         let time = Duration::from_secs(u64::from(minutes) * 60);
         // Both clocks are read before Keyholder is asked, so that it never is longer than what was approved.
         let (until, wall) = (
@@ -621,7 +621,7 @@ impl Visits {
     /// second.
     pub fn tick(&self, w: With<'_>) {
         let now = (self.clock)();
-        let recorded = w.recording.last().is_ok();
+        let recorded = w.recording.last();
         let mut over = Vec::new();
         {
             let mut s = unlocked(&self.state);
@@ -632,8 +632,8 @@ impl Visits {
                         Some("time_up".to_owned())
                     } else if self.file(*id, "stop").exists() {
                         Some("console".to_owned())
-                    } else if !recorded {
-                        Some("recording_stopped".to_owned())
+                    } else if let Err(e) = &recorded {
+                        Some(e.rule().to_owned())
                     } else if alone {
                         Some("keyholder_unreachable".to_owned())
                     } else {

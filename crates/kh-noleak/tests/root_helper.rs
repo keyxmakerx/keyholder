@@ -15,6 +15,7 @@ mod world;
 
 use common::tls_fronts;
 use helper::{Cgroups, copy, safe_dir, script};
+use kh_hostd::beside::Beside;
 use kh_hostd::console::{Console, Stopped};
 use kh_hostd::daemon::{Place, serve};
 use kh_hostd::deliver::Systemd;
@@ -498,7 +499,7 @@ fn machine(dir: &Path, user: &str) -> (Place, Agent) {
         net_program: dir.join("kh-hostd-net"),
         net_ids: Some((NOBODY - 1, NOBODY - 1)),
         systemd: Some(systemd(dir, user)),
-        beside_keyholder: true,
+        beside: Beside::allowed(),
     };
     let agent = Agent {
         kh: dir.join("kh"),
@@ -523,13 +524,27 @@ async fn enrol(w: &mut World, in_base64: &str, place: &Place) -> String {
     fs::write(&ca, pem).unwrap();
 
     let origin = w.server.clone();
+    // A machine with nothing on it, but Keyholder's address is its own.
+    let m = tempfile::tempdir().unwrap();
+    fs::create_dir(m.path().join("proc")).unwrap();
     let far = Place {
-        beside_keyholder: false,
+        beside: Beside::at(m.path()),
         ..place.clone()
     };
-    let (o, c) = (origin.clone(), ca.clone());
-    let (_, r) = at_console(&far, String::new(), move |k, p| k.enrol(p, &o, Some(&c))).await;
-    assert!(r.unwrap_err().to_string().contains("runs on this machine"));
+    let refused = async |says: &str| {
+        let (o, c) = (origin.clone(), ca.clone());
+        let (_, r) = at_console(&far, String::new(), move |k, p| k.enrol(p, &o, Some(&c))).await;
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains(says), "{e}");
+    };
+    refused("runs on this machine").await;
+    // What Keyholder left there says it whatever its address is. A vault may be another one, so the owner is asked.
+    let volume = m.path().join("var/lib/docker/volumes/left/_data");
+    fs::create_dir_all(volume.join("raft")).unwrap();
+    fs::write(volume.join("vault.db"), "").unwrap();
+    refused("nothing was changed").await;
+    fs::write(volume.join("keyholder.sqlite3"), "").unwrap();
+    refused("volume left holds Keyholder").await;
     // Its CA is in no list, so it isn't found without the file.
     let o = origin.clone();
     let (_, r) = at_console(place, String::new(), move |k, p| k.enrol(p, &o, None)).await;
