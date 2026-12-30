@@ -6,7 +6,7 @@ For maintainers. Readers who only want to install a release want [verify-release
 
 `.github/workflows/release.yml` runs when a commit on `main` carries a workspace version that has no tag yet, or when
 a tag `vX.Y.Z` (or `vX.Y.Z-rc.1`) is pushed. Nothing else publishes: no other branch, pull request or manual run can
-push an image or create a release. It then:
+push an image or create a release. (`latest.yml` can point `latest` at a release that is already out.) It then:
 
 1. **verify tag**: the tag must equal the workspace version in `Cargo.toml`, and its commit must be on `main`.
 2. **build**: `kh` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows
@@ -16,10 +16,11 @@ push an image or create a release. It then:
 3. **assemble**: archives, `SHA256SUMS`, and `clients.json` (the SHA-256 of each raw `kh` binary, in the shape of
    `clients` in `GET /api/v1/client`).
 4. **image**: a distroless, non-root image for linux/amd64 and linux/arm64 pushed to
-   `ghcr.io/keyxmakerx/keyholder:<version>` (no `latest`), signed by digest with cosign keyless, with its CycloneDX
-   SBOM attached as a signed attestation.
+   `ghcr.io/keyxmakerx/keyholder:<version>`, signed by digest with cosign keyless, with its CycloneDX SBOM
+   attached as a signed attestation.
 5. **publish**: SBOMs for the image and for the sources, a Sigstore bundle for every asset, then the GitHub release
    with the image digest in the notes. When `docs/release-notes/v<version>.md` exists, it opens the notes.
+6. **move latest**: `ghcr.io/keyxmakerx/keyholder:latest` now points at the same digest. Betas move it too.
 
 `release-check.yml` builds the same pieces on pull requests that touch the release files, and checks that the
 archive is reproducible and that the image runs as 65532 on a read-only filesystem. It publishes nothing.
@@ -55,7 +56,12 @@ The release decision is the merge of a version bump, and it is made only after t
 3. Watch the run. If a job fails before `image`, nothing is public: fix on `main`; the next commit on main tries
    again. If it fails after `image`, the image is already in ghcr; do not reuse the version, bump to the next one.
 4. Verify the result yourself with [verify-release.md](verify-release.md) on a clean machine.
-5. Put the new digest in the compose file in `deploy/` and in the install docs. Never a tag.
+
+## Moving `latest` by hand
+
+Run the workflow "Point latest at a release" (`latest.yml`) from `main` with a published version, for example to take
+`latest` back from a bad release. It checks that the release exists and that its image was signed by `release.yml`, waits
+for the owner's approval like a release does, then moves the tag. It builds nothing.
 
 ## One-time setup the repository owner does
 
@@ -69,4 +75,4 @@ The release decision is the merge of a version bump, and it is made only after t
 - Third-party actions are pinned by commit with the tag in a comment. Update them in a pull request, one at a time.
 - The base image in `deploy/Dockerfile` is pinned by digest (`gcr.io/distroless/static-debian12:nonroot`). Update
   the digest in the pull request that wants a newer base, and say why.
-- Nothing updates itself, on purpose. Do not add Dependabot auto-merge or an image updater.
+- No dependency updates itself, on purpose. Do not add Dependabot auto-merge.

@@ -1,0 +1,61 @@
+name: Point latest at a release
+
+# Moves the image tag `latest` to a release that is already published, for example back to the one before a bad one.
+# It builds nothing. release.yml moves `latest` itself at the end of every release, so this is only for the exceptions.
+# Started by hand, from main, and it waits for the owner's approval like a release does.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The published version, without the v, such as 0.2.0-beta.5"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: latest
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/keyxmakerx/keyholder
+
+jobs:
+  latest:
+    name: latest
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Find the release and check its signature
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "::error::not a version: $VERSION"; exit 1; }
+          # A version whose release never finished has an image but no release.
+          gh release view "v$VERSION" --json tagName --jq .tagName
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')"
+          cosign verify "$IMAGE@$digest" \
+            --certificate-identity-regexp '^https://github\.com/keyxmakerx/keyholder/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Move latest
+        env:
+          DIGEST: ${{ steps.find.outputs.digest }}
+        run: scripts/release/latest.sh "$IMAGE" "$DIGEST"

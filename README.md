@@ -46,8 +46,9 @@ The full threat model is in [docs/threat-model.md](docs/threat-model.md).
 
 ## Releases
 
-Images and `kh` binaries are signed; pin the image by digest and verify before you run anything. See
-[docs/verify-release.md](docs/verify-release.md). How they are built is in [docs/releasing.md](docs/releasing.md).
+Images and `kh` binaries are signed. Pin the image by digest and verify it first, or follow `latest` if a Docker manager
+such as Arcane should show you new releases; both are in [docs/verify-release.md](docs/verify-release.md). How they are
+built is in [docs/releasing.md](docs/releasing.md).
 
 ## Reporting a security problem
 
