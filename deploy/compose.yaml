@@ -41,10 +41,11 @@ services:
     restart: unless-stopped
 
   # The Keyholder server (`--profile app`). As written, it runs only an image you built locally.
-  # To run a release, verify it first (docs/verify-release.md), then replace `image:` and
-  # `pull_policy:` with the digest from its release notes:
-  #   image: ghcr.io/keyxmakerx/keyholder@sha256:<digest>
-  # Never a tag, never latest, never an auto-updater.
+  # To run a release, replace `image:` and `pull_policy:` with one of these lines, the same one in keyholder, broker
+  # and watcher:
+  #   image: ghcr.io/keyxmakerx/keyholder@sha256:<digest>   # exactly the release you verified (docs/verify-release.md)
+  #   image: ghcr.io/keyxmakerx/keyholder:latest            # the newest release; a Docker manager can show updates
+  # With latest, leave automatic updates off, so that a new release starts only when you say so.
   keyholder:
     profiles: ["app"]
     image: keyholder:local
