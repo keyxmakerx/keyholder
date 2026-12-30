@@ -8,11 +8,12 @@ use crate::recording::{ranges, read_or_empty};
 use kh_core::root::shown::shown;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Keyholder's own programs.
 const KEYHOLDER: &[&str] = &["keyholder", "keyholder-broker", "keyholder-watcher"];
@@ -307,9 +308,10 @@ impl Beside {
         if depth == Depth::All {
             docker(root, ais, &mut out)?;
             podman(&root.join(PODMAN), ais, &mut out)?;
+            let mounts = their_mounts(&root.join("proc/self/mountinfo"), ais)?;
             for dir in DATA {
                 let file = root.join(dir).join(DATABASE);
-                if not_theirs(&file, ais)? {
+                if holds(root, &Path::new(dir).join(DATABASE), ais, &mounts)? {
                     let what = format!(
                         "Keyholder's database is here: {}",
                         shown(&file.to_string_lossy())
@@ -390,6 +392,69 @@ fn container(of: Whose, with: &str, name: &str) -> Sign {
 fn not_theirs(file: &Path, ais: &Ais) -> io::Result<bool> {
     let f = maybe(fs::symlink_metadata(file), file)?;
     Ok(f.is_some_and(|f| !ais.has(f.uid())))
+}
+
+/// Where the AIs' accounts mounted something of their own, which the kernel may keep even root from.
+fn their_mounts(file: &Path, ais: &Ais) -> io::Result<Vec<PathBuf>> {
+    let text = maybe(fs::read(file), file)?.unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let theirs = |line: &&str| {
+        let options = line.rsplit(' ').next().unwrap_or_default().split(',');
+        let mut uid = options.filter_map(|o| o.strip_prefix("user_id=")?.parse().ok());
+        uid.any(|u| ais.has(u))
+    };
+    let at = |line: &str| line.split(' ').nth(4).map(PathBuf::from);
+    Ok(text.lines().filter(theirs).filter_map(at).collect())
+}
+
+/// Whether this file is there, and neither it nor a folder or link on the way is an AI's. Each step is looked at by
+/// itself, because an AI that may write to a folder on the way could otherwise make the whole path fail.
+fn holds(root: &Path, file: &Path, ais: &Ais, mounts: &[PathBuf]) -> io::Result<bool> {
+    // The last one comes first.
+    let steps = |p: &Path| -> Vec<OsString> {
+        let all = p.components().rev();
+        all.filter(|c| matches!(c, Component::Normal(_) | Component::ParentDir))
+            .map(|c| c.as_os_str().to_owned())
+            .collect()
+    };
+    let mut at = root.to_owned();
+    let mut todo = steps(file);
+    let mut links = 0;
+    while let Some(step) = todo.pop() {
+        if step == ".." {
+            if at != root {
+                at.pop();
+            }
+            continue;
+        }
+        at.push(step);
+        if mounts.contains(&at) {
+            return Ok(false);
+        }
+        let Some(f) = maybe(fs::symlink_metadata(&at), &at)? else {
+            return Ok(false);
+        };
+        if ais.has(f.uid()) {
+            return Ok(false);
+        }
+        if f.is_symlink() {
+            links += 1;
+            // The kernel gives up here too, so nothing can keep its data there.
+            if links > 40 {
+                return Ok(false);
+            }
+            let Some(to) = maybe(fs::read_link(&at), &at)? else {
+                return Ok(false);
+            };
+            if to.is_absolute() {
+                root.clone_into(&mut at);
+            } else {
+                at.pop();
+            }
+            todo.extend(steps(&to));
+        }
+    }
+    Ok(true)
 }
 
 fn docker(root: &Path, ais: &Ais, out: &mut Vec<Sign>) -> io::Result<()> {
@@ -653,6 +718,52 @@ mod tests {
         let m = Machine::new();
         m.file("var/lib/keyholder/keyholder.sqlite3", "");
         assert_eq!(m.only(All, "var/lib/keyholder"), Keyholder);
+    }
+
+    #[test]
+    fn links_on_the_way_are_followed() {
+        let m = Machine::new();
+        m.file("big/disk/kh/keyholder.sqlite3", "");
+        fs::create_dir_all(m.0.path().join("srv")).unwrap();
+        let link = m.0.path().join("srv/keyholder");
+        symlink("../big/x/../disk/kh", &link).unwrap();
+        // There is no `x`, but the kernel would want one.
+        assert_eq!(m.look(All), []);
+        for to in ["../big/disk/kh", "/big/disk/../disk/kh"] {
+            fs::remove_file(&link).unwrap();
+            symlink(to, &link).unwrap();
+            assert_eq!(m.only(All, "srv/keyholder"), Keyholder);
+        }
+    }
+
+    /// The owner may have lent it the folder that these are in.
+    #[test]
+    fn an_ai_cannot_turn_the_helper_off_with_a_folder() {
+        let m = Machine::new();
+        fs::create_dir_all(m.0.path().join("srv")).unwrap();
+        let at = m.0.path().join("srv/keyholder");
+        symlink("keyholder", &at).unwrap();
+        assert_eq!(m.look(All), []);
+        fs::remove_file(&at).unwrap();
+
+        // One of root's files, in a folder that the AI made or mounted.
+        m.file("srv/keyholder/keyholder.sqlite3", "");
+        assert_eq!(m.only(All, "srv/keyholder"), Keyholder);
+        let mount = |uid| {
+            let at = at.display();
+            let line =
+                format!("90 25 0:50 / {at} rw,nosuid - fuse.x x rw,user_id={uid},group_id=1\n");
+            m.file("proc/self/mountinfo", &line);
+        };
+        mount(AI + 1);
+        assert_eq!(m.only(All, "srv/keyholder"), Keyholder);
+        mount(AI);
+        assert_eq!(m.look(All), []);
+        m.file("proc/self/mountinfo", "");
+        // Only root can give it away.
+        if lchown(&at, Some(AI), Some(AI)).is_ok() {
+            assert_eq!(m.look(All), []);
+        }
     }
 
     #[test]
