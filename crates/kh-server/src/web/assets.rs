@@ -1,4 +1,4 @@
-//! Stylesheets, scripts and fonts, compiled into the binary. Nothing is ever loaded from a CDN.
+//! Stylesheets, scripts, fonts and icons, compiled into the binary. Nothing is ever loaded from a CDN.
 
 use axum::extract::Path;
 use axum::http::{StatusCode, header};
@@ -28,6 +28,8 @@ static ASSETS: &[(&str, &str, &[u8])] = &[
     asset!("js/pages.js", "text/javascript; charset=utf-8"),
     asset!("fonts/Inter.woff2", "font/woff2"),
     asset!("fonts/JetBrainsMono.woff2", "font/woff2"),
+    asset!("icons/icon.svg", "image/svg+xml"),
+    asset!("icons/apple-touch-icon.png", "image/png"),
 ];
 
 static VERSION: LazyLock<String> = LazyLock::new(|| {
