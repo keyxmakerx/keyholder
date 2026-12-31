@@ -36,8 +36,9 @@ const TOLD_AFTER: i64 = 3;
 /// An alert to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tell {
-    /// Its title.
+    /// How much it matters.
     pub weight: crate::alerts::Weight,
+    /// Its title.
     pub title: &'static str,
     /// Its text, without the origin's link.
     pub text: String,
@@ -543,7 +544,8 @@ async fn failed(
     .execute(tx.conn())
     .await?;
     Ok((told.rows_affected() == 1).then(|| Tell {
-        weight: crate::alerts::Weight::Routine,
+        // This is also what it looks like when someone stops `kh-watcher`.
+        weight: crate::alerts::Weight::Important,
         title: "Keyholder: the AI review doesn't work",
         text: format!(
             "{in_a_row} reviews of what {} did failed in a row. {} The fixed rules go on.",
@@ -679,6 +681,32 @@ async fn note(
         }
     }
     Ok(tell)
+}
+
+/// `kh-watcher` runs, but has no key for the connected service: its volume is gone, or someone deleted it. Returns the
+/// alert, once.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn lost(store: &Store, service: &str, now: i64) -> AppResult<Vec<Tell>> {
+    let done = sqlx::query("UPDATE watch_services SET lost_at = ? WHERE id = ? AND ended_at IS NULL AND lost_at IS NULL")
+        .bind(now)
+        .bind(service)
+        .execute(store.pool())
+        .await?;
+    if done.rows_affected() == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Tell {
+        // Someone who wants to go unseen would stop the review first.
+        weight: crate::alerts::Weight::Important,
+        title: "Keyholder: the AI review has stopped",
+        text: "The watcher has lost the key of the AI service, so nothing is reviewed. Connect it again. The fixed \
+               rules go on."
+            .to_owned(),
+        page: "/watcher".to_owned(),
+    }])
 }
 
 /// The alert for a finding. It holds nothing that the model or the watched AI wrote.

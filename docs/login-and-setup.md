@@ -145,7 +145,7 @@ A channel gets every alert, or only the important ones. Which alerts are importa
 waits for an approval, lending stopped or an AI was paused, something may be tampering or a break-in, a passkey, the
 recovery, a channel or the AI service for reviews changed, or the vault, its backups or a machine needs a person. The
 rest is an AI's token that expires in a week, a finding below "high", a vault that is open again, and an AI review that
-stopped, failed or reached its limit.
+reached its limit. A review that stopped or keeps failing is important: someone who wants to go unseen would stop it.
 An AI's requests send one alert (`asks.rs`), and what the same AI asks in the five minutes after it sends none, as long
 as something from before still waits.
 

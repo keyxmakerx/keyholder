@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::time::Duration;
 
 use kh_core::watch::wire::{Outcome, Trouble};
+use kh_server::alerts::Weight;
 use kh_server::watch::reviews::{self, Tell};
 use kh_testkit::Resp;
 use kh_testkit::ai::StandIn;
@@ -341,6 +342,23 @@ async fn failures_in_a_row_are_told_once_a_day() {
     at(&told[0].text, "3 reviews of what CI bot did failed");
     at(&told[1].text, "6 reviews of what CI bot did failed");
     assert_eq!(told[0].page, "/watcher");
+    assert!(told.iter().all(|t| t.weight == Weight::Important));
+}
+
+#[tokio::test]
+async fn a_review_that_stopped_is_an_important_alert() {
+    let mut r = Reviewed::new().await;
+    r.connect(input(&r.ai)).await.ok_json().unwrap();
+    let id: String = sqlx::query_scalar("SELECT id FROM watch_services WHERE ended_at IS NULL")
+        .fetch_one(r.w.store.pool())
+        .await
+        .unwrap();
+    let told = reviews::lost(&r.w.store, &id, 1).await.unwrap();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].weight, Weight::Important);
+    at(&told[0].text, "has lost the key");
+    // Once.
+    assert!(reviews::lost(&r.w.store, &id, 2).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -357,6 +375,7 @@ async fn a_day_has_a_limit() {
     let told = r.tick(2 * HOUR).await;
     assert_eq!(told.len(), 1);
     at(&told[0].text, "What CI bot did waits for a review");
+    assert_eq!(told[0].weight, Weight::Routine);
     assert!(r.tick(3 * HOUR).await.is_empty());
     assert_eq!(r.states().await.len(), 1);
     r.tick(25 * HOUR).await;
