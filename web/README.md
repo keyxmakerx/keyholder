@@ -8,6 +8,7 @@ The browser side of Keyholder: one stylesheet, a few small scripts and the bundl
 | `static/css/keyholder.css` | the product stylesheet: design tokens, base styles and every component |
 | `static/js/theme.js` | light, dark or system theme override (pages follow the system without it) |
 | `static/fonts/` | Inter and JetBrains Mono, subset to Latin as WOFF2, with their OFL licences |
+| `static/icons/` | the icon for browser tabs (`icon.svg`), and the same as a square PNG for home screens |
 
 ## Rules
 

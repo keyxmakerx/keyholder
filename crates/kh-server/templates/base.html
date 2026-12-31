@@ -7,6 +7,8 @@
 <meta name="csrf-token" content="{{ c.csrf }}">
 <meta name="referrer" content="same-origin">
 <title>{{ c.title }} · Keyholder</title>
+<link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg?v={{ crate::web::assets::version() }}">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v={{ crate::web::assets::version() }}">
 <link rel="stylesheet" href="/static/css/keyholder.css?v={{ crate::web::assets::version() }}">
 <script src="/static/js/theme.js?v={{ crate::web::assets::version() }}" defer></script>
 <script src="/static/js/webauthn.js?v={{ crate::web::assets::version() }}" defer></script>
