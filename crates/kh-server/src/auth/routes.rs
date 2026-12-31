@@ -698,6 +698,7 @@ async fn add_passkey_finish(
     tx.commit().await?;
     crate::alerts::notify_soon(
         &app,
+        crate::alerts::Weight::Important,
         "Keyholder: passkey added",
         format!(
             "A new passkey, {nickname}, can now log in and approve. If this was not you, remove it in Settings now. \

@@ -222,6 +222,10 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   await expect.poll(() => delivered.filter((d) => d.body.includes("alert channel added")).length).toBe(2);
   await page.getByRole("button", { name: "Send a test to Second receiver" }).click();
   await expect(page.locator("#channels li", { hasText: "Second receiver" })).toContainText("arrived");
+  // One channel can get only the important alerts. The signed terms say so.
+  await page.getByRole("button", { name: "Send only important ones to Second receiver" }).click();
+  await expect(page.locator("#channels li", { hasText: "Second receiver" })).toContainText("Gets important alerts only");
+  await expect.poll(() => delivered.filter((d) => d.body.includes("now gets only important alerts")).length).toBe(2);
   if (process.env.KH_E2E_SHOTS) await page.screenshot({ path: `${process.env.KH_E2E_SHOTS}/settings-alerts.png`, fullPage: true });
   await page.getByRole("button", { name: "Remove Second receiver" }).click();
   await expect(page.locator("#channels")).not.toContainText("Second receiver");
@@ -262,7 +266,7 @@ test("first run, login, step-up and recovery", async ({ browser }) => {
   // The chain is intact and the step-up signature re-verifies from the database alone.
   const verify = cli(["verify"]);
   expect(verify).toContain("all links intact");
-  expect(verify).toContain("Step-ups: 5 checked, 0 failed.");
+  expect(verify).toContain("Step-ups: 6 checked, 0 failed.");
 
   // Nothing secret reached the server log.
   const log = readFileSync(LOG, "utf8");

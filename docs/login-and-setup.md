@@ -66,7 +66,7 @@ checked by the library.
 
 ## Step-up: the signature covers the exact terms
 
-Adding or removing a passkey or an alert channel, and replacing the recovery code, each need a fresh passkey tap. Approving a request
+Adding or removing a passkey or an alert channel, choosing which alerts a channel gets, and replacing the recovery code, each need a fresh passkey tap. Approving a request
 will too (wave 2). Taking access away never does.
 
 1. The server builds the **terms** from its own records, never from what the browser sends. They are a JSON
@@ -135,10 +135,19 @@ plain text, for display. If the vault token is replaced rather than renewed, sea
 alerts page marks those channels "Can't be read", alerts to them fail with that reason, and they must be added
 again. Without a vault configured, channels cannot be added.
 
-Channels are managed in **Settings** after setup. Adding (`alerts.add`) and removing one (`alerts.remove`) each need a
-passkey. The signed terms name the channel and its server, never the URL, which comes with the finish and must be on
+Channels are managed in **Settings** after setup. Adding (`alerts.add`), removing one (`alerts.remove`) and choosing what it
+gets (`alerts.scope`) each need a passkey. The signed terms name the channel and its server, never the URL, which comes with the finish and must be on
 that server. Every channel is told about either change, a removed one included. `alert_deliveries` keeps how the last
 message to each went, and the Now page names every channel that can't be read or didn't take its last message.
+
+A channel gets every alert, or only the important ones. Which alerts are important is fixed in the code (`Weight` in
+`crates/kh-server/src/alerts.rs`), and each alert has to say. Important is everything that needs the owner soon: an AI
+waits for an approval, lending stopped or an AI was paused, something may be tampering or a break-in, a passkey, the
+recovery, a channel or the AI service for reviews changed, or the vault, its backups or a machine needs a person. The
+rest is an AI's token that expires in a week, a finding below "high", a vault that is open again, and an AI review that
+reached its limit. A review that stopped or keeps failing is important: someone who wants to go unseen would stop it.
+An AI's requests send one alert (`asks.rs`), and what the same AI asks in the five minutes after it sends none, as long
+as something from before still waits.
 
 The tables are in `crates/kh-store/migrations/0100_people_and_passkeys.sql`. Every change that matters writes
 an event through `kh-store`'s `WriteTx` in the same transaction, with the `auth.*`, `setup.*`, `recovery.*`,

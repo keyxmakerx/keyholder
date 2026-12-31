@@ -7,6 +7,7 @@ pub mod anchor;
 pub mod anchor_log;
 pub mod anchor_wire;
 pub mod api;
+pub mod asks;
 pub mod audit;
 pub mod auth;
 pub mod config;
@@ -216,6 +217,15 @@ async fn serve_on(cfg: config::Config, store: events::Store) -> anyhow::Result<(
             store.clone(),
             cfg.alert_key()?.map(std::sync::Arc::new),
             alerts::http_client()?,
+        )
+        .await?,
+    );
+    asks::start(
+        asks::Asks::new(
+            store.clone(),
+            cfg.alert_key()?.map(std::sync::Arc::new),
+            alerts::http_client()?,
+            cfg.origin_str().to_owned(),
         )
         .await?,
     );

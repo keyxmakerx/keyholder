@@ -1146,6 +1146,17 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       });
     }
+    for (const btn of document.querySelectorAll(".scope-channel")) {
+      btn.addEventListener("click", async () => {
+        KH.clearError();
+        try {
+          const r = await stepUp("alerts.scope", btn.dataset.id, { important_only: btn.dataset.important === "true" });
+          window.location.assign(r.next);
+        } catch (e) {
+          KH.showError(e);
+        }
+      });
+    }
     for (const btn of document.querySelectorAll(".remove-channel")) {
       btn.addEventListener("click", async () => {
         KH.clearError();

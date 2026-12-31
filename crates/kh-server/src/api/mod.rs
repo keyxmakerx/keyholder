@@ -377,6 +377,7 @@ pub(crate) async fn identify(
 fn alert_wrong_machine(app: &AppState, name: &str, ip: std::net::IpAddr) {
     crate::alerts::notify_soon(
         app,
+        crate::alerts::Weight::Important,
         "Keyholder: an AI's token was used from another machine",
         format!(
             "The token of {name} was used from {ip}, which is not the machine it is bound to, and was refused. \

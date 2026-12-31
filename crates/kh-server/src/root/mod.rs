@@ -168,9 +168,9 @@ pub async fn sweep_codes(store: &Store) -> AppResult<()> {
 
 pub(crate) use activity::{NoRoom, Whose, filled_the_day};
 
-/// Alerts the owner, without holding up the caller.
+/// Sends an important alert, without holding up the caller.
 pub(crate) fn alert(app: &AppState, title: &'static str, message: &'static str) {
-    crate::alerts::notify_soon(app, title, message);
+    crate::alerts::notify_soon(app, crate::alerts::Weight::Important, title, message);
 }
 
 /// How often [`watch`] looks.

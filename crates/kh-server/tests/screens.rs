@@ -1325,6 +1325,95 @@ async fn a_cut_log_halts_until_a_passkey_starts_a_new_run_of_anchors() {
 }
 
 #[tokio::test]
+async fn an_ai_that_waits_for_an_approval_tells_the_owner() {
+    use kh_server::asks::{Asks, WAITS};
+    let s = server().await;
+    let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();
+    let (mut owner, ids) = Owner::set_up(s.base.clone(), &code, "Sam", &["CI bot", "Other"])
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}/hook", listener.local_addr().unwrap());
+    let (tx, mut alerts) = tokio::sync::mpsc::unbounded_channel();
+    let receiver = axum::Router::new().fallback(move |body: String| {
+        let _ = tx.send(body);
+        async { "ok" }
+    });
+    tokio::spawn(async move { axum::serve(listener, receiver).await });
+    let id = kh_server::alerts::add(
+        s.store.pool(),
+        &s.alert_key,
+        kh_server::alerts::ChannelKind::Webhook,
+        "Hook",
+        &hook.parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    kh_server::alerts::set_important_only(s.store.pool(), &id, true)
+        .await
+        .unwrap();
+    let [ci, other] = [0, 1].map(|i| Agent::new(s.base.clone(), &ids[i].token).unwrap());
+    for a in [&ci, &other] {
+        owner
+            .set_ceiling(&a.id().await.unwrap(), open_ceiling(&[], &["api_key"]))
+            .await
+            .unwrap();
+    }
+    let mut asks = Asks::new(
+        s.store.clone(),
+        Some(s.alert_key.clone()),
+        kh_server::alerts::http_client().unwrap(),
+        "https://kh.example".into(),
+    )
+    .await
+    .unwrap();
+    let t = kh_store::now_ms();
+    assert_eq!(asks.step(t).await.unwrap(), 0);
+
+    // It names the AI and links to the page. What the AI wrote stays out.
+    let first = ask(&ci, 1).await;
+    assert_eq!(asks.step(t).await.unwrap(), 1);
+    let got = alerts.recv().await.unwrap();
+    assert!(got.contains(WAITS), "{got}");
+    assert!(got.contains("CI bot asks for a key"), "{got}");
+    assert!(got.contains("https://kh.example/requests"), "{got}");
+    let written: String = sqlx::query_scalar("SELECT reason FROM requests")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert!(!got.contains(&written), "{got}");
+    assert_eq!(asks.step(t).await.unwrap(), 0);
+
+    // While that one waits, the next few minutes are quiet for this AI, and only for this one.
+    let second = ask(&ci, 1).await;
+    ask(&other, 1).await;
+    assert_eq!(asks.step(t + 60_000).await.unwrap(), 1);
+    assert!(alerts.recv().await.unwrap().contains("Other"));
+    ask(&ci, 1).await;
+    assert_eq!(asks.step(t + 6 * 60_000).await.unwrap(), 1);
+    assert!(alerts.recv().await.unwrap().contains("CI bot"));
+
+    // Once everything is answered, the next one is news at once.
+    let waiting: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM requests WHERE state = 'pending'")
+            .fetch_all(s.store.pool())
+            .await
+            .unwrap();
+    assert!(waiting.contains(&first) && waiting.contains(&second));
+    for id in waiting {
+        let to = format!("/requests/{id}/decline");
+        let r = owner.browser.post_form(&to, &[]).await.unwrap();
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    }
+    assert_eq!(asks.step(t + 6 * 60_000).await.unwrap(), 0);
+    ask(&other, 1).await;
+    ask(&other, 1).await;
+    assert_eq!(asks.step(t + 6 * 60_000).await.unwrap(), 1);
+    let got = alerts.recv().await.unwrap();
+    assert!(got.contains("Other asks for 2 things"), "{got}");
+}
+
+#[tokio::test]
 async fn asking_for_a_decoy_pauses_the_ai_and_tells_the_owner() {
     let s = server().await;
     let code = kh_server::setup::issue_code(s.store.pool()).await.unwrap();

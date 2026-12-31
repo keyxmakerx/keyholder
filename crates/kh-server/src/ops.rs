@@ -205,6 +205,7 @@ impl DriftCheck {
                     self.store.pool(),
                     self.alert_key.as_deref(),
                     &self.http,
+                    crate::alerts::Weight::Important,
                     "Keyholder: vault drift, lending halted",
                     &message,
                 )
@@ -270,6 +271,7 @@ pub async fn warn_expiring_tokens(
             store.pool(),
             alert_key,
             http,
+            crate::alerts::Weight::Routine,
             "Keyholder: an AI's token expires soon",
             &format!(
                 "These AI identities stop working when their token expires: {list}. Replace the token on the \
@@ -348,6 +350,7 @@ pub fn start_snapshots(
                         store.pool(),
                         alert_key.as_deref(),
                         &http,
+                        crate::alerts::Weight::Important,
                         "Keyholder: vault snapshot failed",
                         &message,
                     )

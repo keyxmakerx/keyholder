@@ -653,7 +653,12 @@ pub fn alert_for(origin: &str, f: &Found) -> (&'static str, String) {
 pub(crate) fn tell(app: &AppState, found: &[Found]) {
     for f in found {
         let (title, message) = alert_for(&app.origin, f);
-        crate::alerts::notify_soon(app, title, message);
+        // A high finding may be a break-in. The others are on the Findings page.
+        let weight = match f.rule.level() {
+            Level::High => crate::alerts::Weight::Important,
+            _ => crate::alerts::Weight::Routine,
+        };
+        crate::alerts::notify_soon(app, weight, title, message);
     }
 }
 
@@ -699,6 +704,7 @@ pub fn start(app: AppState) {
             if stuck.tried(tried.is_ok(), kh_store::now_ms()) {
                 crate::alerts::notify_soon(
                     &app,
+                    crate::alerts::Weight::Important,
                     "Keyholder: nobody is watching your AIs",
                     "Keyholder can't look through what your AIs do any more, so it points out nothing new. What they do is \
                      still recorded. Keyholder's log says why, and it goes on by itself once that is fixed. A full disk is \

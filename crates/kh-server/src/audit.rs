@@ -182,6 +182,7 @@ impl AuditMatch {
             self.store.pool(),
             self.alert_key.as_deref(),
             &self.http,
+            crate::alerts::Weight::Important,
             title,
             message,
         )

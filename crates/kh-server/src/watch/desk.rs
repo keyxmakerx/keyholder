@@ -149,7 +149,7 @@ pub fn start(app: AppState, cfg: &WatcherConfig) -> anyhow::Result<()> {
 fn send(app: &AppState, tell: Vec<Tell>) {
     for t in tell {
         let text = format!("{} See {}{}", t.text, app.origin, t.page);
-        crate::alerts::notify_soon(app, t.title, text);
+        crate::alerts::notify_soon(app, t.weight, t.title, text);
     }
 }
 
@@ -213,7 +213,7 @@ async fn answer(app: &AppState, ask: Ask) -> AppResult<Answer> {
             let service = reviews::service(app.store.pool()).await?;
             let Some(has) = connection else {
                 if let Some(s) = service.filter(|s| s.lost_at.is_none()) {
-                    lost(app, &s.id, now).await?;
+                    send(app, reviews::lost(&app.store, &s.id, now).await?);
                 }
                 return Ok(Answer::Nothing);
             };
@@ -242,26 +242,4 @@ async fn answer(app: &AppState, ask: Ask) -> AppResult<Answer> {
             Ok(Answer::Nothing)
         }
     }
-}
-
-/// `kh-watcher` runs, but has no key for the connected service: its volume is gone, or someone deleted it.
-async fn lost(app: &AppState, id: &str, now: i64) -> AppResult<()> {
-    let done = sqlx::query("UPDATE watch_services SET lost_at = ? WHERE id = ? AND ended_at IS NULL AND lost_at IS NULL")
-        .bind(now)
-        .bind(id)
-        .execute(app.store.pool())
-        .await?;
-    if done.rows_affected() == 1 {
-        send(
-            app,
-            vec![Tell {
-                title: "Keyholder: the AI review has stopped",
-                text: "The watcher has lost the key of the AI service, so nothing is reviewed. Connect it again. The \
-                       fixed rules go on."
-                    .to_owned(),
-                page: "/watcher".to_owned(),
-            }],
-        );
-    }
-    Ok(())
 }
