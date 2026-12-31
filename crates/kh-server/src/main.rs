@@ -154,8 +154,15 @@ async fn alert(cfg: &Config, store: &kh_server::events::Store, title: &str, mess
     };
     match alerts::http_client() {
         Ok(http) => {
-            let (ok, failed) =
-                alerts::notify_all(store.pool(), key.as_ref(), &http, title, message).await;
+            let (ok, failed) = alerts::notify_all(
+                store.pool(),
+                key.as_ref(),
+                &http,
+                alerts::Weight::Important,
+                title,
+                message,
+            )
+            .await;
             println!(
                 "Alert sent to {ok} channel(s){}.",
                 if failed > 0 {

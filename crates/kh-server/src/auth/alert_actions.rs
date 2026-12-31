@@ -1,4 +1,5 @@
-//! Alert channels after setup: adding and removing one each need a passkey, and sending a test doesn't.
+//! Alert channels after setup: adding one, removing one and choosing what it gets each need a passkey, and sending a test
+//! doesn't.
 //!
 //! A channel's URL is a credential, so it is never part of the signed terms, the ceremony or an event. The terms name
 //! the server it is on. The URL itself comes with the finish, like a key's new value, and must be on that server.
@@ -13,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::people;
 use super::stepup::{BoxFut, StepUpAction, StepUpCtx};
-use crate::alerts::{self, ChannelKind};
+use crate::alerts::{self, ChannelKind, Weight};
 use crate::events::{Actor, PersonId, WriteTx, ev};
 use crate::util::clean_line;
 use crate::web::error::{AppError, AppResult};
@@ -127,6 +128,7 @@ impl StepUpAction for ChannelAdd {
             // To the others because someone may be adding a place to read alerts, and to the new one to show it works.
             alerts::notify_soon(
                 app,
+                Weight::Important,
                 "Keyholder: alert channel added",
                 format!(
                     "The channel {name} now gets every alert. If this was not you, remove it in Settings."
@@ -214,7 +216,12 @@ impl StepUpAction for ChannelRemove {
         _value: Option<Zeroizing<String>>,
     ) -> BoxFut<'a, AppResult<Value>> {
         Box::pin(async move {
-            alerts::notify_soon(&ctx.app, REMOVED, removed_message(text(&reply, "name")));
+            alerts::notify_soon(
+                &ctx.app,
+                Weight::Important,
+                REMOVED,
+                removed_message(text(&reply, "name")),
+            );
             Ok(json!({ "next": "/settings" }))
         })
     }
@@ -227,6 +234,107 @@ fn removed_message(name: &str) -> String {
         "The channel {name} gets no more alerts. If this was not you, someone has one of your passkeys: remove it in \
          Settings now."
     )
+}
+
+/// Choose whether a channel gets every alert or only the important ones. It needs a passkey, and every channel hears of
+/// it, for the same reason as removing one: it can hide what someone does.
+#[derive(Debug)]
+pub struct ChannelScope;
+
+fn important_only(input: &Value) -> bool {
+    input["important_only"] == true
+}
+
+impl StepUpAction for ChannelScope {
+    fn name(&self) -> &'static str {
+        "alerts.scope"
+    }
+
+    fn prepare(&self, subject: Option<String>, input: Value) -> AppResult<(Option<String>, Value)> {
+        let id = subject
+            .filter(|s| s.len() <= 64)
+            .ok_or_else(|| AppError::bad("Which channel?"))?;
+        let only = input["important_only"]
+            .as_bool()
+            .ok_or_else(|| AppError::bad("Pick every alert or only the important ones."))?;
+        Ok((Some(id), json!({ "important_only": only })))
+    }
+
+    fn fields<'a>(
+        &'a self,
+        conn: &'a mut SqliteConnection,
+        ctx: &'a StepUpCtx,
+    ) -> BoxFut<'a, AppResult<Vec<(&'static str, String)>>> {
+        Box::pin(async move {
+            owner_only(conn, &ctx.person).await?;
+            let id = ctx.subject.as_deref().unwrap_or_default();
+            let ch = alerts::get(conn, None, id)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            let gets = if important_only(&ctx.input) {
+                "important alerts only"
+            } else {
+                "every alert"
+            };
+            Ok(vec![
+                ("channel", ch.id.clone()),
+                ("kind", ch.kind.clone()),
+                ("name", ch.name.clone()),
+                ("server", ch.safe_url()),
+                ("gets", gets.to_owned()),
+            ])
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        tx: &'a mut WriteTx,
+        ctx: &'a StepUpCtx,
+        proof_id: &'a str,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let id = ctx.subject.clone().unwrap_or_default();
+            let ch = alerts::get(tx.conn(), None, &id)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            let only = important_only(&ctx.input);
+            alerts::set_important_only(tx.conn(), &id, only).await?;
+            tx.append_event(ev(
+                "alerts.channel_scope",
+                Actor::Person(ctx.person),
+                Some(id),
+                json!({ "name": ch.name, "important_only": only, "proof": proof_id }),
+            ))
+            .await?;
+            Ok(json!({ "name": ch.name }))
+        })
+    }
+
+    fn after_commit<'a>(
+        &'a self,
+        ctx: &'a StepUpCtx,
+        reply: Value,
+        _value: Option<Zeroizing<String>>,
+    ) -> BoxFut<'a, AppResult<Value>> {
+        Box::pin(async move {
+            let gets = if important_only(&ctx.input) {
+                "only important alerts"
+            } else {
+                "every alert"
+            };
+            alerts::notify_soon(
+                &ctx.app,
+                Weight::Important,
+                "Keyholder: alert channel changed",
+                format!(
+                    "The channel {} now gets {gets}. If this was not you, someone has one of your passkeys: remove it \
+                     in Settings now.",
+                    text(&reply, "name")
+                ),
+            );
+            Ok(json!({ "next": "/settings" }))
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]

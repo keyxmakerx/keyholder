@@ -1385,6 +1385,56 @@ async fn alert_channels_are_managed_after_setup_with_a_passkey() {
 }
 
 #[tokio::test]
+async fn a_channel_can_get_only_the_important_alerts() {
+    use kh_server::alerts::{self, Weight};
+    let (app, r) = app().await;
+    let mut o = owner_with_two_passkeys(&app, &r).await;
+    let (b, k) = (&mut o.browser, &mut o.phone);
+    let (url, mut phone) = receiver().await;
+    let id = add_channel(&app, "Phone", &url).await;
+    let (url, mut all) = receiver().await;
+    add_channel(&app, "Everything", &url).await;
+    let send = async |weight, title: &str| {
+        let key = app.alert_key.as_ref();
+        alerts::notify_all(app.store.pool(), key, &app.http, weight, title, "m").await
+    };
+    // Until someone chooses, a channel gets everything.
+    assert_eq!(send(Weight::Routine, "first").await, (2, 0));
+
+    for input in [json!({}), json!({ "important_only": "yes" })] {
+        let body = json!({ "action": "alerts.scope", "subject": id, "input": input });
+        let refused = b.post_json("/auth/step-up/start", body).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    }
+    let only = json!({ "important_only": true });
+    let fin = step_up(b, k, "alerts.scope", Some(&id), only).await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    // Both hear of it, the quieter one included.
+    told(&mut phone, "Phone now gets only important alerts").await;
+    told(&mut all, "Phone now gets only important alerts").await;
+    let settings = b.get("/settings").await.body;
+    assert!(settings.contains("Gets important alerts only"));
+    assert!(settings.contains("Gets every alert"));
+
+    assert_eq!(send(Weight::Routine, "routine").await, (1, 0));
+    assert_eq!(send(Weight::Important, "important").await, (2, 0));
+    told(&mut all, "routine").await;
+    // The next thing it hears is the important one.
+    assert!(phone.recv().await.unwrap().contains("important"));
+
+    let fin = step_up(
+        b,
+        k,
+        "alerts.scope",
+        Some(&id),
+        json!({ "important_only": false }),
+    )
+    .await;
+    assert_eq!(fin.status, StatusCode::OK, "{}", fin.body);
+    assert_eq!(send(Weight::Routine, "again").await, (2, 0));
+}
+
+#[tokio::test]
 async fn broken_alert_channels_are_named() {
     use kh_server::alerts;
     let (app, _) = app().await;
@@ -1396,7 +1446,7 @@ async fn broken_alert_channels_are_named() {
     add_channel(&app, "Gone", "http://127.0.0.1:9/x").await;
     assert!(alerts::problems(pool, key).await.unwrap().is_empty());
     assert_eq!(
-        alerts::notify_all(pool, key, &app.http, "t", "m").await,
+        alerts::notify_all(pool, key, &app.http, alerts::Weight::Routine, "t", "m").await,
         (1, 1)
     );
     let now = alerts::problems(pool, key).await.unwrap();

@@ -37,6 +37,7 @@ const TOLD_AFTER: i64 = 3;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tell {
     /// Its title.
+    pub weight: crate::alerts::Weight,
     pub title: &'static str,
     /// Its text, without the origin's link.
     pub text: String,
@@ -198,6 +199,7 @@ async fn full(pool: &SqlitePool, s: &Service, who: &str, now: i64) -> AppResult<
         .fetch_one(pool)
         .await?;
     Ok(Some(Tell {
+        weight: crate::alerts::Weight::Routine,
         title: "Keyholder: the AI review has reached its limit",
         text: format!(
             "What {name} did waits for a review, because of the limit that you set for 24 hours. It goes on when there \
@@ -541,6 +543,7 @@ async fn failed(
     .execute(tx.conn())
     .await?;
     Ok((told.rows_affected() == 1).then(|| Tell {
+        weight: crate::alerts::Weight::Routine,
         title: "Keyholder: the AI review doesn't work",
         text: format!(
             "{in_a_row} reviews of what {} did failed in a row. {} The fixed rules go on.",
@@ -681,6 +684,7 @@ async fn note(
 /// The alert for a finding. It holds nothing that the model or the watched AI wrote.
 fn found(who: &str, concern: Concern, id: FindingId) -> Tell {
     Tell {
+        weight: crate::alerts::Weight::Important,
         title: "Keyholder: the AI review found something",
         text: format!(
             "{who} {}. An AI said so, and it can be wrong. Nothing was stopped.",

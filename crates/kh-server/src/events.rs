@@ -52,6 +52,7 @@ pub const KINDS: &[&str] = &[
     "activity.stopped",
     "alerts.channel_added",
     "alerts.channel_removed",
+    "alerts.channel_scope",
     "alerts.test_sent",
     "anchor.copy_lost",
     "anchor.mismatch",

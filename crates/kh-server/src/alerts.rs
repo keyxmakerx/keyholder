@@ -39,6 +39,17 @@ impl ChannelKind {
     }
 }
 
+/// How much an alert matters. Every alert has to say, so that a channel that gets only the important ones misses nothing
+/// it should get. When in doubt, an alert is important.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    /// An AI waits for an approval, lending stopped, something may be tampering, or the vault, its backups or a machine
+    /// needs a person. So is every alert that says "if this was not you".
+    Important,
+    /// Good to know. It is on Keyholder's pages as well, and goes only to channels that get everything.
+    Routine,
+}
+
 /// A channel as stored. Its URL is sealed with the [`AlertKey`]; only `url_hint` (scheme and host) is plain.
 #[derive(Clone)]
 pub struct Channel {
@@ -47,6 +58,8 @@ pub struct Channel {
     pub name: String,
     url: Result<Zeroizing<String>, Unreadable>,
     url_hint: String,
+    /// Gets only [`Weight::Important`] alerts.
+    pub important_only: bool,
     /// How the last message went. `None` when nothing was sent yet.
     last: Option<Result<(), String>>,
 }
@@ -62,6 +75,7 @@ pub struct ChannelView {
     pub kind: String,
     pub name: String,
     pub url: String,
+    pub important_only: bool,
     /// `ok`, `failed`, `unreadable` or `untested`.
     pub status: &'static str,
 }
@@ -76,6 +90,7 @@ impl From<Channel> for ChannelView {
                 Some(Err(_)) => "failed",
                 None => "untested",
             },
+            important_only: c.important_only,
             id: c.id,
             kind: c.kind,
             name: c.name,
@@ -97,6 +112,10 @@ impl Channel {
     /// The scheme and host only. The path and query can hold a token.
     pub fn safe_url(&self) -> String {
         self.url_hint.clone()
+    }
+
+    fn takes(&self, weight: Weight) -> bool {
+        weight == Weight::Important || !self.important_only
     }
 
     /// False when the sealed URL no longer opens, which happens when Keyholder's vault token was replaced.
@@ -178,6 +197,7 @@ type Row = (
     String,
     Vec<u8>,
     String,
+    bool,
     Option<i64>,
     Option<String>,
 );
@@ -185,14 +205,18 @@ type Row = (
 macro_rules! select_channels {
     ($rest:literal) => {
         concat!(
-            "SELECT c.id, c.kind, c.name, c.url_sealed, c.url_hint, coalesce(d.ok, c.last_test_ok), d.error
+            "SELECT c.id, c.kind, c.name, c.url_sealed, c.url_hint, c.important_only,
+                    coalesce(d.ok, c.last_test_ok), d.error
              FROM alert_channels c LEFT JOIN alert_deliveries d ON d.channel_id = c.id ",
             $rest
         )
     };
 }
 
-fn from_row(key: Option<&AlertKey>, (id, kind, name, sealed, url_hint, ok, error): Row) -> Channel {
+fn from_row(
+    key: Option<&AlertKey>,
+    (id, kind, name, sealed, url_hint, important_only, ok, error): Row,
+) -> Channel {
     let url = key.ok_or(Unreadable).and_then(|k| k.open(&id, &sealed));
     Channel {
         id,
@@ -200,6 +224,7 @@ fn from_row(key: Option<&AlertKey>, (id, kind, name, sealed, url_hint, ok, error
         name,
         url,
         url_hint,
+        important_only,
         last: ok.map(|v| {
             if v == 1 {
                 Ok(())
@@ -251,6 +276,20 @@ pub async fn add<'e, E: sqlx::SqliteExecutor<'e>>(
     .execute(db)
     .await?;
     Ok(id)
+}
+
+/// Sets which alerts a channel gets.
+pub async fn set_important_only<'e, E: sqlx::SqliteExecutor<'e>>(
+    db: E,
+    id: &str,
+    important_only: bool,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE alert_channels SET important_only = ? WHERE id = ?")
+        .bind(important_only)
+        .bind(id)
+        .execute(db)
+        .await
+        .map(|_| ())
 }
 
 pub async fn remove(conn: &mut sqlx::SqliteConnection, id: &str) -> sqlx::Result<()> {
@@ -368,11 +407,12 @@ pub async fn test(
     Ok((ch.name, sent))
 }
 
-/// Sends to every channel. Returns how many succeeded and how many failed.
+/// Sends to every channel that takes alerts of this weight. Returns how many succeeded and how many failed.
 pub async fn notify_all(
     db: &SqlitePool,
     key: Option<&AlertKey>,
     http: &reqwest::Client,
+    weight: Weight,
     title: &str,
     message: &str,
 ) -> (usize, usize) {
@@ -381,7 +421,7 @@ pub async fn notify_all(
     };
     let mut ok = 0;
     let mut failed = 0;
-    for ch in &channels {
+    for ch in channels.iter().filter(|c| c.takes(weight)) {
         let sent = send(http, ch, title, message).await;
         if let Err(e) = record(db, &ch.id, &sent).await {
             tracing::warn!(channel = %ch.id, error = %e, "could not record how an alert went");
@@ -397,8 +437,13 @@ pub async fn notify_all(
     (ok, failed)
 }
 
-/// Sends to every channel without holding up the caller.
-pub fn notify_soon(app: &crate::web::AppState, title: &'static str, message: impl Into<String>) {
+/// Like [`notify_all`], without holding up the caller.
+pub fn notify_soon(
+    app: &crate::web::AppState,
+    weight: Weight,
+    title: &'static str,
+    message: impl Into<String>,
+) {
     let app = app.clone();
     let message = message.into();
     tokio::spawn(async move {
@@ -406,6 +451,7 @@ pub fn notify_soon(app: &crate::web::AppState, title: &'static str, message: imp
             app.store.pool(),
             app.alert_key.as_ref(),
             &app.http,
+            weight,
             title,
             &message,
         )

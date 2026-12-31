@@ -146,7 +146,18 @@
 <div class="kh-stack-l">
 <section class="kh-stack" aria-labelledby="al-h" id="alerts">
   <h2 id="al-h">Where alerts go</h2>
-  <p class="kh-muted">Every alert goes to every channel.</p>
+  <p class="kh-muted">Each channel gets every alert, or only the important ones.</p>
+  <details class="kh-more">
+    <summary>What counts as important</summary>
+    <ul>
+      <li>An AI waits for your approval.</li>
+      <li>Lending has stopped, or an AI was paused.</li>
+      <li>Something looks like tampering or a break-in.</li>
+      <li>A passkey, the recovery, an alert channel or the AI service for reviews changed.</li>
+      <li>The vault, its backups or a machine needs you.</li>
+    </ul>
+    <p>The rest, such as an AI's token that expires in a week or a less serious finding, you then see only here in Keyholder.</p>
+  </details>
   {% if channels.is_empty() %}
   <div class="kh-flag"><p>There is no channel, so no alert can reach you.</p></div>
   {% else %}
@@ -154,13 +165,14 @@
     <ul>
       {% for ch in channels %}
       <li class="kh-rows__side{% if ch.status == "failed" || ch.status == "unreadable" %} kh-needs{% endif %}">
-        <div class="kh-rows__name"><b>{{ ch.name }}</b><span>{{ ch.kind }}, <span class="kh-mono">{{ ch.url }}</span></span>{% if ch.status == "ok" %}<span class="kh-status">The last message arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">The last message failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span>Nothing sent yet</span>{% endif %}</div>
+        <div class="kh-rows__name"><b>{{ ch.name }}</b><span>{{ ch.kind }}, <span class="kh-mono">{{ ch.url }}</span></span>{% if ch.status == "ok" %}<span class="kh-status">The last message arrived</span>{% elif ch.status == "failed" %}<span class="kh-tag kh-tag--needs">The last message failed</span>{% elif ch.status == "unreadable" %}<span class="kh-tag kh-tag--needs">Can't be read: remove it and add it again</span>{% else %}<span>Nothing sent yet</span>{% endif %}<span>Gets {% if ch.important_only %}important alerts only{% else %}every alert{% endif %}</span></div>
         {% if owner %}
         <div class="kh-rows__do">
           <form method="post" action="/settings/alerts/test">
             <input type="hidden" name="_csrf" value="{{ c.csrf }}"><input type="hidden" name="id" value="{{ ch.id }}">
             <button type="submit" class="kh-btn kh-btn--small">Send a test<span class="kh-visually-hidden"> to {{ ch.name }}</span></button>
           </form>
+          <button type="button" class="kh-btn kh-btn--small scope-channel" data-id="{{ ch.id }}" data-important="{{ !ch.important_only }}">{% if ch.important_only %}Send every alert{% else %}Send only important ones{% endif %}<span class="kh-visually-hidden"> to {{ ch.name }}</span></button>
           <button type="button" class="kh-btn kh-btn--small remove-channel" data-id="{{ ch.id }}">Remove<span class="kh-visually-hidden"> {{ ch.name }}</span></button>
         </div>
         {% endif %}

@@ -368,6 +368,7 @@ impl StepUpAction for WatchConnect {
             tx.commit().await?;
             crate::alerts::notify_soon(
                 app,
+                crate::alerts::Weight::Important,
                 "Keyholder: an AI service was connected",
                 format!(
                     "{host} now gets what your AIs do, without names and values, to review it. If this was not you, \
@@ -458,6 +459,7 @@ impl StepUpAction for WatchDisconnect {
         Box::pin(async move {
             crate::alerts::notify_soon(
                 &ctx.app,
+                crate::alerts::Weight::Important,
                 "Keyholder: the AI service was disconnected",
                 format!(
                     "{} no longer reviews what your AIs do. The fixed rules go on. If this was not you, someone has \

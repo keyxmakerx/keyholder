@@ -212,6 +212,7 @@ async fn restarts_beside_a_sealed_vault_alert_once() {
         store.pool(),
         Some(&key),
         &http,
+        kh_server::alerts::Weight::Important,
         "Keyholder: vault drift, lending halted",
         "Something else.",
     )

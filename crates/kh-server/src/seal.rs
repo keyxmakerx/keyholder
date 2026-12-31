@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
+use crate::alerts::Weight;
 use crate::events::{Actor, Store, ev};
 use crate::sealed::AlertKey;
 
@@ -26,8 +27,8 @@ pub type OnUnseal = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + S
 pub struct Effects {
     /// The event kind to record.
     pub kind: &'static str,
-    /// The alert to send, as title and message, if a person should hear about it.
-    pub alert: Option<(&'static str, &'static str)>,
+    /// The alert to send, as weight, title and message, if a person should hear about it.
+    pub alert: Option<(Weight, &'static str, &'static str)>,
     /// Whether to run `on_unseal`.
     pub unsealed: bool,
 }
@@ -41,6 +42,7 @@ pub fn effects(prev: Option<SealState>, next: SealState) -> Effects {
             kind: "vault.unsealed",
             // A start that finds the vault ready is not news. A vault coming back is.
             alert: (!first).then_some((
+                Weight::Routine,
                 "Keyholder: vault unsealed",
                 "The vault is unsealed again and Keyholder can lend keys. Any take-backs that were waiting are \
                  being retried now.",
@@ -50,6 +52,7 @@ pub fn effects(prev: Option<SealState>, next: SealState) -> Effects {
         SealState::Sealed => Effects {
             kind: "vault.sealed",
             alert: Some((
+                Weight::Important,
                 "Keyholder: vault sealed",
                 "The vault is sealed. Nothing can be lent, read or backed up until someone unseals it. A vault seals \
                  itself whenever it restarts. If it did not restart and nobody here sealed it, find out who did before unsealing.",
@@ -59,6 +62,7 @@ pub fn effects(prev: Option<SealState>, next: SealState) -> Effects {
         SealState::Uninitialized => Effects {
             kind: "vault.uninitialized",
             alert: Some((
+                Weight::Important,
                 "Keyholder: vault not initialised",
                 "The vault answers but has never been initialised, so Keyholder cannot lend anything. If it was \
                  initialised before, its storage may have been lost or replaced.",
@@ -68,6 +72,7 @@ pub fn effects(prev: Option<SealState>, next: SealState) -> Effects {
         SealState::Unreachable => Effects {
             kind: "vault.unreachable",
             alert: Some((
+                Weight::Important,
                 "Keyholder: vault unreachable",
                 "Keyholder cannot reach the vault, so nothing can be lent or read. Check that the vault is running \
                  and that Keyholder can reach it.",
@@ -177,11 +182,12 @@ pub async fn follow(
         if fx.unsealed {
             on_unseal().await;
         }
-        if let Some((title, message)) = fx.alert {
+        if let Some((weight, title, message)) = fx.alert {
             let (_, failed) = crate::alerts::notify_all(
                 store.pool(),
                 alert_key.as_deref(),
                 &http,
+                weight,
                 title,
                 message,
             )

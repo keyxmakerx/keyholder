@@ -149,7 +149,7 @@ pub fn start(app: AppState, cfg: &WatcherConfig) -> anyhow::Result<()> {
 fn send(app: &AppState, tell: Vec<Tell>) {
     for t in tell {
         let text = format!("{} See {}{}", t.text, app.origin, t.page);
-        crate::alerts::notify_soon(app, t.title, text);
+        crate::alerts::notify_soon(app, t.weight, t.title, text);
     }
 }
 
@@ -255,6 +255,7 @@ async fn lost(app: &AppState, id: &str, now: i64) -> AppResult<()> {
         send(
             app,
             vec![Tell {
+                weight: crate::alerts::Weight::Routine,
                 title: "Keyholder: the AI review has stopped",
                 text: "The watcher has lost the key of the AI service, so nothing is reviewed. Connect it again. The \
                        fixed rules go on."

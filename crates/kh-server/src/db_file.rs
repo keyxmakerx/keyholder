@@ -36,6 +36,7 @@ pub async fn replaced(cfg: &Config, store: &Store) -> anyhow::Error {
             store.pool(),
             key.as_ref(),
             &http,
+            crate::alerts::Weight::Important,
             "Keyholder stopped: its database file was replaced",
             "Keyholder's database file was deleted or another one was put in its place while Keyholder ran. Keyholder \
              stopped, so that nothing is lost. If you were restoring a backup, stop Keyholder first next time, and run \

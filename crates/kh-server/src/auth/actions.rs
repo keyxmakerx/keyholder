@@ -18,6 +18,7 @@ pub static ALL: &[&dyn StepUpAction] = &[
     &RecoveryRotate,
     &super::alert_actions::ChannelAdd,
     &super::alert_actions::ChannelRemove,
+    &super::alert_actions::ChannelScope,
     &super::lend_actions::RequestApprove,
     &super::lend_actions::IdentityCeiling,
     &super::lend_actions::LendingReopen,
@@ -233,6 +234,7 @@ impl StepUpAction for PasskeyRemove {
             };
             crate::alerts::notify_soon(
                 &ctx.app,
+                crate::alerts::Weight::Important,
                 "Keyholder: passkey removed",
                 format!(
                     "The passkey {name} no longer works, and every other browser was logged out.{out} If this was not \
