@@ -90,15 +90,9 @@ impl Browser {
                 self.cookie = Some(pair.to_owned())
             }
         }
-        let body = String::from_utf8(
-            resp.into_body()
-                .collect()
-                .await
-                .unwrap()
-                .to_bytes()
-                .to_vec(),
-        )
-        .unwrap();
+        // Lossy, because an icon isn't text.
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&bytes).into_owned();
         let pat = r#"name="csrf-token" content=""#;
         if let Some(i) = body.find(pat) {
             let rest = &body[i + pat.len()..];
@@ -283,12 +277,14 @@ async fn pages_carry_strict_headers() {
     // No inline script or style anywhere in the page.
     assert!(!resp.body.contains("<script>") && !resp.body.contains("style="));
     assert!(!resp.body.contains("<style"));
-    // Every stylesheet, script and font the pages use is served from this origin.
+    // Every stylesheet, script, font and icon the pages use is served from this origin.
     for path in [
         "/static/css/keyholder.css",
         "/static/js/theme.js",
         "/static/js/webauthn.js",
         "/static/js/pages.js",
+        "/static/icons/icon.svg",
+        "/static/icons/apple-touch-icon.png",
     ] {
         assert_eq!(b.get(path).await.status, StatusCode::OK, "{path}");
         // With the version, so that a browser doesn't keep the file of the version before an update.
@@ -319,6 +315,7 @@ async fn dead_ends_show_a_browser_the_way_on() {
         kh_server::web::security::CSP
     );
     assert!(lost.body.contains(r#"href="/""#), "{}", lost.body);
+    assert!(lost.body.contains("/static/icons/icon.svg?v="));
     assert_eq!(b.open("/login/").await.location(), "/login");
     assert_eq!(b.open("/logout").await.location(), "/");
     assert_eq!(b.open("//evil.example/").await.location(), "");
